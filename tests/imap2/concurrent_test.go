@@ -17,13 +17,23 @@ package imap2
 // `created_at_modseq <= since` upper-bound filter that `visibleAt()` applies,
 // and from the ChangeMessageDeleted filter not excluding messages the client
 // never knew about.
+//
+//  3. A concurrent APPEND followed immediately by a flag update on that new
+//     message causes the entry to satisfy ChangeMessageUpdated but not
+//     ChangeNewMessage (entry.modseq ≠ message.modseq). Poll advances
+//     mbox.At past the message's created_at_modseq without sending EXISTS.
+//     On the next Poll the bounded seqnums CTE includes the stranded message,
+//     inflating seqnums for existing messages beyond the client's known EXISTS.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/tests/imap2/utils"
 )
 
@@ -94,7 +104,9 @@ func drainUntilOK(c *utils.Conn) (exists uint32, expunges []uint32, fetches []ui
 //
 // The check mirrors what imaptest does: it tracks currentExists and fails if
 // any seqnum in EXPUNGE or FETCH exceeds that count.
-func assertNoSeqTooHigh(t *testing.T, c *utils.Conn, startExists uint32) {
+//
+// Returns the client's EXISTS count after the NOOP completed.
+func assertNoSeqTooHigh(t *testing.T, c *utils.Conn, startExists uint32) uint32 {
 	t.Helper()
 	c.Writeln(". NOOP")
 	current := startExists
@@ -131,6 +143,7 @@ func assertNoSeqTooHigh(t *testing.T, c *utils.Conn, startExists uint32) {
 			}
 		}
 	}
+	return current
 }
 
 // TestConcurrentAppendFlagUpdateSeqnum verifies that an unsolicited FETCH
@@ -193,6 +206,93 @@ func TestConcurrentAppendFlagUpdateSeqnum(t *testing.T) {
 
 	// Session A NOOP: check no seqnum violates EXISTS.
 	assertNoSeqTooHigh(t, cA, existsA)
+}
+
+// TestConcurrentAppendImmediateFlagUpdateSeqnum verifies that a message
+// appended and immediately flag-updated by a concurrent session is announced
+// as New (via EXISTS) rather than silently classified as Updated.
+//
+// Regression for: "seq too high (N > N-1): * N FETCH (UID … FLAGS …)"
+// state=APPEND in imaptest runs.
+//
+// Root cause: ChangeNewMessage checked entry.modseq == message.modseq, which
+// is false for a message that was flag-updated immediately after append
+// (entry.modseq stays at creation value, message.modseq advances). The entry
+// fell through to ChangeMessageUpdated; Poll advanced mbox.At past the entry's
+// created_at_modseq without sending EXISTS. On subsequent polls the bounded
+// seqnums CTE included the stranded entry, inflating seqnums beyond the
+// client's known EXISTS count.
+//
+// Fix: ChangeNewMessage now uses created_at_modseq > since (matching
+// visibleAt's bound), and ChangeMessageUpdated excludes entries created
+// after the snapshot. The classifier in the row loop uses created_at_modseq
+// > since to decide New vs Updated.
+func TestConcurrentAppendImmediateFlagUpdateSeqnum(t *testing.T) {
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+	msg := utils.CRLF(concTestMsg)
+
+	// Session A: append UID1 and UID2, SELECT (EXISTS=2, At=S2).
+	cA := s.Conn()
+	defer cA.Close()
+	cA.ExpectPattern(`\* *`)
+	cA.Login(username, password)
+	appendMsgRaw(cA, "INBOX", msg)
+	appendMsgRaw(cA, "INBOX", msg)
+
+	cA.Writeln(". SELECT INBOX")
+	existsA, _, _ := drainUntilOK(cA)
+	if existsA != 2 {
+		t.Fatalf("expected 2 EXISTS after setup, got %d", existsA)
+	}
+
+	// The "other session" is simulated through the usecase instead of a
+	// second IMAP connection: only what session A observes matters here.
+	acct, err := s.Accounts.GetByName(context.Background(), username)
+	if err != nil {
+		t.Fatalf("get account: %v", err)
+	}
+	inbox, err := s.Message.FetchFolderInfo(context.Background(), acct.ID, "INBOX",
+		messageusecase.InfoOpts{})
+	if err != nil {
+		t.Fatalf("get INBOX: %v", err)
+	}
+	flagMsg := func(uid uint32, flag string) {
+		imapUID := folder.Range{Values: []uint32{uid}}
+		_, err := s.Message.AddFlags(context.Background(), acct.ID, inbox.Folder.ID,
+			imapUID, []string{flag}, 0, false)
+		if err != nil {
+			t.Fatalf("add flag %s to UID %d: %v", flag, uid, err)
+		}
+	}
+
+	// Append UID3 directly, then immediately flag it so that its
+	// entry.modseq (creation) stays at S3 while message.modseq advances to S4.
+	created, err := s.Message.CreateMessage(context.Background(), acct.ID, "INBOX",
+		time.Now(), nil, int64(len(msg)), strings.NewReader(msg))
+	if err != nil {
+		t.Fatalf("append via usecase: %v", err)
+	}
+	uid3 := created.Entry.IMAPUID
+	flagMsg(uid3, `\Seen`)
+	// Flag UID1: gives A a flag-update FETCH to deliver alongside the new msg.
+	flagMsg(1, `\Flagged`)
+
+	time.Sleep(1200 * time.Millisecond)
+
+	// Session A NOOP (Poll #1): must announce EXISTS=3 (UID3 is new) and
+	// deliver the flag update for UID1. Without the fix, ChangeNewMessage
+	// misses UID3 (entry.modseq ≠ message.modseq), so EXISTS stays at 2 and
+	// mbox.At advances past UID3's created_at_modseq — a permanent
+	// desynchronization of the client's sequence number space.
+	existsA = assertNoSeqTooHigh(t, cA, existsA)
+	if existsA != 3 {
+		t.Errorf("after Poll #1 client EXISTS=%d, want 3: msg 3 (appended and "+
+			"flagged by another session) was never announced as New", existsA)
+	}
 }
 
 // TestConcurrentAppendExpungeSeqnum verifies that an unsolicited EXPUNGE

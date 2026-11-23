@@ -1152,7 +1152,12 @@ func TestWatcher_Sync(t *testing.T) {
 
 		m := byUID(got)
 		require.Contains(t, m, uint32(1))
-		require.NotNil(t, m[1].Updated)
+		// Relative to since=0 every live entry was created after the snapshot,
+		// so UID 1 is New even though its message was flag-updated later
+		// (entry and message modseqs differ). It must not be reported as
+		// Updated: the client has never been told it exists.
+		require.NotNil(t, m[1].New)
+		require.Nil(t, m[1].Updated)
 		require.NotNil(t, m[2].Deleted)
 		require.NotNil(t, m[3].New)
 		require.NotNil(t, m[4].New)

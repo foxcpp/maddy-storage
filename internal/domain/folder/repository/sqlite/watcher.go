@@ -103,14 +103,25 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since, deletesSi
 		conds = append(conds, delCond)
 	}
 	if types.Includes(folder.ChangeNewMessage) {
-		conds = append(conds, e.Modseq.GT(j.Int(int64(since))).
-			AND(e.Modseq.EQ(table.Messages.Modseq)).
-			AND(e.DeletedAt.IS_NULL()))
+		// A new entry is one created after the client's snapshot. We
+		// deliberately do NOT check entry.modseq == message.modseq here:
+		// if the entry was flag-updated immediately after creation its
+		// modseqs diverge, but it is still a new message that the client
+		// must learn about via EXISTS.
+		newCond := e.CreatedAtModseq.GT(j.Int(int64(since))).
+			AND(e.DeletedAt.IS_NULL())
+		conds = append(conds, newCond)
 	}
 	if types.Includes(folder.ChangeMessageUpdated) {
-		conds = append(conds, e.Modseq.NOT_EQ(table.Messages.Modseq).
+		// Only report flag updates for entries the client already knows
+		// about (created_at_modseq <= since). New entries are handled by
+		// ChangeNewMessage above; including them here would cause a double
+		// announcement.
+		updCond := e.Modseq.NOT_EQ(table.Messages.Modseq).
 			AND(table.Messages.Modseq.GT(j.Int(int64(since)))).
-			AND(e.DeletedAt.IS_NULL()))
+			AND(e.CreatedAtModseq.LT_EQ(j.Int(int64(since)))).
+			AND(e.DeletedAt.IS_NULL())
+		conds = append(conds, updCond)
 	}
 	anyChange := conds[0]
 	for _, c := range conds[1:] {
@@ -146,7 +157,10 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since, deletesSi
 		change := folder.EntryChange{}
 		if !entry.DeletedAt.IsZero() {
 			change.Deleted = entry
-		} else if uint64(rows[i].MsgModSeq) == uint64(entry.ModSeq) {
+		} else if entry.CreatedAtModSeq > since {
+			// Created after the client's snapshot: new for the client even if
+			// the message was flag-updated since (entry and message modseqs
+			// diverge in that case).
 			change.New = entry
 		} else {
 			change.Updated = entry
