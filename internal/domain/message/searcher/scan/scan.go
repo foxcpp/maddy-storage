@@ -121,7 +121,6 @@ func (s *Searcher) Search(ctx context.Context, accountID ulid.ULID, cond *search
 
 	res, err := s.metaSearch.Search(ctx, accountID, split.Metadata, searcher.Opts{
 		At:        opts.At,
-		DeletesAt: opts.DeletesAt,
 		ReturnAll: true,
 		// Match evaluates sequence number ranges (including ones nested in
 		// Not/Or) against FoundMsg.SeqNum, so it must be populated even if

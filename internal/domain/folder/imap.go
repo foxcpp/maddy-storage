@@ -2,11 +2,16 @@ package folder
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/oklog/ulid/v2"
 )
 
 type ModSeq uint64
+
+func (m ModSeq) String() string {
+	return strconv.FormatUint(uint64(m), 10)
+}
 
 type IMAPFolder struct {
 	ID          ulid.ULID

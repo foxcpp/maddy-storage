@@ -19,7 +19,7 @@ import (
 
 type selectedMbox struct {
 	FolderID          ulid.ULID
-	At, DeletesAt     folder.ModSeq
+	At                folder.ModSeqState
 	Msgs              uint32
 	MaxUID            uint32
 	Recents           recent.Set
@@ -44,10 +44,17 @@ var errSeqOutOfRange = &imap.Error{
 	Text: "Sequence number out ouf range",
 }
 
+func (m *selectedMbox) recentsRange() folder.Range {
+	rang, err := m.idsAsRange(m.Recents.Set)
+	if err != nil {
+		panic(err)
+	}
+	return rang
+}
+
 func (m *selectedMbox) idsAsRange(set imap.NumSet) (folder.Range, error) {
 	res := folder.Range{
-		At:        m.At,
-		DeletesAt: m.DeletesAt,
+		At: m.At,
 	}
 	if imap.IsSearchRes(set) {
 		set = m.SavedSearchResult
@@ -139,10 +146,9 @@ func (m *selectedMbox) searchIDsAsRange(set imap.NumSet) (folder.Range, error) {
 
 	if len(clamped) == 0 {
 		return folder.Range{
-			SeqNum:    true,
-			Values:    []uint32{},
-			At:        m.At,
-			DeletesAt: m.DeletesAt,
+			SeqNum: true,
+			Values: []uint32{},
+			At:     m.At,
 		}, nil
 	}
 

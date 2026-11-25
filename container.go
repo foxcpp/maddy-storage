@@ -32,6 +32,7 @@ type SQLiteConfig struct {
 	SQLite     sqlite.Cfg
 	ScanSearch scan.Cfg
 	MetaSearch metaonlysqlite.Cfg
+	Watcher    foldersqlite.WatcherConfig
 }
 
 var DefaultsSQLite = SQLiteConfig{
@@ -43,6 +44,10 @@ var DefaultsSQLite = SQLiteConfig{
 	},
 	MetaSearch: metaonlysqlite.Cfg{
 		MaxResults: 100,
+	},
+	Watcher: foldersqlite.WatcherConfig{
+		PollInterval:   time.Second,
+		MaxSyncEntries: 10000,
 	},
 }
 
@@ -96,7 +101,7 @@ func NewUsingSQLite(
 	changelogRepo := changelogsqlite.New(db)
 
 	c.Recents = recentsqlcommon.New(db)
-	c.Watcher = foldersqlite.NewWatcher(1*time.Second, db)
+	c.Watcher = foldersqlite.NewWatcher(cfg.Watcher, db)
 
 	c.Searcher = scan.New(
 		cfg.ScanSearch,

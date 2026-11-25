@@ -141,7 +141,6 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 		ReturnModSeq:  hasModSeq,
 		ReturnSeqNums: kind == imapserver.NumKindSeq,
 		At:            s.mbox.At,
-		DeletesAt:     s.mbox.DeletesAt,
 	})
 	if err != nil {
 		return nil, s.asIMAPError(err)

@@ -16,6 +16,7 @@ type Entry struct {
 	SeqNum          uint32 // Read-only from DB, empty on creation
 	CreatedAt       time.Time
 	DeletedAt       time.Time // Returned only by watcher or DeletedEntries
+	DeletedAtModSeq ModSeq    // Returned only by watcher or DeletedEntries
 }
 
 func (e Entry) String() string {

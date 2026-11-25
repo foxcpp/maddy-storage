@@ -513,23 +513,27 @@ func (r repo) DeleteTree(ctx context.Context, accountID ulid.ULID, root string) 
 
 // visibleAt limits entries to the ones existing at the account state
 // identified by "at" and "deletesAt" modseqs.
-func visibleAt(e *table.FolderEntriesTable, at, deletesAt folder.ModSeq) j.BoolExpression {
+func visibleAt(e *table.FolderEntriesTable, at folder.ModSeqState) j.BoolExpression {
 	// XXX: Duplicated in searcher code.
 
-	if deletesAt == 0 {
-		deletesAt = at
+	if at.DeletesAt == 0 {
+		at.DeletesAt = at.CreatesAt
 	}
 
-	return e.CreatedAtModseq.LT_EQ(j.Int(int64(at))).
-		AND(e.DeletedAt.IS_NULL().OR(e.Modseq.GT(j.Int(int64(deletesAt)))))
+	// TODO: We need a separate ModSeq for tracking message deletion since message
+	// can be updated in a session that still has it available, incorrectly bringing
+	// the EXPUNGEd message back into view of a connection that should not see it.
+
+	return e.CreatedAtModseq.LT_EQ(j.Int(int64(at.CreatesAt))).
+		AND(e.DeletedAtModseq.IS_NULL().OR(e.DeletedAtModseq.GT(j.Int(int64(at.DeletesAt)))))
 }
 
 // seqNums returns a sub-query numbering entries of the folder the way they
 // were visible at the specified state. Exposed columns are "folder_id", "uid"
 // and "seq".
-func seqNums(folderID ulid.ULID, at, deletesAt folder.ModSeq) (j.SelectTable, j.ColumnBlob, j.ColumnInteger, j.ColumnInteger) {
+func seqNums(folderID ulid.ULID, at folder.ModSeqState) (j.SelectTable, j.ColumnBlob, j.ColumnInteger, j.ColumnInteger) {
 	// XXX: Duplicated in searcher code.
-	if at == 0 {
+	if at.IsZero() {
 		panic("ranges.At must be set to use ranges.SeqNum or returnSeq")
 	}
 
@@ -540,7 +544,7 @@ func seqNums(folderID ulid.ULID, at, deletesAt folder.ModSeq) (j.SelectTable, j.
 		j.ROW_NUMBER().OVER(j.PARTITION_BY(e.FolderID).ORDER_BY(e.UID)).AS("seq"),
 	).
 		FROM(e).
-		WHERE(e.FolderID.EQ(sqlite.ULID(folderID)).AND(visibleAt(e, at, deletesAt))).
+		WHERE(e.FolderID.EQ(sqlite.ULID(folderID)).AND(visibleAt(e, at))).
 		AsTable("seqnums")
 
 	return sub, e.FolderID.From(sub), e.UID.From(sub), j.IntegerColumn("seq").From(sub)
@@ -564,11 +568,11 @@ func newEntriesQuery(folderID ulid.ULID, ranges folder.Range, withSeq bool) entr
 
 	switch {
 	case withSeq:
-		sub, subFolder, subUID, subSeq := seqNums(folderID, ranges.At, ranges.DeletesAt)
+		sub, subFolder, subUID, subSeq := seqNums(folderID, ranges.At)
 		q.from = e.INNER_JOIN(sub, subUID.EQ(e.UID).AND(subFolder.EQ(e.FolderID)))
 		q.seq = subSeq
-	case ranges.At != 0:
-		q.where = q.where.AND(visibleAt(e, ranges.At, ranges.DeletesAt))
+	case !ranges.At.IsZero():
+		q.where = q.where.AND(visibleAt(e, ranges.At))
 	default:
 		q.where = q.where.AND(e.DeletedAt.IS_NULL())
 	}
@@ -645,7 +649,7 @@ func (r repo) ReplaceEntries(ctx context.Context, old []folder.Entry, new []fold
 			stmt := table.FolderEntries.UPDATE().
 				SET(
 					table.FolderEntries.DeletedAt.SET(sqlite.Timestamp(time.Now())),
-					table.FolderEntries.Modseq.SET(j.Int(int64(modSeq))),
+					table.FolderEntries.DeletedAtModseq.SET(j.Int(int64(modSeq))),
 				).
 				WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(ent.FolderID)).
 					AND(table.FolderEntries.MessageID.EQ(sqlite.ULID(ent.MsgID))).
@@ -725,7 +729,7 @@ func (r repo) DeleteEntryByIDs(ctx context.Context, folderID ulid.ULID, ids []ul
 	stmt := table.FolderEntries.UPDATE().
 		SET(
 			table.FolderEntries.DeletedAt.SET(sqlite.Timestamp(time.Now())),
-			table.FolderEntries.Modseq.SET(j.Int(int64(modSeq))),
+			table.FolderEntries.DeletedAtModseq.SET(j.Int(int64(modSeq))),
 		).
 		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)).
 			AND(table.FolderEntries.MessageID.IN(sqlite.ULIDList(ids)...)).
@@ -738,7 +742,7 @@ func (r repo) DeleteEntryByIDs(ctx context.Context, folderID ulid.ULID, ids []ul
 	return entriesAsModels(rows)
 }
 
-func (r repo) DeleteEntryByRange(ctx context.Context, folderID ulid.ULID, ranges folder.Range, returnSeq bool) ([]folder.Entry, error) {
+func (r repo) DeleteEntryByRange(ctx context.Context, folderID ulid.ULID, ranges folder.Range, returnSeq bool, modSeq folder.ModSeq) ([]folder.Entry, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.DeleteEntryByRange").End()
 
 	var deleted []folder.Entry
@@ -761,7 +765,10 @@ func (r repo) DeleteEntryByRange(ctx context.Context, folderID ulid.ULID, ranges
 
 		var rows []model.FolderEntries
 		stmt := table.FolderEntries.UPDATE().
-			SET(table.FolderEntries.DeletedAt.SET(sqlite.Timestamp(now))).
+			SET(
+				table.FolderEntries.DeletedAt.SET(sqlite.Timestamp(now)),
+				table.FolderEntries.DeletedAtModseq.SET(j.Int(int64(modSeq))),
+			).
 			WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)).
 				AND(table.FolderEntries.UID.IN(uids...)).
 				AND(table.FolderEntries.DeletedAt.IS_NULL())).
@@ -793,14 +800,15 @@ func (r repo) DeleteEntryByRange(ctx context.Context, folderID ulid.ULID, ranges
 	return deleted, nil
 }
 
-func (r repo) UsedFlags(ctx context.Context, folderID ulid.ULID) ([]string, error) {
+func (r repo) UsedFlags(ctx context.Context, folderID ulid.ULID, at folder.ModSeqState) ([]string, error) {
 	var rows []struct{ Flag string }
 
 	stmt := j.SELECT(table.MessageFlags.Flag.AS("flag")).DISTINCT().
 		FROM(table.FolderEntries.INNER_JOIN(table.MessageFlags,
 			table.FolderEntries.MessageID.EQ(table.MessageFlags.MessageID))).
 		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)).
-			AND(table.FolderEntries.DeletedAt.IS_NULL())).
+			AND(table.FolderEntries.DeletedAt.IS_NULL()).
+			AND(visibleAt(table.FolderEntries, at))).
 		ORDER_BY(table.FolderEntries.CreatedAt)
 	if err := r.executor.Query(ctx, stmt, &rows); err != nil {
 		return nil, fmt.Errorf("failed to fetch used flags for folder %v: %w", folderID, err)
@@ -857,6 +865,32 @@ func (r repo) TouchEntries(ctx context.Context, folderID ulid.ULID, ids []ulid.U
 		resMap[id] = folder.ModSeq(row.Modseq)
 	}
 	return resMap, nil
+}
+
+func (r repo) CurrentModSeq(ctx context.Context, folderID ulid.ULID) (folder.ModSeqState, error) {
+	var row struct {
+		ModSeq          folder.ModSeq `alias:"state.modseq"`
+		CreatedAtModSeq folder.ModSeq `alias:"state.created"`
+		DeletedAtModSeq folder.ModSeq `alias:"state.deleted"`
+	}
+
+	stmt := j.SELECT(
+		j.COALESCE(j.MAX(table.FolderEntries.Modseq), j.Int(0)).AS("state.modseq"),
+		j.COALESCE(j.MAX(table.FolderEntries.CreatedAtModseq), j.Int(0)).AS("state.created"),
+		j.COALESCE(
+			sqlite.FILTER(j.MAX(table.FolderEntries.DeletedAtModseq)).WHERE(table.FolderEntries.DeletedAtModseq.IS_NOT_NULL()),
+			j.Int(0),
+		).AS("state.deleted"),
+	).FROM(table.FolderEntries).WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)))
+	if err := r.executor.Query(ctx, stmt, &row); err != nil {
+		return folder.ModSeqState{}, fmt.Errorf("failed to fetch max mod sequence for folder %v: %w", folderID, err)
+	}
+
+	return folder.ModSeqState{
+		CreatesAt: row.CreatedAtModSeq,
+		UpdatesAt: row.ModSeq,
+		DeletesAt: row.DeletedAtModSeq,
+	}, nil
 }
 
 func (r repo) Tx(ctx context.Context, readOnly bool, f func(r folder.Repo) error) error {

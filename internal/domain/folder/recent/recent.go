@@ -40,6 +40,22 @@ func (set *Set) Contains(uid uint32) bool {
 	return set.Set.Contains(imap.UID(uid))
 }
 
+func (set *Set) Add(uid uint32) {
+	set.Set.AddNum(imap.UID(uid))
+	set.Size += 1
+}
+
+func (set *Set) AsUIDList() []uint32 {
+	res := make([]uint32, 0, set.Size)
+	for _, r := range set.Set {
+		for i := r.Start; i <= r.Stop; i++ {
+			res = append(res, uint32(i))
+		}
+	}
+
+	return res
+}
+
 func (set *Set) AsIMAPUIDList() []int {
 	res := make([]int, 0, set.Size)
 	for _, r := range set.Set {

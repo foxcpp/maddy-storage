@@ -13,10 +13,12 @@ import (
 func newSearchTestSession() *session {
 	return &session{
 		mbox: selectedMbox{
-			Msgs:      10,
-			MaxUID:    20,
-			At:        5,
-			DeletesAt: 4,
+			Msgs:   10,
+			MaxUID: 20,
+			At: folder.ModSeqState{
+				CreatesAt: 5,
+				DeletesAt: 4,
+			},
 		},
 	}
 }
@@ -132,8 +134,8 @@ func TestCriteriaAsSearcherCondNumericIDs(t *testing.T) {
 	uids := cond.NumericIDs[0]
 	require.False(t, uids.SeqNum)
 	require.Equal(t, []uint32{3, 7}, uids.Values)
-	require.Equal(t, folder.ModSeq(5), uids.At)
-	require.Equal(t, folder.ModSeq(4), uids.DeletesAt)
+	require.Equal(t, folder.ModSeq(5), uids.At.CreatesAt)
+	require.Equal(t, folder.ModSeq(4), uids.At.DeletesAt)
 
 	seqs := cond.NumericIDs[1]
 	require.True(t, seqs.SeqNum)

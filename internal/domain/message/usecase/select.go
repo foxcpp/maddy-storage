@@ -10,7 +10,7 @@ import (
 )
 
 type InfoOpts struct {
-	At folder.ModSeq
+	At folder.ModSeqState
 
 	ReturnNamespace bool
 	ReturnIMAPMeta  bool
@@ -35,8 +35,8 @@ type FolderInfo struct {
 	DeletedMsgs uint32
 	DeletedSize int64
 	UnseenMsgs  uint32
-	MaxModSeq   folder.ModSeq
-	AcctModSeq  folder.ModSeq
+
+	ModSeq folder.ModSeqState
 }
 
 func (uc *Usecase) fetchFolderInfo(ctx context.Context, f *folder.Folder, opts InfoOpts) (FolderInfo, error) {
@@ -44,13 +44,16 @@ func (uc *Usecase) fetchFolderInfo(ctx context.Context, f *folder.Folder, opts I
 		Folder: f,
 	}
 
-	if opts.At == 0 {
-		modSeq, err := uc.imapRepo.LastModSeq(ctx, f.AccountID)
+	if opts.At.IsZero() || opts.ReturnModSeq {
+		modSeq, err := uc.folderRepo.CurrentModSeq(ctx, f.ID)
 		if err != nil {
-			return FolderInfo{}, fmt.Errorf("last modseq: %w", err)
+			return FolderInfo{}, fmt.Errorf("fetch current mod seq: %w", err)
 		}
-		opts.At = modSeq
-		info.AcctModSeq = modSeq
+
+		if opts.At.IsZero() {
+			opts.At = modSeq
+		}
+		info.ModSeq = modSeq
 	}
 
 	if opts.ReturnIMAPMeta {
@@ -62,7 +65,7 @@ func (uc *Usecase) fetchFolderInfo(ctx context.Context, f *folder.Folder, opts I
 	}
 
 	if opts.UsedFlags {
-		flags, err := uc.folderRepo.UsedFlags(ctx, f.ID)
+		flags, err := uc.folderRepo.UsedFlags(ctx, f.ID, info.ModSeq)
 		if err != nil {
 			return FolderInfo{}, fmt.Errorf("failed to get used flags (%v): %w",
 				f.ID, err)
@@ -77,7 +80,6 @@ func (uc *Usecase) fetchFolderInfo(ctx context.Context, f *folder.Folder, opts I
 			ctx, f.AccountID, f.ID,
 			searcher.Opts{
 				At:              opts.At,
-				DeletesAt:       opts.At,
 				ReturnMaxUID:    opts.ReturnMaxUID,
 				ReturnCount:     opts.CountMsgs,
 				ReturnTotalSize: opts.CountSize,
@@ -91,7 +93,6 @@ func (uc *Usecase) fetchFolderInfo(ctx context.Context, f *folder.Folder, opts I
 				ctx, f.AccountID,
 				f.ID, "\\Seen", searcher.Opts{
 					At:          opts.At,
-					DeletesAt:   opts.At,
 					ReturnCount: true,
 				})
 			if err != nil {
@@ -103,7 +104,6 @@ func (uc *Usecase) fetchFolderInfo(ctx context.Context, f *folder.Folder, opts I
 				ctx, f.AccountID,
 				f.ID, "\\Deleted", searcher.Opts{
 					At:          opts.At,
-					DeletesAt:   opts.At,
 					ReturnCount: true,
 				})
 			if err != nil {

@@ -10,15 +10,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func appendMsg(t *testing.T, cl *imapclient.Client, mailbox, msg string) {
+func appendMsg(t *testing.T, cl *imapclient.Client, mailbox, msg string) *imap.AppendData {
 	t.Helper()
 
 	cmd := cl.Append(mailbox, int64(len(msg)), &imap.AppendOptions{})
 	_, err := io.WriteString(cmd, msg)
 	require.NoError(t, err)
 	require.NoError(t, cmd.Close())
-	_, err = cmd.Wait()
+
+	data, err := cmd.Wait()
 	require.NoError(t, err)
+
+	return data
 }
 
 // Searches that combine NOT/OR with content (header/body) conditions cannot be

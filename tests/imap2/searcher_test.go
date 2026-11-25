@@ -59,7 +59,7 @@ func TestSearcherSeqNumsWithoutFolderFilter(t *testing.T) {
 	defer cleanup()
 
 	res, err := s.Searcher.Search(context.Background(), accountID, &searcher.Cond{},
-		searcher.Opts{ReturnAll: true, ReturnSeqNums: true, At: 100})
+		searcher.Opts{ReturnAll: true, ReturnSeqNums: true, At: folder.ModSeqState{CreatesAt: 100}})
 	require.NoError(t, err)
 	require.Len(t, res.All, 3)
 

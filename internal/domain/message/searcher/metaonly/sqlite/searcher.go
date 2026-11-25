@@ -90,29 +90,29 @@ func andExpression(conds []j.BoolExpression) j.BoolExpression {
 
 // visibleAt limits entries to the ones existing at the account state
 // identified by "at" and "deletesAt" modseqs.
-func visibleAt(e *table.FolderEntriesTable, at, deletesAt folder.ModSeq) j.BoolExpression {
+func visibleAt(e *table.FolderEntriesTable, at folder.ModSeqState) j.BoolExpression {
 	// XXX: Duplicated in folder repository code.
 
-	if deletesAt == 0 {
-		deletesAt = at
+	if at.DeletesAt == 0 {
+		at.DeletesAt = at.CreatesAt
 	}
 
-	return e.CreatedAtModseq.LT_EQ(j.Int(int64(at))).
-		AND(e.DeletedAt.IS_NULL().OR(e.Modseq.GT(j.Int(int64(deletesAt)))))
+	return e.CreatedAtModseq.LT_EQ(j.Int(int64(at.CreatesAt))).
+		AND(e.DeletedAtModseq.IS_NULL().OR(e.DeletedAtModseq.GT(j.Int(int64(at.DeletesAt)))))
 }
 
 // seqNums returns a sub-query numbering entries of each folder the way they
 // were visible at the specified state. Exposed columns are "folder_id", "uid"
 // and "seq". If folders is empty, all folders are numbered.
-func seqNums(at, deletesAt folder.ModSeq, folders []ulid.ULID) (sub j.SelectTable, folderID j.ColumnBlob, uid, seq j.ColumnInteger) {
+func seqNums(at folder.ModSeqState, folders []ulid.ULID) (sub j.SelectTable, folderID j.ColumnBlob, uid, seq j.ColumnInteger) {
 	// XXX: Duplicated in folder repository code.
-	if at == 0 {
+	if at.IsZero() {
 		panic("ranges.At must be set to use ranges.SeqNum or returnSeq")
 	}
 
 	e := table.FolderEntries.AS("seqnums_entries")
 
-	where := visibleAt(e, at, deletesAt)
+	where := visibleAt(e, at)
 	if len(folders) != 0 {
 		where = e.FolderID.IN(blobs(folders)...).AND(where)
 	}
@@ -338,13 +338,13 @@ func newQuery(ctx context.Context, accountID ulid.ULID, cond *searcher.Cond, opt
 
 	switch {
 	case cond.NeedsSeqNum() || opts.ReturnSeqNums:
-		sub, subFolder, subUID, subSeq := seqNums(opts.At, opts.DeletesAt, cond.FolderIDs)
+		sub, subFolder, subUID, subSeq := seqNums(opts.At, cond.FolderIDs)
 		q.from = q.from.INNER_JOIN(sub, subUID.EQ(e.UID).AND(subFolder.EQ(e.FolderID)))
 		q.seq = subSeq
-	case opts.At != 0:
-		q.where = q.where.AND(visibleAt(e, opts.At, opts.DeletesAt))
+	case !opts.At.IsZero():
+		q.where = q.where.AND(visibleAt(e, opts.At))
 	default:
-		q.where = q.where.AND(e.DeletedAt.IS_NULL())
+		q.where = q.where.AND(e.DeletedAtModseq.IS_NULL())
 	}
 
 	for _, c := range joinConds(ctx, cond, q.seq) {
@@ -482,7 +482,7 @@ func (s *Searcher) searchAll(ctx context.Context, accountID ulid.ULID, cond *sea
 		j.Func("max", e.Modseq, table.Messages.Modseq).AS(alias + "modseq"),
 		table.Messages.UpdatedAt.AS(alias + "updated_at"),
 		table.Messages.TotalSize.AS(alias + "total_size"),
-		e.DeletedAt.AS(alias + "deleted_at"),
+		e.DeletedAtModseq.AS(alias + "deleted_at"),
 	}
 	if opts.ReturnSeqNums {
 		proj = append(proj, q.seq.AS(alias+"seq"))

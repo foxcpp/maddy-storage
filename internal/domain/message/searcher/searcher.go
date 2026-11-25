@@ -31,8 +31,7 @@ type Opts struct {
 	// Calculate and return per-folder message sequence numbers
 	// based on folder state at given point in time.
 	ReturnSeqNums bool
-	At            folder.ModSeq
-	DeletesAt     folder.ModSeq
+	At            folder.ModSeqState
 
 	Sort []SortKey // Only used with ReturnAll
 }

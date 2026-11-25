@@ -80,7 +80,7 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 	hasNewFlags := false
 	for _, upd := range upds {
 		needUpdate := false
-		if upd.PreviousAt > s.mbox.At {
+		if upd.PreviousAt > s.mbox.At.CreatesAt {
 			// Message changed between last synchronization
 			// produce update anyway.
 			needUpdate = true

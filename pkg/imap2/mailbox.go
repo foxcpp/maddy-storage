@@ -103,7 +103,6 @@ func (s *session) Rename(mailbox, newName string, opts *imap.RenameOptions) erro
 				},
 			},
 			At:        s.mbox.At,
-			DeletesAt: s.mbox.DeletesAt,
 		}, s.mbox.FolderID, created.Path, false)
 		if err != nil {
 			return s.asIMAPError(err)

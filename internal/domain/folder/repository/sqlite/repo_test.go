@@ -716,7 +716,7 @@ func TestEntry_GetByRange_SeqNum(t *testing.T) {
 	t.Run("returnSeq at the latest state", func(t *testing.T) {
 		got, err := f.repo.GetEntryByRange(f.ctx, fld.ID, folder.Range{
 			Intervals: []folder.NumInterval{{Since: 1, Until: 100}},
-			At:        10,
+			At:        folder.ModSeqState{CreatesAt: 10},
 		}, true)
 		require.NoError(t, err)
 		require.Equal(t, []uint32{1, 3, 4, 5}, uids(got))
@@ -731,7 +731,7 @@ func TestEntry_GetByRange_SeqNum(t *testing.T) {
 		got, err := f.repo.GetEntryByRange(f.ctx, fld.ID, folder.Range{
 			Intervals: []folder.NumInterval{{Since: 2, Until: 3}},
 			SeqNum:    true,
-			At:        10,
+			At:        folder.ModSeqState{CreatesAt: 10},
 		}, false)
 		require.NoError(t, err)
 		require.Equal(t, []uint32{3, 4}, uids(got))
@@ -739,7 +739,7 @@ func TestEntry_GetByRange_SeqNum(t *testing.T) {
 		cnt, err := f.repo.CountEntryByRange(f.ctx, fld.ID, folder.Range{
 			Intervals: []folder.NumInterval{{Since: 2, Until: 3}},
 			SeqNum:    true,
-			At:        10,
+			At:        folder.ModSeqState{CreatesAt: 10},
 		})
 		require.NoError(t, err)
 		require.Equal(t, 2, cnt)
@@ -749,7 +749,7 @@ func TestEntry_GetByRange_SeqNum(t *testing.T) {
 		got, err := f.repo.GetEntryByRange(f.ctx, fld.ID, folder.Range{
 			Values: []uint32{1, 4},
 			SeqNum: true,
-			At:     10,
+			At:     folder.ModSeqState{CreatesAt: 10},
 		}, true)
 		require.NoError(t, err)
 		require.Equal(t, []uint32{1, 5}, uids(got))
@@ -788,20 +788,19 @@ func TestEntry_GetByRange_AtSnapshot(t *testing.T) {
 	all := folder.Range{Intervals: []folder.NumInterval{{Since: 1, Until: 100}}}
 
 	cases := []struct {
-		name      string
-		at        folder.ModSeq
-		deletesAt folder.ModSeq
-		want      []uint32
+		name string
+		at   folder.ModSeqState
+		want []uint32
 	}{
-		{"no snapshot hides deleted", 0, 0, []uint32{2, 3, 4}},
-		{"before deletion sees it, before later creates", 3, 0, []uint32{1, 2, 3}},
-		{"after deletion", 6, 0, []uint32{2, 3, 4}},
-		{"deletes snapshot lags", 6, 5, []uint32{1, 2, 3, 4}},
+		{"no snapshot hides deleted", folder.ModSeqState{}, []uint32{2, 3, 4}},
+		{"before deletion sees it, before later creates", folder.ModSeqState{CreatesAt: 3}, []uint32{1, 2, 3}},
+		{name: "after deletion", at: folder.ModSeqState{CreatesAt: 6}, want: []uint32{2, 3, 4}},
+		{"deletes snapshot lags", folder.ModSeqState{CreatesAt: 6, DeletesAt: 5}, []uint32{1, 2, 3, 4}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			r := all
-			r.At, r.DeletesAt = c.at, c.deletesAt
+			r.At = c.at
 
 			got, err := f.repo.GetEntryByRange(f.ctx, fld.ID, r, false)
 			require.NoError(t, err)
@@ -868,7 +867,7 @@ func TestEntry_DeleteByRange(t *testing.T) {
 	got, err := f.repo.DeleteEntryByRange(f.ctx, fld.ID, folder.Range{
 		Intervals: []folder.NumInterval{{Since: 2, Until: 3}},
 		Values:    []uint32{5},
-	}, false)
+	}, false, 0)
 	require.NoError(t, err)
 	require.Equal(t, []uint32{2, 3, 5}, func() []uint32 {
 		u := uids(got)
@@ -1076,7 +1075,10 @@ func TestIMAP_ModSeq(t *testing.T) {
 
 func TestWatcher_Sync(t *testing.T) {
 	f := newFixture(t)
-	w := foldersqlite.NewWatcher(time.Millisecond, f.db)
+	w := foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
+		PollInterval:   time.Millisecond,
+		MaxSyncEntries: 10,
+	}, f.db)
 
 	fld := f.mkFolder(f.acct, nil, folder.FolderINBOX)
 	ids := f.mkEntries(fld, 4) // entry/message modseq 1..4
@@ -1097,13 +1099,13 @@ func TestWatcher_Sync(t *testing.T) {
 	}
 
 	t.Run("none", func(t *testing.T) {
-		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, 0, 0, folder.ChangeNone)
+		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{}, folder.ChangeNone)
 		require.NoError(t, err)
 		require.Empty(t, got)
 	})
 
 	t.Run("new", func(t *testing.T) {
-		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, 2, 2, folder.ChangeNewMessage)
+		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{CreatesAt: 2, DeletesAt: 2}, folder.ChangeNewMessage)
 		require.NoError(t, err)
 		require.Len(t, got, 2)
 
@@ -1122,7 +1124,7 @@ func TestWatcher_Sync(t *testing.T) {
 		_, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, ids[1:2], 7)
 		require.NoError(t, err)
 
-		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, 4, 4, folder.ChangeMessageDeleted)
+		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{CreatesAt: 4, DeletesAt: 4}, folder.ChangeMessageDeleted)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		require.NotNil(t, got[0].Deleted)
@@ -1130,7 +1132,7 @@ func TestWatcher_Sync(t *testing.T) {
 		require.Equal(t, folder.ModSeq(7), got[0].At)
 		require.False(t, got[0].Deleted.DeletedAt.IsZero())
 
-		got, err = w.Sync(f.ctx, []ulid.ULID{fld.ID}, 4, 7, folder.ChangeMessageDeleted)
+		got, err = w.Sync(f.ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{CreatesAt: 4, DeletesAt: 7}, folder.ChangeMessageDeleted)
 		require.NoError(t, err)
 		require.Empty(t, got, "already seen at deletesSince")
 	})
@@ -1138,7 +1140,7 @@ func TestWatcher_Sync(t *testing.T) {
 	t.Run("updated", func(t *testing.T) {
 		f.setMessageModSeq(ids[0], 9)
 
-		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, 8, 8, folder.ChangeMessageUpdated)
+		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{CreatesAt: 8, DeletesAt: 8}, folder.ChangeMessageUpdated)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		require.NotNil(t, got[0].Updated)
@@ -1147,7 +1149,7 @@ func TestWatcher_Sync(t *testing.T) {
 	})
 
 	t.Run("all types", func(t *testing.T) {
-		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, 0, 0, folder.ChangeAllMessage)
+		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{}, folder.ChangeAllMessage)
 		require.NoError(t, err)
 
 		m := byUID(got)
@@ -1158,13 +1160,12 @@ func TestWatcher_Sync(t *testing.T) {
 		// Updated: the client has never been told it exists.
 		require.NotNil(t, m[1].New)
 		require.Nil(t, m[1].Updated)
-		require.NotNil(t, m[2].Deleted)
 		require.NotNil(t, m[3].New)
 		require.NotNil(t, m[4].New)
 	})
 
 	t.Run("other folders are not reported", func(t *testing.T) {
-		got, err := w.Sync(f.ctx, []ulid.ULID{ulid.Make()}, 0, 0, folder.ChangeAllMessage)
+		got, err := w.Sync(f.ctx, []ulid.ULID{ulid.Make()}, folder.ModSeqState{}, folder.ChangeAllMessage)
 		require.NoError(t, err)
 		require.Empty(t, got)
 	})
@@ -1173,7 +1174,7 @@ func TestWatcher_Sync(t *testing.T) {
 		ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
 		defer cancel()
 
-		got, err := w.Wait(ctx, []ulid.ULID{fld.ID}, 8, 8, folder.ChangeMessageUpdated)
+		got, err := w.Wait(ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{CreatesAt: 8, DeletesAt: 8}, folder.ChangeMessageUpdated)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 	})

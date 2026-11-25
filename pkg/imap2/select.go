@@ -55,6 +55,9 @@ func (s *session) Select(mailbox string, options *imap.SelectOptions) (*imap.Sel
 		usedFlagsMap[string(flag)] = struct{}{}
 	}
 	for _, val := range info.UsedFlags {
+		if _, ok := usedFlagsMap[val]; ok {
+			continue
+		}
 		folderFlags = append(folderFlags, val)
 		usedFlagsMap[val] = struct{}{}
 	}
@@ -62,9 +65,9 @@ func (s *session) Select(mailbox string, options *imap.SelectOptions) (*imap.Sel
 	var recents recent.Set
 	if !s.enabledCaps.Has(imap.CapIMAP4rev2) {
 		if options.ReadOnly {
-			recents, err = s.b.recents.GetRecents(ctx, info.Folder.ID, info.AcctModSeq)
+			recents, err = s.b.recents.GetRecents(ctx, info.Folder.ID, info.ModSeq.CreatesAt)
 		} else {
-			recents, err = s.b.recents.PopRecents(ctx, info.Folder.ID, info.AcctModSeq)
+			recents, err = s.b.recents.PopRecents(ctx, info.Folder.ID, info.ModSeq.CreatesAt)
 		}
 		if err != nil {
 			log.Error("failed to read recents, no flags will be set for this session", zap.Error(err))
@@ -73,8 +76,7 @@ func (s *session) Select(mailbox string, options *imap.SelectOptions) (*imap.Sel
 
 	s.mbox = selectedMbox{
 		FolderID:          info.Folder.ID,
-		At:                info.AcctModSeq,
-		DeletesAt:         info.AcctModSeq,
+		At:                info.ModSeq,
 		Msgs:              info.Msgs,
 		MaxUID:            info.MaxUID,
 		Recents:           recents,
@@ -91,7 +93,7 @@ func (s *session) Select(mailbox string, options *imap.SelectOptions) (*imap.Sel
 	log.Info(
 		"folder open",
 		zap.Stringer("folder_id", s.mbox.FolderID),
-		zap.Uint64("modseq", uint64(info.AcctModSeq)),
+		zap.Stringer("at", info.ModSeq),
 	)
 
 	// TODO: Use read-only flag for optimizations.
@@ -118,7 +120,7 @@ func (s *session) Unselect() error {
 	return s.unselect(ctx)
 }
 
-func (s *session) unselect(ctx context.Context) error {
+func (s *session) unselect(_ context.Context) error {
 	s.mbox = selectedMbox{}
 	return nil
 }

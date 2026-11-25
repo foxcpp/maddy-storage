@@ -32,9 +32,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/tests/imap2/utils"
+	"github.com/oklog/ulid/v2"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const concTestMsg = `From: alice@example.org
@@ -292,6 +297,230 @@ func TestConcurrentAppendImmediateFlagUpdateSeqnum(t *testing.T) {
 	if existsA != 3 {
 		t.Errorf("after Poll #1 client EXISTS=%d, want 3: msg 3 (appended and "+
 			"flagged by another session) was never announced as New", existsA)
+	}
+}
+
+// A message EXPUNGEd in one session does not reappear if STOREd concurrently.
+func TestConcurrentExpungeStore(t *testing.T) {
+	s := utils.TestServer(t)
+	s.Run()
+
+	username, password := s.Account()
+	recorder1 := utils.NewUnilateralRecorder()
+	cl1 := s.Client(recorder1)
+	cl1.Login(username, password)
+
+	// INBOX got 1 message.
+	msgData := appendMsg(t, cl1, folder.FolderINBOX, utils.CRLF(concTestMsg))
+
+	// cl1 SELECT shows that.
+	selectData1, err := cl1.Select(folder.FolderINBOX, nil).Wait()
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), selectData1.NumMessages)
+
+	// Can fetch ENVELOPE for it
+	fetchData1, err := cl1.Fetch(imap.UIDSetNum(msgData.UID), &imap.FetchOptions{
+		Envelope: true,
+	}).Collect()
+	require.NoError(t, err)
+	require.Len(t, fetchData1, 1)
+	assert.Equal(t, "test", fetchData1[0].Envelope.Subject)
+
+	recorder2 := utils.NewUnilateralRecorder()
+	cl2 := s.Client(recorder2)
+	cl2.Login(username, password)
+
+	// cl2 SELECT shows it too.
+	selectData2, err := cl2.Select(folder.FolderINBOX, nil).Wait()
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), selectData2.NumMessages)
+
+	// cl1 adds \Deletes
+	_, err = cl1.Store(imap.UIDSetNum(msgData.UID), &imap.StoreFlags{
+		Flags: []imap.Flag{imap.FlagDeleted},
+		Op:    imap.StoreFlagsAdd,
+	}, nil).Collect()
+	require.NoError(t, err)
+
+	// cl1 EXPUNGEs it
+	expunges1, err := cl1.Expunge().Collect()
+	require.NoError(t, err)
+	require.Equal(t, []uint32{1}, expunges1)
+
+	oneToWildCard := imap.SeqSet{imap.SeqRange{Start: 1, Stop: 0}}
+
+	// cl2 still can access the message (FETCH 1:*).
+	fetchData2, err := cl2.Fetch(oneToWildCard, &imap.FetchOptions{
+		Envelope: true,
+	}).Collect()
+	require.NoError(t, err)
+	require.Len(t, fetchData2, 1)
+	assert.Equal(t, "test", fetchData2[0].Envelope.Subject)
+
+	// cl2 can add \Flagged to it.
+	storeData2, err := cl2.Store(oneToWildCard, &imap.StoreFlags{
+		Flags: []imap.Flag{imap.FlagFlagged},
+		Op:    imap.StoreFlagsAdd,
+	}, nil).Collect()
+	require.NoError(t, err)
+	require.Len(t, storeData2, 1)
+	assert.ElementsMatch(t, []imap.Flag{imap.FlagDeleted, imap.FlagFlagged}, storeData2[0].Flags)
+
+	requireEmptyMailbox := func(cl *imapclient.Client) {
+		t.Helper()
+
+		fetchData1, err = cl.Fetch(oneToWildCard, &imap.FetchOptions{
+			Envelope: true,
+			Flags:    true,
+		}).Collect()
+		require.Error(t, err) // sequence number out of range
+		require.Len(t, fetchData1, 0)
+
+		fetchData1, err = cl.Fetch(imap.UIDSetNum(msgData.UID), &imap.FetchOptions{
+			Envelope: true,
+			Flags:    true,
+		}).Collect()
+		require.NoError(t, err)
+		require.Len(t, fetchData1, 0)
+	}
+
+	// cl1 still does not see it.
+	requireEmptyMailbox(cl1)
+
+	require.NoError(t, cl1.Noop().Wait())
+
+	// ... even after NOOP (Poll).
+	requireEmptyMailbox(cl1)
+
+	// Neither can cl2 after EXPUNGE.
+	expunges2, err := cl2.Expunge().Collect()
+	require.NoError(t, err)
+	require.Equal(t, []uint32{1}, expunges2) // message disappears.
+
+	// ... and mailbox is empty.
+	requireEmptyMailbox(cl2)
+}
+
+// A message learned via EXISTS must subsequently be expunged even if the
+// deletion cursor has not advanced since before its creation.
+func TestConcurrentExpungeAfterAnnouncedAppend(t *testing.T) {
+	ctx := t.Context()
+
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+	msg := utils.CRLF(concTestMsg)
+
+	recorder := utils.NewUnilateralRecorder()
+	c := s.Client(recorder)
+	require.NoError(t, c.Login(username, password).Wait())
+
+	appendMsg(t, c, folder.FolderINBOX, concTestMsg)
+
+	res, err := c.Select(folder.FolderINBOX, nil).Wait()
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), res.NumMessages, "SELECT: EXISTS should be 1")
+
+	acct, err := s.Accounts.GetByName(ctx, username)
+	require.NoError(t, err)
+	created, err := s.Message.CreateMessage(ctx, acct.ID, folder.FolderINBOX, time.Now(), nil, int64(len(msg)), strings.NewReader(msg))
+	require.NoError(t, err)
+
+	require.NoError(t, c.Noop().Wait())
+	assert.Empty(t, recorder.PopExpunge(), "no EXPUNGE should happen")
+
+	mboxUpd := recorder.PopMailbox()
+	if assert.Len(t, mboxUpd, 1, "EXISTS update should happen") {
+		expected := uint32(2)
+		assert.Equal(t, &expected, mboxUpd[0].NumMessages, "after sync client should see 2 messages")
+	}
+
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, created.Entry.FolderID, []ulid.ULID{created.Entry.MsgID})
+	require.NoError(t, err)
+
+	require.NoError(t, c.Noop().Wait())
+	assert.Equal(t, []uint32{2}, recorder.PopExpunge(), "EXPUNGE 2 should happen")
+}
+
+// An entry created and deleted before a poll must not occupy a sequence
+// number after other updates advance the selected mailbox's snapshot.
+func TestConcurrentInvisibleAppendDeleteSeqnum(t *testing.T) {
+	ctx := t.Context()
+
+	s := utils.TestServer(t)
+	s.Run()
+
+	username, password := s.Account()
+	msg := utils.CRLF(concTestMsg)
+
+	c := s.Conn()
+	defer c.Close()
+	c.ExpectPattern(`\* *`)
+	c.Login(username, password)
+
+	appendMsgRaw(c, "INBOX", msg)
+
+	c.Writeln(". SELECT INBOX")
+	exists, _, _ := drainUntilOK(c)
+	if exists != 1 {
+		t.Fatalf("SELECT: got %d EXISTS, want 1", exists)
+	}
+
+	// usecase calls as concurrent write for simplicity
+	acct, err := s.Accounts.GetByName(ctx, username)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	create := func() *messageusecase.CreateData {
+		data, err := s.Message.CreateMessage(ctx, acct.ID, folder.FolderINBOX, time.Now(), nil, int64(len(msg)), strings.NewReader(msg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+
+	invisible := create()
+	t.Logf("invisible: msg_id=%v, uid=%d, created_at_modseq=%v", invisible.Msg.ID, invisible.Entry.IMAPUID, invisible.Entry.CreatedAtModSeq)
+
+	delData, err := s.Message.DeleteByIDs(ctx, acct.ID, invisible.Entry.FolderID, []ulid.ULID{invisible.Entry.MsgID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("delete invisible: at=%v", delData[0].At)
+
+	updData, err := s.Message.AddFlags(
+		ctx, acct.ID, invisible.Entry.FolderID, folder.Range{Values: []uint32{1}},
+		[]string{string(imap.FlagSeen)}, 0, false,
+	)
+	require.NoError(t, err)
+	t.Logf("invisible add flags: at=%v", updData[0].At)
+
+	if got := assertNoSeqTooHigh(t, c, exists); got != 1 {
+		t.Fatalf("after invisible append/delete: EXISTS=%d, want 1", got)
+	}
+
+	visible := create()
+	t.Logf("visible: msg_id=%v, uid=%d, created_at_modseq=%v", visible.Msg.ID, visible.Entry.IMAPUID, visible.Entry.CreatedAtModSeq)
+
+	if got := assertNoSeqTooHigh(t, c, exists); got != 2 {
+		t.Fatalf("after second append: EXISTS=%d, want 2", got)
+	}
+	updData, err = s.Message.AddFlags(
+		ctx, acct.ID, visible.Entry.FolderID, folder.Range{Values: []uint32{visible.Entry.IMAPUID}},
+		[]string{string(imap.FlagFlagged)}, 0, false,
+	)
+	require.NoError(t, err)
+	t.Logf("visible add flags: at=%v", updData[0].At)
+
+	assertNoSeqTooHigh(t, c, 2)
+
+	c.Writeln(fmt.Sprintf(". UID FETCH %d (UID FLAGS)", visible.Entry.IMAPUID))
+	_, _, fetches := drainUntilOK(c)
+	if len(fetches) != 1 || fetches[0] != 2 {
+		t.Errorf("UID FETCH seqnums=%v, want [2]", fetches)
 	}
 }
 

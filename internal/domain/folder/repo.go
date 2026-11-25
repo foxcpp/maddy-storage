@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,8 +28,42 @@ type Range struct {
 	Intervals []NumInterval
 	SeqNum    bool
 
-	At        ModSeq
-	DeletesAt ModSeq
+	At ModSeqState
+}
+
+func (r Range) String() string {
+	if r.At.IsZero() {
+		return r.stringValues()
+	}
+
+	return r.stringValues() + " at " + r.At.String()
+}
+
+func (r Range) stringValues() string {
+	builder := new(strings.Builder)
+	if r.Values != nil {
+		builder.WriteRune('[')
+		for i, v := range r.Values {
+			if i > 0 {
+				builder.WriteRune(',')
+			}
+			builder.WriteString(strconv.FormatUint(uint64(v), 10))
+		}
+		builder.WriteRune(']')
+	}
+	if r.Intervals != nil {
+		builder.WriteRune('[')
+		for i, v := range r.Intervals {
+			if i > 0 {
+				builder.WriteRune(',')
+			}
+			builder.WriteString(v.String())
+		}
+	}
+	if r.SeqNum {
+		builder.WriteString("(seq)")
+	}
+	return builder.String()
 }
 
 func (r Range) Empty() bool {
@@ -35,10 +71,8 @@ func (r Range) Empty() bool {
 }
 
 func (r Range) Includes(num uint32) bool {
-	for _, id := range r.Values {
-		if id == num {
-			return true
-		}
+	if slices.Contains(r.Values, num) {
+		return true
 	}
 	for _, id := range r.Intervals {
 		if num >= id.Since && num <= id.Until {
@@ -130,6 +164,20 @@ type DeletedFolder struct {
 	Path string
 }
 
+type ModSeqState struct {
+	CreatesAt ModSeq
+	UpdatesAt ModSeq
+	DeletesAt ModSeq
+}
+
+func (s ModSeqState) String() string {
+	return fmt.Sprintf("%d:%d:%d", s.CreatesAt, s.UpdatesAt, s.DeletesAt)
+}
+
+func (s ModSeqState) IsZero() bool {
+	return s.CreatesAt == 0 && s.DeletesAt == 0
+}
+
 type Repo interface {
 	GetByID(ctx context.Context, id ulid.ULID) (*Folder, error)
 	GetByPath(ctx context.Context, accountID ulid.ULID, path string) (*Folder, error)
@@ -152,12 +200,12 @@ type Repo interface {
 	CreateEntry(ctx context.Context, entry ...Entry) error
 	ReplaceEntries(ctx context.Context, old []Entry, new []Entry, modSeq ModSeq) error
 	DeleteEntryByIDs(ctx context.Context, folderID ulid.ULID, ids []ulid.ULID, modSeq ModSeq) ([]Entry, error)
-	DeleteEntryByRange(ctx context.Context, folderID ulid.ULID, ranges Range, returnSeq bool) ([]Entry, error)
+	DeleteEntryByRange(ctx context.Context, folderID ulid.ULID, ranges Range, returnSeq bool, modSeq ModSeq) ([]Entry, error)
 	TouchEntries(ctx context.Context, folderID ulid.ULID, ids []ulid.ULID, modSeq ModSeq) (map[ulid.ULID]ModSeq, error)
-
+	CurrentModSeq(ctx context.Context, folderID ulid.ULID) (ModSeqState, error)
 	DeletedEntries(ctx context.Context, folderID ulid.ULID, deletedLt time.Time, limit int) ([]Entry, error)
 
-	UsedFlags(ctx context.Context, folderID ulid.ULID) ([]string, error)
+	UsedFlags(ctx context.Context, folderID ulid.ULID, at ModSeqState) ([]string, error)
 
 	Tx(ctx context.Context, readOnly bool, f func(r Repo) error) error
 }

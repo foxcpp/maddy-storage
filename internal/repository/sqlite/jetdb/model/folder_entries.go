@@ -17,6 +17,7 @@ type FolderEntries struct {
 	UID             int64
 	Modseq          int64
 	CreatedAtModseq int64
+	DeletedAtModseq *int64
 	CreatedAt       time.Time
 	DeletedAt       *time.Time
 }

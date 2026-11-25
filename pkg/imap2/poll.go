@@ -34,7 +34,7 @@ func (s *session) applyExpungeUpdates(ctx context.Context, w ExpungeWriter, entr
 	log := contextlib.Logger(ctx)
 
 	needMaxUIDUpd := false
-	newAt := s.mbox.DeletesAt
+	newAt := s.mbox.At.DeletesAt
 
 	for i := len(entries) - 1; i >= 0; i-- {
 		ent := entries[i].Deleted
@@ -42,8 +42,8 @@ func (s *session) applyExpungeUpdates(ctx context.Context, w ExpungeWriter, entr
 			continue
 		}
 
-		if newAt < ent.ModSeq {
-			newAt = ent.ModSeq
+		if newAt < ent.DeletedAtModSeq {
+			newAt = ent.DeletedAtModSeq
 		}
 
 		if _, ok := s.mbox.SkipExpunges[ent.IMAPUID]; ok {
@@ -51,10 +51,25 @@ func (s *session) applyExpungeUpdates(ctx context.Context, w ExpungeWriter, entr
 			continue
 		}
 
+		// XXX: This can happen if At was advanced by message updates and skipped
+		// over message creation. If the message was then removed before we
+		// got to see its matching EXISTS, we will have a surplus delete here
+		// for a sequence number out of range. Filter it.
+		if ent.SeqNum > s.mbox.Msgs {
+			log.Debug("skipping surplus expunge",
+				zap.Uint32("uid", ent.IMAPUID),
+				zap.Uint32("seq", ent.SeqNum),
+				zap.Uint64("modseq", uint64(ent.SeqNum)),
+			)
+			continue
+		}
+
 		log.Debug("sending expunge",
 			zap.Uint32("uid", ent.IMAPUID),
 			zap.Uint32("seqnum", ent.SeqNum),
 			zap.Uint64("modseq", uint64(ent.ModSeq)),
+			zap.Uint64("created_modseq", uint64(ent.CreatedAtModSeq)),
+			zap.Uint64("deleted_moseq", uint64(ent.DeletedAtModSeq)),
 		)
 
 		if ent.SeqNum == 0 {
@@ -63,6 +78,10 @@ func (s *session) applyExpungeUpdates(ctx context.Context, w ExpungeWriter, entr
 		if s.mbox.Msgs == 0 {
 			panic("sending expunge for empty mailbox view")
 		}
+		if s.mbox.Msgs < ent.SeqNum {
+			panic("sending EXPUNGE for seqnum out of current connection range")
+		}
+
 		if err := w.WriteExpunge(ent.SeqNum); err != nil {
 			return fmt.Errorf("failed to write expunge: %w", err)
 		}
@@ -77,7 +96,6 @@ func (s *session) applyExpungeUpdates(ctx context.Context, w ExpungeWriter, entr
 		res, err := s.b.messages.Search(ctx, s.accountID, s.mbox.FolderID, nil, searcher.Opts{
 			ReturnMaxUID: true,
 			At:           s.mbox.At,
-			DeletesAt:    s.mbox.DeletesAt,
 		})
 		if err != nil {
 			return fmt.Errorf("search max uid: %w", err)
@@ -85,12 +103,12 @@ func (s *session) applyExpungeUpdates(ctx context.Context, w ExpungeWriter, entr
 		s.mbox.MaxUID = res.MaxUID
 	}
 
-	s.mbox.DeletesAt = newAt
+	s.mbox.At.DeletesAt = newAt
 
 	return nil
 }
 
-func (s *session) applyOtherUpdates(ctx context.Context, w *imapserver.UpdateWriter, entries []folder.EntryChange) error {
+func (s *session) applyNewMessageUpdates(ctx context.Context, w *imapserver.UpdateWriter, entries []folder.EntryChange) error {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -107,14 +125,15 @@ func (s *session) applyOtherUpdates(ctx context.Context, w *imapserver.UpdateWri
 			continue
 		}
 
-		if newAt < ent.At {
-			newAt = ent.At
+		if newAt.CreatesAt < ent.New.CreatedAtModSeq {
+			newAt.CreatesAt = ent.New.CreatedAtModSeq
 		}
 		hasNewMessages = true
 
+		// XXX: ent.New.Seqnum here is incorrect as it is computed before EXPUNGEs are applied.
+
 		log.Debug("new message in mailbox view",
 			zap.Uint32("uid", ent.New.IMAPUID),
-			zap.Uint32("seqnum", ent.New.SeqNum),
 			zap.Uint64("modseq", uint64(ent.New.ModSeq)),
 		)
 		if ent.New.IMAPUID > newMaxUID {
@@ -130,6 +149,16 @@ func (s *session) applyOtherUpdates(ctx context.Context, w *imapserver.UpdateWri
 		}
 	}
 
+	s.mbox.MaxUID = newMaxUID
+	s.mbox.At = newAt
+
+	return nil
+}
+
+func (s *session) applyFlagUpdates(ctx context.Context, w *imapserver.UpdateWriter, entries []folder.EntryChange) error {
+	log := contextlib.Logger(ctx)
+	newAt := s.mbox.At
+
 	fetchFlagsID := make([]uint32, 0, len(entries))
 	for i := len(entries) - 1; i >= 0; i-- {
 		ent := entries[i]
@@ -137,8 +166,8 @@ func (s *session) applyOtherUpdates(ctx context.Context, w *imapserver.UpdateWri
 			continue
 		}
 
-		if newAt < ent.At {
-			newAt = ent.At
+		if newAt.UpdatesAt < ent.Updated.ModSeq {
+			newAt.UpdatesAt = ent.Updated.ModSeq
 		}
 		if s.mbox.SkipFlagUpdateUntil[ent.Updated.IMAPUID] >=
 			ent.At {
@@ -150,10 +179,14 @@ func (s *session) applyOtherUpdates(ctx context.Context, w *imapserver.UpdateWri
 		fetchFlagsID = append(fetchFlagsID, ent.Updated.IMAPUID)
 	}
 	if len(fetchFlagsID) != 0 {
+		log.Debug("fetching updated flags",
+			zap.Any("msg_ids", fetchFlagsID),
+			zap.Stringer("at", newAt),
+		)
+
 		fetched, err := s.b.messages.Fetch(ctx, s.accountID, s.mbox.FolderID, folder.Range{
-			Values:    fetchFlagsID,
-			At:        s.mbox.At,
-			DeletesAt: s.mbox.DeletesAt,
+			Values: fetchFlagsID,
+			At:     newAt,
 		}, 0, true, message.PartialMsgFlags)
 		if err != nil {
 			return fmt.Errorf("failed to fetch changes: %w", err)
@@ -171,14 +204,12 @@ func (s *session) applyOtherUpdates(ctx context.Context, w *imapserver.UpdateWri
 		}
 	}
 
-	s.mbox.MaxUID = newMaxUID
-	s.mbox.At = newAt
 	s.mbox.SkipFlagUpdateUntil = map[uint32]folder.ModSeq{}
 
 	return nil
 }
 
-func (s *session) updateUsedFlags(ctx context.Context, w *imapserver.UpdateWriter, from []messageusecase.FetchedMessage) error {
+func (s *session) updateUsedFlags(_ context.Context, w *imapserver.UpdateWriter, from []messageusecase.FetchedMessage) error {
 	hasNewFlags := false
 
 	for _, msg := range from {
@@ -217,20 +248,74 @@ func (s *session) updateRecents(ctx context.Context, w *imapserver.UpdateWriter)
 	log := contextlib.Logger(ctx)
 
 	if s.mbox.ReadOnly {
-		newRecents, err = s.b.recents.GetRecents(ctx, s.mbox.FolderID, s.mbox.At)
+		newRecents, err = s.b.recents.GetRecents(ctx, s.mbox.FolderID, s.mbox.At.CreatesAt)
 	} else {
-		newRecents, err = s.b.recents.PopRecents(ctx, s.mbox.FolderID, s.mbox.At)
+		newRecents, err = s.b.recents.PopRecents(ctx, s.mbox.FolderID, s.mbox.At.CreatesAt)
 	}
 	if err != nil {
 		log.Error("failed to fetch new recents", zap.Error(err))
 	} else if newRecents.Len() > 0 {
 		log.Debug("added new recent entries", zap.Int("count", newRecents.Len()))
 		s.mbox.Recents.MergeWith(&newRecents)
+
+		// Validate that all entries still exist. if they are gone - we should remove them
+		// from the list.
+		msgs, err := s.b.messages.Fetch(
+			ctx, s.accountID, s.mbox.FolderID, s.mbox.recentsRange(), 0, false,
+			message.PartialMsgMinimal,
+		)
+		if err != nil {
+			return fmt.Errorf("failed to fetch new recents: %w", err)
+		}
+		newSet := recent.Set{}
+		for _, msg := range msgs {
+			newSet.Add(msg.Entry.IMAPUID)
+		}
+		s.mbox.Recents = newSet
+
 		if err := w.WriteNumRecent(uint32(s.mbox.Recents.Len())); err != nil {
 			return err
 		}
 	}
 
+	return nil
+}
+
+func (s *session) applyUpdates(ctx context.Context, w *imapserver.UpdateWriter, entries []folder.EntryChange, allowExpunge bool) error {
+	log := contextlib.Logger(ctx)
+	initialAt := s.mbox.At
+
+	if allowExpunge {
+		if err := s.applyExpungeUpdates(ctx, w, entries); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return nil
+			}
+			return fmt.Errorf("applyExpungeUpdates: %w", err)
+		}
+	}
+
+	if err := s.applyNewMessageUpdates(ctx, w, entries); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return fmt.Errorf("applyNewMessageUpdates: %w", err)
+	}
+
+	if err := s.applyFlagUpdates(ctx, w, entries); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return fmt.Errorf("applyFlagUpdates: %w", err)
+	}
+
+	if err := s.updateRecents(ctx, w); err != nil {
+		log.Error("error in updateRecents", zap.Error(err))
+		return s.c.Bye("Poll failed, terminating connection to prevent corruption")
+	}
+
+	log.Debug("synchronized",
+		zap.Stringer("initial", initialAt),
+		zap.Stringer("new", s.mbox.At))
 	return nil
 }
 
@@ -246,7 +331,6 @@ func (s *session) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
 		zap.Stringer("imap_selected_id", s.mbox.FolderID),
 		zap.Uint32("msgs_count", s.mbox.Msgs),
 	)
-	initialAt, initialDeletesAt := s.mbox.At, s.mbox.DeletesAt
 	ctx = contextlib.WithLogger(ctx, log)
 
 	changeMask := folder.ChangeNewMessage | folder.ChangeMessageUpdated
@@ -255,46 +339,21 @@ func (s *session) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
 	}
 	entries, err := s.b.watcher.Sync(
 		ctx, []ulid.ULID{s.mbox.FolderID},
-		s.mbox.At, s.mbox.DeletesAt, changeMask,
+		s.mbox.At, changeMask,
 	)
 	if err != nil {
+		if errors.Is(err, folder.ErrSyncTooStale) {
+			log.Error("connection state is too stale to correctly synchronize")
+			return s.c.Bye("Connection state is too stale to correctly synchronize with current server state")
+		}
 		log.Error("watcher error, ignoring updates", zap.Error(err))
 		return nil
 	}
 
-	if allowExpunge {
-		if err := s.applyExpungeUpdates(ctx, w, entries); err != nil {
-			if errors.Is(err, context.Canceled) {
-				return nil
-			}
-
-			log.Error("error in applyExpungeUpdates", zap.Error(err))
-			return s.c.Bye("Poll failed, terminating connection to prevent corruption")
-		}
+	if err := s.applyUpdates(ctx, w, entries, allowExpunge); err != nil {
+		log.Error("failed to apply updates", zap.Error(err))
+		return s.c.Bye("Poll failed, dropping connection to avoid synchronization issues")
 	}
-
-	if err := s.applyOtherUpdates(ctx, w, entries); err != nil {
-		if errors.Is(err, context.Canceled) {
-			return nil
-		}
-
-		log.Error("error in applyOtherUpdates", zap.Error(err))
-		return s.c.Bye("Poll failed, terminating connection to prevent corruption")
-	}
-
-	if err := s.updateRecents(ctx, w); err != nil {
-		log.Error("error in updateRecents", zap.Error(err))
-		return s.c.Bye("Poll failed, terminating connection to prevent corruption")
-	}
-
-	// DeletesAt may lag behind if some Poll's are without expunges
-	// but the reverse is not true - we always see updates/new messages.
-	s.mbox.At = max(s.mbox.At, s.mbox.DeletesAt)
-	log.Debug("synchronized",
-		zap.Uint64("initial_modseq", uint64(initialAt)),
-		zap.Uint64("initial_deletes_modseq", uint64(initialDeletesAt)),
-		zap.Uint64("new_modseq", uint64(s.mbox.At)),
-		zap.Uint64("new_deletes_modseq", uint64(s.mbox.DeletesAt)))
 
 	return nil
 }
@@ -310,7 +369,6 @@ func (s *session) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) error {
 		zap.String("imap_command", "IDLE"),
 		zap.Stringer("imap_selected_id", s.mbox.FolderID),
 	)
-	initialAt, initialDeletesAt := s.mbox.At, s.mbox.DeletesAt
 	ctx = contextlib.WithLogger(ctx, log)
 
 	go func() {
@@ -321,7 +379,7 @@ func (s *session) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) error {
 	for {
 		entries, err := s.b.watcher.Wait(
 			ctx, []ulid.ULID{s.mbox.FolderID},
-			s.mbox.At, s.mbox.DeletesAt,
+			s.mbox.At,
 			folder.ChangeAllMessage,
 		)
 		if err != nil {
@@ -330,36 +388,10 @@ func (s *session) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) error {
 			continue
 		}
 
-		if err := s.applyExpungeUpdates(ctx, w, entries); err != nil {
-			if errors.Is(err, context.Canceled) {
-				return nil
-			}
-
-			log.Error("error in applyExpungeUpdates", zap.Error(err))
-			return s.c.Bye("IDLE failed, terminating connection to prevent corruption")
+		err = s.applyUpdates(ctx, w, entries, true)
+		if err != nil {
+			log.Error("failed to apply updates", zap.Error(err))
+			return s.c.Bye("IDLE failed, dropping connection to avoid synchronization issues")
 		}
-
-		if err := s.applyOtherUpdates(ctx, w, entries); err != nil {
-			if errors.Is(err, context.Canceled) {
-				return nil
-			}
-
-			log.Error("error in applyOtherUpdates", zap.Error(err))
-			return s.c.Bye("IDLE failed, terminating connection to prevent corruption")
-		}
-
-		if err := s.updateRecents(ctx, nil); err != nil {
-			log.Error("error in updateRecents", zap.Error(err))
-			return s.c.Bye("IDLE failed, terminating connection to prevent corruption")
-		}
-
-		// DeletesAt may lag behind if some Poll's are without expunges
-		// but the reverse is not true - we always see updates/new messages.
-		s.mbox.At = max(s.mbox.At, s.mbox.DeletesAt)
-		log.Debug("synchronized",
-			zap.Uint64("initial_modseq", uint64(initialAt)),
-			zap.Uint64("initial_deletes_modseq", uint64(initialDeletesAt)),
-			zap.Uint64("new_modseq", uint64(s.mbox.At)),
-			zap.Uint64("new_deletes_modseq", uint64(s.mbox.DeletesAt)))
 	}
 }

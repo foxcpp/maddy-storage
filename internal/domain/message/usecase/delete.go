@@ -24,6 +24,7 @@ type DeletedMsg struct {
 	MsgID             ulid.ULID
 	SeqNum            uint32
 	UID               uint32
+	At                folder.ModSeq
 	PreviouslyDeleted bool
 }
 
@@ -47,6 +48,7 @@ func (uc *Usecase) DeleteByIDs(
 			MsgID:             ent.MsgID,
 			SeqNum:            ent.SeqNum, // XXX: Not populated by DeleteEntryByIDs
 			UID:               ent.IMAPUID,
+			At:                ent.DeletedAtModSeq, // may not match delModSeq if the message is already deleted
 			PreviouslyDeleted: false,
 		})
 	}
@@ -78,7 +80,6 @@ func (uc *Usecase) Delete(
 		ReturnAll:     true,
 		ReturnSeqNums: returnSeq,
 		At:            ranges.At,
-		DeletesAt:     ranges.DeletesAt,
 	})
 	if err != nil {
 		return nil, err

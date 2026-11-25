@@ -72,6 +72,7 @@ CREATE TABLE folder_entries (
     uid INTEGER NOT NULL,
     modseq INTEGER NOT NULL,
     created_at_modseq INTEGER NOT NULL,
+    deleted_at_modseq INTEGER DEFAULT NULL,
 
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted_at TIMESTAMP DEFAULT NULL,

@@ -27,7 +27,7 @@ unittest:
 
 .PHONY: imaptest
 imaptest:
-	$(GO) test -tags imaptest ./pkg/imap2 
+	$(GO) test -tags imaptest ./tests/imap2 
 
 .PHONY: lint
 lint:

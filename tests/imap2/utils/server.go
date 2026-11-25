@@ -2,6 +2,7 @@ package utils
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"math/rand"
 	"net"
@@ -81,6 +82,10 @@ func (s *Server) Run() {
 			s.T.Error("Serve failed:", err)
 		}
 	}()
+
+	s.T.Cleanup(func() {
+		s.Close()
+	})
 }
 
 func (s *Server) RunTCP() (port int) {
@@ -111,12 +116,16 @@ func (s *Server) RunTCP() (port int) {
 		}
 	}()
 
+	s.T.Cleanup(func() {
+		s.Close()
+	})
+
 	return port
 }
 
 func (s *Server) Close() {
-	if err := s.server.Close(); err != nil {
-		s.T.Fatal(err)
+	if err := s.server.Close(); err != nil && errors.Is(err, net.ErrClosed) {
+		s.T.Log(err)
 	}
 }
 
@@ -155,10 +164,16 @@ func (s *Server) Client(handler *UnilateralRecorder) *imapclient.Client {
 		s.T.Fatal(err)
 	}
 
+	s.T.Cleanup(func() {
+		cl.Close()
+	})
+
 	return cl
 }
 
-func TestServer(t *testing.T) *Server {
+type TestServerOption func(*Server)
+
+func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	tempBlobStore := storememory.New()
 	blobStore := storememory.New()
 	logger := zaptest.NewLogger(t)
@@ -187,10 +202,12 @@ func TestServer(t *testing.T) *Server {
 			t.Log("temporary directory:", dir)
 			db, err = sqlite.New(filepath.Join(dir, "test.db"), sqlite.Cfg{
 				SlowLogThreshold: time.Second,
+				MigrateOnOpen:    true,
 			})
 		} else {
 			db, err = sqlite.NewMemory(sqlite.Cfg{
 				SlowLogThreshold: time.Second,
+				MigrateOnOpen:    true,
 			})
 		}
 		if err != nil {
@@ -204,7 +221,10 @@ func TestServer(t *testing.T) *Server {
 		changelogRepo = changelogsqlite.New(db)
 
 		recents = recentsqlcommon.New(db)
-		watcher = foldersqlite.NewWatcher(1*time.Second, db)
+		watcher = foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
+			PollInterval:   time.Second,
+			MaxSyncEntries: 10000,
+		}, db)
 
 		searcher = scan.New(scan.Cfg{
 			BatchSize: 100,
@@ -257,6 +277,10 @@ func TestServer(t *testing.T) *Server {
 		recents, watcher,
 	)
 	s.server = imapserver.New(s.Backend.Options())
+
+	for _, opt := range opts {
+		opt(s)
+	}
 
 	return s
 }

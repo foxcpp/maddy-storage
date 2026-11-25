@@ -39,3 +39,17 @@ func StringValues(ss []string) []j.Expression {
 	}
 	return res
 }
+
+// https://github.com/go-jet/jet/issues/356
+
+type FilteredAggregate struct {
+	agg j.Expression
+}
+
+func (f *FilteredAggregate) WHERE(cond j.BoolExpression) j.Expression {
+	return j.CustomExpression(f.agg, j.Token("FILTER (WHERE"), cond, j.Token(")"))
+}
+
+func FILTER(agg j.Expression) *FilteredAggregate {
+	return &FilteredAggregate{agg}
+}

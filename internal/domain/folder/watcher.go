@@ -2,6 +2,7 @@ package folder
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -29,6 +30,8 @@ type EntryChange struct {
 	Updated *Entry
 }
 
+var ErrSyncTooStale = errors.New("difference between current and provided 'since' state is too large to synchronize")
+
 // Watcher allows to efficiently fetch changed folder entries.
 //
 // Note that changes entries include SeqNum that are up-to-date
@@ -36,17 +39,17 @@ type EntryChange struct {
 //
 // Changes are always ordered from oldest to newest.
 type Watcher interface {
-	Sync(ctx context.Context, folders []ulid.ULID, since, deletesSince ModSeq, types ChangeType) ([]EntryChange, error)
-	Wait(ctx context.Context, folders []ulid.ULID, since, deletesSince ModSeq, types ChangeType) ([]EntryChange, error)
+	Sync(ctx context.Context, folders []ulid.ULID, since ModSeqState, types ChangeType) ([]EntryChange, error)
+	Wait(ctx context.Context, folders []ulid.ULID, since ModSeqState, types ChangeType) ([]EntryChange, error)
 }
 
 func Poll(
 	ctx context.Context, w Watcher, interval time.Duration,
-	folders []ulid.ULID, since, deletesSince ModSeq,
+	folders []ulid.ULID, since ModSeqState,
 	types ChangeType,
 ) ([]EntryChange, error) {
 	for {
-		pending, err := w.Sync(ctx, folders, since, deletesSince, types)
+		pending, err := w.Sync(ctx, folders, since, types)
 		if err != nil {
 			return nil, err
 		}

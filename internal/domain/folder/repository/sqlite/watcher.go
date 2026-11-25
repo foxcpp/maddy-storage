@@ -13,15 +13,20 @@ import (
 	"github.com/oklog/ulid/v2"
 )
 
-type Watcher struct {
-	pollInterval time.Duration
-	db           sqlcommon.DB
+type WatcherConfig struct {
+	PollInterval   time.Duration
+	MaxSyncEntries int
 }
 
-func NewWatcher(pollInterval time.Duration, db sqlcommon.DB) *Watcher {
+type Watcher struct {
+	cfg WatcherConfig
+	db  sqlcommon.DB
+}
+
+func NewWatcher(cfg WatcherConfig, db sqlcommon.DB) *Watcher {
 	return &Watcher{
-		pollInterval: pollInterval,
-		db:           db,
+		cfg: cfg,
+		db:  db,
 	}
 }
 
@@ -36,12 +41,10 @@ type changedEntryRow struct {
 	MsgModSeq int64
 }
 
-func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since, deletesSince folder.ModSeq, types folder.ChangeType) ([]folder.EntryChange, error) {
+func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since folder.ModSeqState, types folder.ChangeType) ([]folder.EntryChange, error) {
 	if types == folder.ChangeNone || len(folders) == 0 {
 		return nil, nil
 	}
-
-	e := table.FolderEntries
 
 	// seqnums computes sequence numbers relative to the client's snapshot at
 	// `since`. The CreatedAtModseq <= since bound matches visibleAt(): without
@@ -50,25 +53,25 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since, deletesSi
 	// responses exceed the client's known EXISTS count ("seq too high" in imaptest run).
 	// This bounded CTE is used for Deleted and Updated entries.
 	// When since==0 there is no prior snapshot, so we use the unbounded window.
-	se := table.FolderEntries.AS("seqnums_entries")
+	seqNumEntries := table.FolderEntries.AS("seqnums_entries")
 	var boundedWhere j.BoolExpression
-	if since > 0 {
-		boundedWhere = se.CreatedAtModseq.LT_EQ(j.Int(int64(since))).
-			AND(se.DeletedAt.IS_NULL().OR(se.Modseq.GT(j.Int(int64(deletesSince)))))
+	if since.CreatesAt != 0 {
+		boundedWhere = seqNumEntries.CreatedAtModseq.LT_EQ(j.Int(int64(since.CreatesAt))).
+			AND(seqNumEntries.DeletedAtModseq.IS_NULL().OR(seqNumEntries.DeletedAtModseq.GT(j.Int(int64(since.DeletesAt)))))
 	} else {
-		boundedWhere = se.DeletedAt.IS_NULL().OR(se.Modseq.GT(j.Int(int64(deletesSince))))
+		boundedWhere = seqNumEntries.DeletedAtModseq.IS_NULL().OR(seqNumEntries.DeletedAtModseq.GT(j.Int(int64(since.DeletesAt))))
 	}
 
 	seqnums := j.SELECT(
-		se.FolderID,
-		se.UID,
-		j.ROW_NUMBER().OVER(j.PARTITION_BY(se.FolderID).ORDER_BY(se.UID)).AS("seq"),
+		seqNumEntries.FolderID,
+		seqNumEntries.UID,
+		j.ROW_NUMBER().OVER(j.PARTITION_BY(seqNumEntries.FolderID).ORDER_BY(seqNumEntries.UID)).AS("seq"),
 	).
-		FROM(se).
+		FROM(seqNumEntries).
 		WHERE(boundedWhere).
 		AsTable("seqnums")
-	seqFolder := se.FolderID.From(seqnums)
-	seqUID := se.UID.From(seqnums)
+	seqFolder := seqNumEntries.FolderID.From(seqnums)
+	seqUID := seqNumEntries.UID.From(seqnums)
 	seq := j.IntegerColumn("seq").From(seqnums)
 
 	// newSeqnums is the unbounded window used to assign seqnums to newly
@@ -76,17 +79,17 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since, deletesSi
 	// are absent from the bounded CTE above. Their final seqnum is their
 	// position in the full current view (after all concurrent additions are
 	// accounted for), which is what the client will see once EXISTS is sent.
-	sn := table.FolderEntries.AS("new_seqnums_entries")
+	newEntries := table.FolderEntries.AS("new_seqnums_entries")
 	newSeqnums := j.SELECT(
-		sn.FolderID,
-		sn.UID,
-		j.ROW_NUMBER().OVER(j.PARTITION_BY(sn.FolderID).ORDER_BY(sn.UID)).AS("seq"),
+		newEntries.FolderID,
+		newEntries.UID,
+		j.ROW_NUMBER().OVER(j.PARTITION_BY(newEntries.FolderID).ORDER_BY(newEntries.UID)).AS("seq"),
 	).
-		FROM(sn).
-		WHERE(sn.DeletedAt.IS_NULL().OR(sn.Modseq.GT(j.Int(int64(deletesSince))))).
+		FROM(newEntries).
+		WHERE(newEntries.DeletedAtModseq.IS_NULL().OR(newEntries.DeletedAtModseq.GT(j.Int(int64(since.DeletesAt))))).
 		AsTable("new_seqnums")
-	newSeqFolder := sn.FolderID.From(newSeqnums)
-	newSeqUID := sn.UID.From(newSeqnums)
+	newSeqFolder := newEntries.FolderID.From(newSeqnums)
+	newSeqUID := newEntries.UID.From(newSeqnums)
 	newSeq := j.IntegerColumn("seq").From(newSeqnums)
 
 	var conds []j.BoolExpression
@@ -96,10 +99,10 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since, deletesSi
 		// sending an EXPUNGE for it would use a seqnum beyond the client's
 		// known EXISTS count. When deletesSince==0 there is no prior snapshot
 		// so we apply no such filter.
-		delCond := e.Modseq.GT(j.Int(int64(deletesSince))).AND(e.DeletedAt.IS_NOT_NULL())
-		if deletesSince > 0 {
-			delCond = delCond.AND(e.CreatedAtModseq.LT_EQ(j.Int(int64(deletesSince))))
-		}
+		delCond := table.FolderEntries.Modseq.GT(j.Int64(int64(since.DeletesAt))).
+			AND(table.FolderEntries.DeletedAtModseq.IS_NOT_NULL()).
+			AND(table.FolderEntries.CreatedAtModseq.LT_EQ(j.Int64(int64(since.CreatesAt))))
+
 		conds = append(conds, delCond)
 	}
 	if types.Includes(folder.ChangeNewMessage) {
@@ -108,8 +111,9 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since, deletesSi
 		// if the entry was flag-updated immediately after creation its
 		// modseqs diverge, but it is still a new message that the client
 		// must learn about via EXISTS.
-		newCond := e.CreatedAtModseq.GT(j.Int(int64(since))).
-			AND(e.DeletedAt.IS_NULL())
+		newCond := table.FolderEntries.CreatedAtModseq.GT(j.Int64(int64(since.CreatesAt))).
+			AND(table.FolderEntries.DeletedAtModseq.IS_NULL())
+
 		conds = append(conds, newCond)
 	}
 	if types.Includes(folder.ChangeMessageUpdated) {
@@ -117,10 +121,11 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since, deletesSi
 		// about (created_at_modseq <= since). New entries are handled by
 		// ChangeNewMessage above; including them here would cause a double
 		// announcement.
-		updCond := e.Modseq.NOT_EQ(table.Messages.Modseq).
-			AND(table.Messages.Modseq.GT(j.Int(int64(since)))).
-			AND(e.CreatedAtModseq.LT_EQ(j.Int(int64(since)))).
-			AND(e.DeletedAt.IS_NULL())
+		updCond := table.FolderEntries.Modseq.NOT_EQ(table.Messages.Modseq).
+			AND(table.Messages.Modseq.GT(j.Int64(int64(since.CreatesAt)))).
+			AND(table.FolderEntries.CreatedAtModseq.LT_EQ(j.Int64(int64(since.CreatesAt)))).
+			AND(table.FolderEntries.DeletedAtModseq.IS_NULL())
+
 		conds = append(conds, updCond)
 	}
 	anyChange := conds[0]
@@ -129,22 +134,26 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since, deletesSi
 	}
 
 	stmt := j.SELECT(
-		e.AllColumns,
+		table.FolderEntries.AllColumns,
 		table.Messages.Modseq.AS("changed_entry_row.msg_modseq"),
 		// Use bounded seqnums for deleted/updated; unbounded for new (bounded will be NULL).
 		j.COALESCE(seq, newSeq).AS("changed_entry_row.seq"),
 	).
-		FROM(e.
-			INNER_JOIN(table.Messages, table.Messages.ID.EQ(e.MessageID)).
-			LEFT_JOIN(seqnums, seqUID.EQ(e.UID).AND(seqFolder.EQ(e.FolderID))).
-			LEFT_JOIN(newSeqnums, newSeqUID.EQ(e.UID).AND(newSeqFolder.EQ(e.FolderID)))).
-		WHERE(e.FolderID.IN(sqlite.ULIDList(folders)...).AND(anyChange)).
-		ORDER_BY(e.FolderID, e.UID).
-		LIMIT(500)
+		FROM(table.FolderEntries.
+			INNER_JOIN(table.Messages, table.Messages.ID.EQ(table.FolderEntries.MessageID)).
+			LEFT_JOIN(seqnums, seqUID.EQ(table.FolderEntries.UID).AND(seqFolder.EQ(table.FolderEntries.FolderID))).
+			LEFT_JOIN(newSeqnums, newSeqUID.EQ(table.FolderEntries.UID).AND(newSeqFolder.EQ(table.FolderEntries.FolderID)))).
+		WHERE(table.FolderEntries.FolderID.IN(sqlite.ULIDList(folders)...).AND(anyChange)).
+		ORDER_BY(table.FolderEntries.FolderID, table.FolderEntries.UID).
+		LIMIT(int64(w.cfg.MaxSyncEntries) + 1)
 
 	var rows []changedEntryRow
 	if err := w.db.Query(ctx, stmt, &rows); err != nil {
 		return nil, err
+	}
+
+	if len(rows) == w.cfg.MaxSyncEntries+1 {
+		return nil, folder.ErrSyncTooStale
 	}
 
 	models := make([]folder.EntryChange, 0, len(rows))
@@ -157,7 +166,7 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since, deletesSi
 		change := folder.EntryChange{}
 		if !entry.DeletedAt.IsZero() {
 			change.Deleted = entry
-		} else if entry.CreatedAtModSeq > since {
+		} else if entry.CreatedAtModSeq > since.CreatesAt {
 			// Created after the client's snapshot: new for the client even if
 			// the message was flag-updated since (entry and message modseqs
 			// diverge in that case).
@@ -165,13 +174,19 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since, deletesSi
 		} else {
 			change.Updated = entry
 		}
-		change.At = folder.ModSeq(max(uint64(entry.ModSeq), uint64(rows[i].MsgModSeq)))
+		change.At = folder.ModSeq(max(
+			// Message or entry update or creation.
+			uint64(entry.ModSeq),
+			uint64(rows[i].MsgModSeq),
+			// Message deletion
+			uint64(entry.DeletedAtModSeq),
+		))
 
 		models = append(models, change)
 	}
 	return models, nil
 }
 
-func (w Watcher) Wait(ctx context.Context, folders []ulid.ULID, since, deletesSince folder.ModSeq, types folder.ChangeType) ([]folder.EntryChange, error) {
-	return folder.Poll(ctx, w, w.pollInterval, folders, since, deletesSince, types)
+func (w Watcher) Wait(ctx context.Context, folders []ulid.ULID, since folder.ModSeqState, types folder.ChangeType) ([]folder.EntryChange, error) {
+	return folder.Poll(ctx, w, w.cfg.PollInterval, folders, since, types)
 }

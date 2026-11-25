@@ -12,6 +12,7 @@ type writer struct {
 }
 
 func (w writer) Write(p []byte) (n int, err error) {
+	w.t.Helper()
 	w.t.Log(w.prefix + ": " + strings.TrimRight(string(p), "\r\n"))
 	return len(p), nil
 }

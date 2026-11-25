@@ -135,6 +135,9 @@ func entryAsModel(row *entryRow) (*folder.Entry, error) {
 	if row.DeletedAt != nil {
 		entry.DeletedAt = *row.DeletedAt
 	}
+	if row.DeletedAtModseq != nil {
+		entry.DeletedAtModSeq = folder.ModSeq(*row.DeletedAtModseq)
+	}
 
 	return entry, nil
 }

@@ -286,10 +286,11 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *
 	ctx, task := trace.NewTask(s.ctx, "maddy-storage/imap2.Fetch")
 	defer task.End()
 
-	ctx = contextlib.WithLogger(ctx, s.log.WithLazy(
+	log := s.log.WithLazy(
 		zap.String("imap_command", "FETCH"),
 		zap.Stringer("imap_numset", numSet),
-		zap.Array("imap_opts", loggedFetchOptions{options: options})))
+		zap.Array("imap_opts", loggedFetchOptions{options: options}))
+	ctx = contextlib.WithLogger(ctx, log)
 
 	if (options.ChangedSince != 0 || options.ModSeq) && !s.mbox.CondStoreActive {
 		s.mbox.CondStoreActive = true
@@ -312,6 +313,11 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *
 		changedSince = folder.ModSeq(options.ChangedSince)
 	}
 
+	log.Debug("fetch",
+		zap.Stringer("range", ids),
+		zap.Stringer("changed_since", changedSince),
+	)
+
 	msgs, err := s.b.messages.Fetch(ctx, s.accountID, s.mbox.FolderID, ids,
 		changedSince, true, partialMsgMaskFromFetch(options))
 	if err != nil {
@@ -333,13 +339,14 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *
 
 	// TODO: Consider using MsgIDs directly.
 	_, err = s.b.messages.AddFlags(ctx, s.accountID, s.mbox.FolderID, folder.Range{
-		Values:    uidList,
-		At:        s.mbox.At,
-		DeletesAt: s.mbox.DeletesAt,
+		Values: uidList,
+		At:     s.mbox.At,
 	}, []string{string(imap.FlagSeen)}, folder.ModSeq(0), true)
 	if err != nil {
 		return s.asIMAPError(err)
 	}
+
+	log.Debug("fetch done")
 
 	return nil
 }
