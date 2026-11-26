@@ -28,11 +28,11 @@ type Range struct {
 	Intervals []NumInterval
 	SeqNum    bool
 
-	At ModSeqState
+	At *ModSeqState
 }
 
 func (r Range) String() string {
-	if r.At.IsZero() {
+	if r.At != nil {
 		return r.stringValues()
 	}
 
@@ -174,10 +174,6 @@ func (s ModSeqState) String() string {
 	return fmt.Sprintf("%d:%d:%d", s.CreatesAt, s.UpdatesAt, s.DeletesAt)
 }
 
-func (s ModSeqState) IsZero() bool {
-	return s.CreatesAt == 0 && s.DeletesAt == 0
-}
-
 type Repo interface {
 	GetByID(ctx context.Context, id ulid.ULID) (*Folder, error)
 	GetByPath(ctx context.Context, accountID ulid.ULID, path string) (*Folder, error)
@@ -205,7 +201,7 @@ type Repo interface {
 	CurrentModSeq(ctx context.Context, folderID ulid.ULID) (ModSeqState, error)
 	DeletedEntries(ctx context.Context, folderID ulid.ULID, deletedLt time.Time, limit int) ([]Entry, error)
 
-	UsedFlags(ctx context.Context, folderID ulid.ULID, at ModSeqState) ([]string, error)
+	UsedFlags(ctx context.Context, folderID ulid.ULID, at *ModSeqState) ([]string, error)
 
 	Tx(ctx context.Context, readOnly bool, f func(r Repo) error) error
 }

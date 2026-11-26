@@ -40,6 +40,14 @@ func StringValues(ss []string) []j.Expression {
 	return res
 }
 
+func IntValues[T ~uint32 | ~int](vals []T) []j.Expression {
+	res := make([]j.Expression, len(vals))
+	for i, v := range vals {
+		res[i] = j.Int(int64(v))
+	}
+	return res
+}
+
 // https://github.com/go-jet/jet/issues/356
 
 type FilteredAggregate struct {

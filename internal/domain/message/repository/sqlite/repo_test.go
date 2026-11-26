@@ -32,7 +32,9 @@ func newFixture(t *testing.T) *fixture {
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
-	db, err := sqlite.NewMemory(sqlite.Cfg{})
+	db, err := sqlite.NewMemory(sqlite.Cfg{
+		MigrateOnOpen: true,
+	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 

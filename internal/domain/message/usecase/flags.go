@@ -26,12 +26,12 @@ func (uc *Usecase) AddFlagsByIDs(
 	ctx context.Context, accountID ulid.ULID, ids []ulid.ULID,
 	flags []string,
 ) error {
-	modSeq, err := uc.imapRepo.NextModSeq(ctx, accountID)
+	modSeq, err := uc.repos.IMAPFolder().NextModSeq(ctx, accountID)
 	if err != nil {
 		return fmt.Errorf("next modseq: %w", err)
 	}
 
-	_, err = uc.msgRepo.AddFlags(ctx, ids, flags, modSeq, modSeq)
+	_, err = uc.repos.Message().AddFlags(ctx, ids, flags, modSeq, modSeq)
 	return err
 }
 
@@ -39,12 +39,12 @@ func (uc *Usecase) SetFlagsByIDs(
 	ctx context.Context, accountID ulid.ULID, ids []ulid.ULID,
 	flags []string,
 ) error {
-	modSeq, err := uc.imapRepo.NextModSeq(ctx, accountID)
+	modSeq, err := uc.repos.IMAPFolder().NextModSeq(ctx, accountID)
 	if err != nil {
 		return fmt.Errorf("next modseq: %w", err)
 	}
 
-	_, err = uc.msgRepo.ReplaceFlags(ctx, ids, flags, modSeq, modSeq)
+	_, err = uc.repos.Message().ReplaceFlags(ctx, ids, flags, modSeq, modSeq)
 	return err
 }
 
@@ -52,12 +52,12 @@ func (uc *Usecase) DeleteFlagsByIDs(
 	ctx context.Context, accountID ulid.ULID, ids []ulid.ULID,
 	flags []string,
 ) error {
-	modSeq, err := uc.imapRepo.NextModSeq(ctx, accountID)
+	modSeq, err := uc.repos.IMAPFolder().NextModSeq(ctx, accountID)
 	if err != nil {
 		return fmt.Errorf("next modseq: %w", err)
 	}
 
-	_, err = uc.msgRepo.DeleteFlags(ctx, ids, flags, modSeq, modSeq)
+	_, err = uc.repos.Message().DeleteFlags(ctx, ids, flags, modSeq, modSeq)
 	return err
 }
 
@@ -68,7 +68,7 @@ func (uc *Usecase) AddFlags(
 	return uc.flagOp(
 		ctx, accountID, folderID, numIDs,
 		flags, modSeqLe, returnSeq,
-		uc.msgRepo.AddFlags,
+		uc.repos.Message().AddFlags,
 	)
 }
 
@@ -79,7 +79,7 @@ func (uc *Usecase) SetFlags(
 	return uc.flagOp(
 		ctx, accountID, folderID, numIDs,
 		flags, modSeqLe, returnSeq,
-		uc.msgRepo.ReplaceFlags,
+		uc.repos.Message().ReplaceFlags,
 	)
 }
 
@@ -90,7 +90,7 @@ func (uc *Usecase) DeleteFlags(
 	return uc.flagOp(
 		ctx, accountID, folderID, numIDs,
 		flags, modSeqLe, returnSeq,
-		uc.msgRepo.DeleteFlags,
+		uc.repos.Message().DeleteFlags,
 	)
 }
 
@@ -101,7 +101,7 @@ func (uc *Usecase) flagOp(
 ) ([]UpdatedMessage, error) {
 	log := contextlib.Logger(ctx)
 
-	modSeq, err := uc.imapRepo.NextModSeq(ctx, accountID)
+	modSeq, err := uc.repos.IMAPFolder().NextModSeq(ctx, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("next modseq: %w", err)
 	}
@@ -109,7 +109,7 @@ func (uc *Usecase) flagOp(
 		modSeqLe = modSeq
 	}
 
-	entries, err := uc.folderRepo.GetEntryByRange(ctx, folderID, numIDs, returnSeq)
+	entries, err := uc.repos.Folder().GetEntryByRange(ctx, folderID, numIDs, returnSeq)
 	if err != nil {
 		return nil, err
 	}

@@ -9,6 +9,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
@@ -27,18 +28,18 @@ func (uc *Usecase) Copy(ctx context.Context, accountID ulid.ULID, ids folder.Ran
 
 	log := contextlib.Logger(ctx)
 
-	sourceFolder, err := uc.folderRepo.GetByID(ctx, sourceID)
+	sourceFolder, err := uc.repos.Folder().GetByID(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}
 	if sourceFolder.AccountID != accountID {
 		return nil, folder.ErrNotFound
 	}
-	targetFolder, err := uc.folderRepo.GetByPath(ctx, accountID, targetPath)
+	targetFolder, err := uc.repos.Folder().GetByPath(ctx, accountID, targetPath)
 	if err != nil {
 		return nil, err
 	}
-	targetIMAP, err := uc.imapRepo.GetIMAPFolder(ctx, targetFolder.ID)
+	targetIMAP, err := uc.repos.IMAPFolder().GetIMAPFolder(ctx, targetFolder.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find IMAP folder: %w", err)
 	}
@@ -48,19 +49,7 @@ func (uc *Usecase) Copy(ctx context.Context, accountID ulid.ULID, ids folder.Ran
 		zap.Stringer("target_folder_id", targetFolder.ID),
 	)
 
-	copyData := &CopyData{
-		Source:     sourceFolder,
-		Target:     targetFolder,
-		TargetIMAP: &targetIMAP,
-	}
-
-	copyModSeq, err := uc.imapRepo.NextModSeq(ctx, accountID)
-	if err != nil {
-		return nil, fmt.Errorf("modseq: %w", err)
-	}
-	copyData.ModSeq = copyModSeq
-
-	sourceEntries, err := uc.folderRepo.GetEntryByRange(ctx, sourceFolder.ID, ids, false)
+	sourceEntries, err := uc.repos.Folder().GetEntryByRange(ctx, sourceFolder.ID, ids, false)
 	if err != nil {
 		return nil, err
 	}
@@ -69,54 +58,85 @@ func (uc *Usecase) Copy(ctx context.Context, accountID ulid.ULID, ids folder.Ran
 		msgIDs = append(msgIDs, sourceEntry.MsgID)
 	}
 
-	msgs, err := uc.msgRepo.GetByIDs(ctx, 0, message.PartialMsgFull, msgIDs...)
+	msgs, err := uc.repos.Message().GetByIDs(ctx, 0, message.PartialMsgFull, msgIDs...)
 	if err != nil {
 		return nil, err
 	}
-	// CONSISTENCY: Some messages might be gone at this point, will skip later.
-	oldToNewMsgID := make(map[ulid.ULID]ulid.ULID, len(msgs))
-	for i, msg := range msgs {
-		oldID := msg.ID
-		msgs[i] = *msg.Copy(copyModSeq)
-		oldToNewMsgID[oldID] = msgs[i].ID
+
+	copyData := &CopyData{
+		Source:     sourceFolder,
+		Target:     targetFolder,
+		TargetIMAP: &targetIMAP,
 	}
 
-	log.Debug("resolved uid range to entries", zap.Stringers("entries", sourceEntries))
+	var sourceToTargetEnt map[ulid.ULID]*folder.Entry
 
-	targetUIDs, err := uc.imapRepo.NextUID(ctx, targetFolder.ID, len(sourceEntries))
-	if err != nil {
-		// CONSISTENCY: Folder might be gone, will return folder.ErrNotFound
-		return nil, fmt.Errorf("nextuid: %w", err)
-	}
-	targetEntries := make([]folder.Entry, 0, len(msgs))
-	sourceToTargetEnt := make(map[ulid.ULID]*folder.Entry, len(msgs))
-	for i, e := range sourceEntries {
-		// CONSISTENCY: Some created entries might referer to non-existing messages now.
-		newMsgID, ok := oldToNewMsgID[e.MsgID]
-		if !ok {
-			log.Info("message disappeared while copy is in progress", zap.Stringer("msg_id", e.MsgID))
-			continue
+	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
+		// Avoiding deadlocks, order matters.
+		// 1. NextModSeq
+		copyModSeq, err := repos.IMAPFolder().NextModSeq(ctx, accountID)
+		if err != nil {
+			return fmt.Errorf("modseq: %w", err)
 		}
-		targetEntries = append(targetEntries,
-			folder.NewEntry(targetFolder.ID, newMsgID, targetUIDs[i], copyModSeq, time.Now()))
-		sourceToTargetEnt[e.MsgID] = &targetEntries[i]
+		copyData.ModSeq = copyModSeq
+
+		// CONSISTENCY: Some messages might be gone at this point, will skip later.
+		oldToNewMsgID := make(map[ulid.ULID]ulid.ULID, len(msgs))
+		for i, msg := range msgs {
+			oldID := msg.ID
+			msgs[i] = *msg.Copy(copyModSeq)
+			oldToNewMsgID[oldID] = msgs[i].ID
+		}
+
+		log.Debug("resolved uid range to entries", zap.Stringers("entries", sourceEntries))
+
+		// 2. NextUID
+		targetUIDs, err := repos.IMAPFolder().NextUID(ctx, targetFolder.ID, len(sourceEntries))
+		if err != nil {
+			// CONSISTENCY: Folder might be gone, will return folder.ErrNotFound
+			return fmt.Errorf("nextuid: %w", err)
+		}
+		targetEntries := make([]folder.Entry, 0, len(msgs))
+		sourceToTargetEnt = make(map[ulid.ULID]*folder.Entry, len(msgs))
+		for i, e := range sourceEntries {
+			// CONSISTENCY: Some created entries might referer to non-existing messages now.
+			newMsgID, ok := oldToNewMsgID[e.MsgID]
+			if !ok {
+				log.Info("message disappeared while copy is in progress", zap.Stringer("msg_id", e.MsgID))
+				continue
+			}
+			targetEntries = append(targetEntries,
+				folder.NewEntry(targetFolder.ID, newMsgID, targetUIDs[i], copyModSeq, time.Now()))
+			sourceToTargetEnt[e.MsgID] = &targetEntries[i]
+		}
+
+		log.Debug("created target entries", zap.Stringers("entries", targetEntries))
+
+		// CONSISTENCY: Might create dangling messages if next operation fails, will be GC'ed later.
+		// TODO: Might create messages that include missing external parts. Need to figure out
+		// a way to defend against it.
+		// 3. Message.Create
+		if err := repos.Message().Create(ctx, msgs...); err != nil {
+			return err
+		}
+
+		// 4. CreateEntry
+		if err := repos.Folder().CreateEntry(ctx, targetEntries...); err != nil {
+			return err
+		}
+
+		copyData.SourceEntries = sourceEntries
+		copyData.TargetEntries = targetEntries
+
+		log.Info("copied messages",
+			zap.Int("count", len(copyData.TargetEntries)),
+			zap.Uint64("modseq", uint64(copyModSeq)))
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("tx: %w", err)
 	}
-
-	log.Debug("created target entries", zap.Stringers("entries", targetEntries))
-
-	// CONSISTENCY: Might create dangling messages if next operation fails, will be GC'ed later.
-	// TODO: Might create messages that include missing external parts. Need to figure out
-	// a way to defend against it.
-	if err := uc.msgRepo.Create(ctx, msgs...); err != nil {
-		return nil, err
-	}
-
-	if err := uc.folderRepo.CreateEntry(ctx, targetEntries...); err != nil {
-		return nil, err
-	}
-
-	copyData.SourceEntries = sourceEntries
-	copyData.TargetEntries = targetEntries
 
 	if len(copyData.TargetEntries) < len(copyData.SourceEntries) {
 		// Some messages disappeared during copy, need to filter.
@@ -131,10 +151,6 @@ func (uc *Usecase) Copy(ctx context.Context, accountID ulid.ULID, ids folder.Ran
 		}
 	}
 
-	log.Info("copied messages",
-		zap.Int("count", len(copyData.TargetEntries)),
-		zap.Uint64("modseq", uint64(copyModSeq)))
-
 	return copyData, nil
 }
 
@@ -146,18 +162,18 @@ func (uc *Usecase) Move(ctx context.Context, accountID ulid.ULID,
 
 	log := contextlib.Logger(ctx)
 
-	sourceFolder, err := uc.folderRepo.GetByID(ctx, sourceID)
+	sourceFolder, err := uc.repos.Folder().GetByID(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}
 	if sourceFolder.AccountID != accountID {
 		return nil, folder.ErrNotFound
 	}
-	targetFolder, err := uc.folderRepo.GetByPath(ctx, accountID, targetPath)
+	targetFolder, err := uc.repos.Folder().GetByPath(ctx, accountID, targetPath)
 	if err != nil {
 		return nil, err
 	}
-	targetIMAP, err := uc.imapRepo.GetIMAPFolder(ctx, targetFolder.ID)
+	targetIMAP, err := uc.repos.IMAPFolder().GetIMAPFolder(ctx, targetFolder.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find IMAP folder: %w", err)
 	}
@@ -167,53 +183,64 @@ func (uc *Usecase) Move(ctx context.Context, accountID ulid.ULID,
 		zap.Stringer("target_folder_id", targetFolder.ID),
 	)
 
-	copyData := &CopyData{
-		Source:     sourceFolder,
-		Target:     targetFolder,
-		TargetIMAP: &targetIMAP,
-	}
-	moveModSeq, err := uc.imapRepo.NextModSeq(ctx, accountID)
-	if err != nil {
-		return nil, fmt.Errorf("mext modseq: %w", err)
-	}
-	copyData.ModSeq = moveModSeq
-
-	sourceEntries, err := uc.folderRepo.GetEntryByRange(ctx, sourceFolder.ID, ids, returnSeq)
+	sourceEntries, err := uc.repos.Folder().GetEntryByRange(ctx, sourceFolder.ID, ids, returnSeq)
 	if err != nil {
 		return nil, err
 	}
 
 	log.Debug("resolved uid range to entries", zap.Stringers("entries", sourceEntries))
 
-	targetUIDs, err := uc.imapRepo.NextUID(ctx, targetFolder.ID, len(sourceEntries))
+	copyData := &CopyData{
+		Source:     sourceFolder,
+		Target:     targetFolder,
+		TargetIMAP: &targetIMAP,
+	}
+
+	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
+		// 1. NextModSeq
+		moveModSeq, err := repos.IMAPFolder().NextModSeq(ctx, accountID)
+		if err != nil {
+			return fmt.Errorf("mext modseq: %w", err)
+		}
+		copyData.ModSeq = moveModSeq
+
+		// 2. NextUID
+		targetUIDs, err := repos.IMAPFolder().NextUID(ctx, targetFolder.ID, len(sourceEntries))
+		if err != nil {
+			// CONSISTENCY: Folder might be gone, will return folder.ErrNotFound
+			return err
+		}
+		targetEntries := make([]folder.Entry, 0, len(targetUIDs))
+		sourceIDs := make([]ulid.ULID, len(sourceEntries))
+		for i, e := range sourceEntries {
+			sourceIDs[i] = e.MsgID
+			targetEntries = append(targetEntries,
+				folder.NewEntry(targetFolder.ID, e.MsgID, targetUIDs[i], moveModSeq, time.Now()))
+		}
+
+		// 3. messages.TouchMsgs
+		if err := repos.Message().TouchMsgs(ctx, sourceIDs, moveModSeq); err != nil {
+			return fmt.Errorf("touch msgs: %w", err)
+		}
+
+		log.Debug("created target entries for move", zap.Stringers("entries", targetEntries))
+
+		// 4. folder.ReplaceEntries.
+		if err := repos.Folder().ReplaceEntries(ctx, sourceEntries, targetEntries, moveModSeq); err != nil {
+			return fmt.Errorf("replace entries: %w", err)
+		}
+
+		copyData.SourceEntries = sourceEntries
+		copyData.TargetEntries = targetEntries
+
+		log.Info("moved messages",
+			zap.Int("count", len(copyData.TargetEntries)),
+			zap.Uint64("modseq", uint64(moveModSeq)))
+		return nil
+	})
 	if err != nil {
-		// CONSISTENCY: Folder might be gone, will return folder.ErrNotFound
-		return nil, err
+		return nil, fmt.Errorf("tx: %w", err)
 	}
-	targetEntries := make([]folder.Entry, 0, len(targetUIDs))
-	sourceIDs := make([]ulid.ULID, len(sourceEntries))
-	for i, e := range sourceEntries {
-		sourceIDs[i] = e.MsgID
-		targetEntries = append(targetEntries,
-			folder.NewEntry(targetFolder.ID, e.MsgID, targetUIDs[i], moveModSeq, time.Now()))
-	}
-
-	if err := uc.msgRepo.TouchMsgs(ctx, sourceIDs, moveModSeq); err != nil {
-		return nil, fmt.Errorf("touch msgs: %w", err)
-	}
-
-	log.Debug("created target entries for move", zap.Stringers("entries", targetEntries))
-
-	if err := uc.folderRepo.ReplaceEntries(ctx, sourceEntries, targetEntries, moveModSeq); err != nil {
-		return nil, err
-	}
-
-	copyData.SourceEntries = sourceEntries
-	copyData.TargetEntries = targetEntries
-
-	log.Info("moved messages",
-		zap.Int("count", len(copyData.TargetEntries)),
-		zap.Uint64("modseq", uint64(moveModSeq)))
 
 	return copyData, nil
 }

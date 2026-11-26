@@ -55,26 +55,6 @@ func New(db sqlcommon.DB, cfg Cfg) *Searcher {
 	}
 }
 
-func blob(id ulid.ULID) j.BlobExpression {
-	return j.Blob(id[:])
-}
-
-func blobs(ids []ulid.ULID) []j.Expression {
-	res := make([]j.Expression, len(ids))
-	for i, id := range ids {
-		res[i] = blob(id)
-	}
-	return res
-}
-
-func ints[T ~uint32 | ~int](vals []T) []j.Expression {
-	res := make([]j.Expression, len(vals))
-	for i, v := range vals {
-		res[i] = j.Int(int64(v))
-	}
-	return res
-}
-
 // andExpression joins conditions, returns nil if there are none.
 func andExpression(conds []j.BoolExpression) j.BoolExpression {
 	if len(conds) == 0 {
@@ -90,23 +70,28 @@ func andExpression(conds []j.BoolExpression) j.BoolExpression {
 
 // visibleAt limits entries to the ones existing at the account state
 // identified by "at" and "deletesAt" modseqs.
-func visibleAt(e *table.FolderEntriesTable, at folder.ModSeqState) j.BoolExpression {
+func visibleAt(e *table.FolderEntriesTable, at *folder.ModSeqState) j.BoolExpression {
 	// XXX: Duplicated in folder repository code.
 
-	if at.DeletesAt == 0 {
-		at.DeletesAt = at.CreatesAt
+	if at == nil {
+		return j.Bool(true)
+	}
+
+	deletesAt := at.DeletesAt
+	if deletesAt == 0 {
+		deletesAt = at.CreatesAt
 	}
 
 	return e.CreatedAtModseq.LT_EQ(j.Int(int64(at.CreatesAt))).
-		AND(e.DeletedAtModseq.IS_NULL().OR(e.DeletedAtModseq.GT(j.Int(int64(at.DeletesAt)))))
+		AND(e.DeletedAtModseq.IS_NULL().OR(e.DeletedAtModseq.GT(j.Int(int64(deletesAt)))))
 }
 
 // seqNums returns a sub-query numbering entries of each folder the way they
 // were visible at the specified state. Exposed columns are "folder_id", "uid"
 // and "seq". If folders is empty, all folders are numbered.
-func seqNums(at folder.ModSeqState, folders []ulid.ULID) (sub j.SelectTable, folderID j.ColumnBlob, uid, seq j.ColumnInteger) {
+func seqNums(at *folder.ModSeqState, folders []ulid.ULID) (sub j.SelectTable, folderID j.ColumnBlob, uid, seq j.ColumnInteger) {
 	// XXX: Duplicated in folder repository code.
-	if at.IsZero() {
+	if at == nil {
 		panic("ranges.At must be set to use ranges.SeqNum or returnSeq")
 	}
 
@@ -114,7 +99,7 @@ func seqNums(at folder.ModSeqState, folders []ulid.ULID) (sub j.SelectTable, fol
 
 	where := visibleAt(e, at)
 	if len(folders) != 0 {
-		where = e.FolderID.IN(blobs(folders)...).AND(where)
+		where = e.FolderID.IN(sqlite.ULIDList(folders)...).AND(where)
 	}
 
 	sub = j.SELECT(
@@ -138,7 +123,7 @@ func rangeConds(rang folder.Range, seq j.ColumnInteger) j.BoolExpression {
 
 	var conds []j.BoolExpression
 	if len(rang.Values) != 0 {
-		conds = append(conds, col.IN(ints(rang.Values)...))
+		conds = append(conds, col.IN(sqlite.IntValues(rang.Values)...))
 	}
 	for _, inter := range rang.Intervals {
 		conds = append(conds, col.BETWEEN(j.Int(int64(inter.Since)), j.Int(int64(inter.Until))))
@@ -201,7 +186,7 @@ func joinConds(ctx context.Context, filter *searcher.Cond, seqNumColumn j.Column
 		if len(filter.FolderIDs) == 0 {
 			res = append(res, j.Bool(false))
 		} else {
-			res = append(res, table.FolderEntries.FolderID.IN(blobs(filter.FolderIDs)...))
+			res = append(res, table.FolderEntries.FolderID.IN(sqlite.ULIDList(filter.FolderIDs)...))
 		}
 	}
 
@@ -270,7 +255,7 @@ func joinConds(ctx context.Context, filter *searcher.Cond, seqNumColumn j.Column
 		if hasRecent {
 			uids := recentUIDs(ctx)
 			if len(uids) != 0 {
-				res = append(res, table.FolderEntries.UID.IN(ints(uids)...))
+				res = append(res, table.FolderEntries.UID.IN(sqlite.IntValues(uids)...))
 			} else {
 				// No recent messages, so condition is always false.
 				res = append(res, j.Bool(false))
@@ -284,7 +269,7 @@ func joinConds(ctx context.Context, filter *searcher.Cond, seqNumColumn j.Column
 		}
 		if hasRecent {
 			if uids := recentUIDs(ctx); len(uids) != 0 {
-				res = append(res, table.FolderEntries.UID.NOT_IN(ints(uids)...))
+				res = append(res, table.FolderEntries.UID.NOT_IN(sqlite.IntValues(uids)...))
 			}
 		}
 	}
@@ -333,7 +318,7 @@ func newQuery(ctx context.Context, accountID ulid.ULID, cond *searcher.Cond, opt
 		from: e.
 			INNER_JOIN(table.Messages, table.Messages.ID.EQ(e.MessageID)).
 			INNER_JOIN(table.Folders, table.Folders.ID.EQ(e.FolderID)),
-		where: table.Folders.AccountID.EQ(blob(accountID)),
+		where: table.Folders.AccountID.EQ(sqlite.ULID(accountID)),
 	}
 
 	switch {
@@ -341,7 +326,7 @@ func newQuery(ctx context.Context, accountID ulid.ULID, cond *searcher.Cond, opt
 		sub, subFolder, subUID, subSeq := seqNums(opts.At, cond.FolderIDs)
 		q.from = q.from.INNER_JOIN(sub, subUID.EQ(e.UID).AND(subFolder.EQ(e.FolderID)))
 		q.seq = subSeq
-	case !opts.At.IsZero():
+	case opts.At != nil:
 		q.where = q.where.AND(visibleAt(e, opts.At))
 	default:
 		q.where = q.where.AND(e.DeletedAtModseq.IS_NULL())
@@ -537,7 +522,7 @@ func (s *Searcher) SearchFolder(ctx context.Context, accountID, folderID ulid.UL
 
 func (s *Searcher) Tx(ctx context.Context, inTx func(ctx context.Context, s searcher.Searcher) error) error {
 	if s.db == nil {
-		contextlib.Logger(ctx).Error("nested transactions not supported, reusing outer transaction")
+		contextlib.Logger(ctx).Debug("nested transactions not supported, reusing outer transaction")
 		return inTx(ctx, s)
 	}
 

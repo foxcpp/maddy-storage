@@ -7,19 +7,15 @@ import (
 	"testing"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
-	accountsqlite "github.com/foxcpp/maddy-storage/internal/domain/account/repository/sqlite"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
-	changelogsqlite "github.com/foxcpp/maddy-storage/internal/domain/changelog/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
-	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
-	messagesqlite "github.com/foxcpp/maddy-storage/internal/domain/message/repository/sqlite"
 	searchersqlcommon "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
+	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/foxcpp/maddy-storage/tests/imap2/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,40 +30,26 @@ body4444
 `)
 
 func initTestContainer(t *testing.T) (*Container, *storememory.Store) {
-	db, err := sqlite.NewMemory(sqlite.Cfg{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	blobStore := storememory.New()
-
-	acctRepo := accountsqlite.New(db)
-	folderRepo := foldersqlite.New(db)
-	imapRepo := foldersqlite.NewIMAP(db)
-	msgRepo := messagesqlite.New(db)
-	changelogRepo := changelogsqlite.New(db)
+	db, repos := testrepos.Sqlite(t)
 
 	acctUC := accountusecase.NewAccount(
 		accountusecase.Cfg{},
-		acctRepo,
-		folderRepo,
-		imapRepo,
+		repos,
 		accountusecase.StubAuth{},
-		changelogRepo,
 	)
 
 	searcher := searchersqlcommon.New(db, searchersqlcommon.Cfg{})
 
 	msgUC := messageusecase.New(
 		messageusecase.Config{},
-		folderRepo, imapRepo, msgRepo,
+		repos,
 		searcher,
 		blobStore, blobStore,
-		changelogRepo,
 	)
 
 	foldUC := folderusecase.New(
-		folderRepo, imapRepo,
-		changelogRepo, searcher,
+		repos, searcher,
 	)
 
 	c := NewContainer(

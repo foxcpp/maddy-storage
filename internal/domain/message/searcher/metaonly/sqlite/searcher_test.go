@@ -42,7 +42,10 @@ func newFixture(t *testing.T, cfg searchersql.Cfg) *fixture {
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
-	db, err := sqlite.NewMemory(sqlite.Cfg{})
+	db, err := sqlite.NewMemory(sqlite.Cfg{
+		SlowLogThreshold: time.Second,
+		MigrateOnOpen:    true,
+	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -239,22 +242,22 @@ func TestSearch_DeletedEntries(t *testing.T) {
 		require.Equal(t, []uint32{1}, f.inboxUIDs(searcher.Cond{}))
 	})
 	t.Run("VisibleBeforeDeletion", func(t *testing.T) {
-		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, At: folder.ModSeqState{CreatesAt: 6}})
+		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 6}})
 		require.Len(t, res.All, 1+1)
 		require.Equal(t, uint32(2), res.All[1].UID)
 		require.False(t, res.All[1].DeletedAt.IsZero(), "must be reported as deleted")
 		require.True(t, res.All[0].DeletedAt.IsZero())
 	})
 	t.Run("DeletesAtSeparate", func(t *testing.T) {
-		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, At: folder.ModSeqState{CreatesAt: 9, DeletesAt: 7}})
+		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 9, DeletesAt: 7}})
 		require.Len(t, res.All, 2)
 	})
 	t.Run("GoneAfterDeletion", func(t *testing.T) {
-		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, At: folder.ModSeqState{CreatesAt: 9}})
+		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 9, DeletesAt: 9}})
 		require.Len(t, res.All, 1)
 	})
 	t.Run("NotYetCreated", func(t *testing.T) {
-		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, At: folder.ModSeqState{CreatesAt: 3}})
+		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 3}})
 		require.Len(t, res.All, 1)
 		require.Equal(t, uint32(1), res.All[0].UID)
 	})
@@ -268,10 +271,10 @@ func TestSearch_AtIgnoresLaterEntryModSeqBumps(t *testing.T) {
 
 	cond := &searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}
 
-	all := f.search(cond, searcher.Opts{ReturnAll: true, At: folder.ModSeqState{CreatesAt: 5}})
+	all := f.search(cond, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 5}})
 	require.Len(t, all.All, 1)
 
-	agg := f.search(cond, searcher.Opts{ReturnCount: true, At: folder.ModSeqState{CreatesAt: 5}})
+	agg := f.search(cond, searcher.Opts{ReturnCount: true, At: &folder.ModSeqState{CreatesAt: 5}})
 	require.Equal(t, uint32(1), agg.Count, "aggregated path must agree with ReturnAll")
 }
 
@@ -288,20 +291,20 @@ func TestSearch_SeqNums(t *testing.T) {
 	cond := &searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}
 
 	t.Run("AtBeforeDeletion", func(t *testing.T) {
-		res := f.search(cond, searcher.Opts{ReturnAll: true, ReturnSeqNums: true, At: folder.ModSeqState{CreatesAt: 10}})
+		res := f.search(cond, searcher.Opts{ReturnAll: true, ReturnSeqNums: true, At: &folder.ModSeqState{CreatesAt: 10}})
 		require.Len(t, res.All, 3)
 		require.Equal(t, uint32(1), res.All[0].SeqNum)
 		require.Equal(t, uint32(2), res.All[1].SeqNum)
 		require.Equal(t, uint32(3), res.All[2].SeqNum)
 	})
 	t.Run("AfterDeletion", func(t *testing.T) {
-		res := f.search(cond, searcher.Opts{ReturnAll: true, ReturnSeqNums: true, At: folder.ModSeqState{CreatesAt: 30}})
+		res := f.search(cond, searcher.Opts{ReturnAll: true, ReturnSeqNums: true, At: &folder.ModSeqState{CreatesAt: 30}})
 		require.Len(t, res.All, 3)
 		require.Equal(t, []uint32{1, 7, 9}, []uint32{res.All[0].UID, res.All[1].UID, res.All[2].UID})
 		require.Equal(t, []uint32{1, 2, 3}, []uint32{res.All[0].SeqNum, res.All[1].SeqNum, res.All[2].SeqNum})
 	})
 	t.Run("PerFolder", func(t *testing.T) {
-		res := f.search(&searcher.Cond{}, searcher.Opts{ReturnAll: true, ReturnSeqNums: true, At: folder.ModSeqState{CreatesAt: 10}})
+		res := f.search(&searcher.Cond{}, searcher.Opts{ReturnAll: true, ReturnSeqNums: true, At: &folder.ModSeqState{CreatesAt: 10}})
 		for _, m := range res.All {
 			if m.FolderID == f.other {
 				require.Equal(t, uint32(1), m.SeqNum)
@@ -322,7 +325,7 @@ func TestSearch_NumericIDs(t *testing.T) {
 		f.add(f.inbox, uid)
 	}
 
-	at := folder.ModSeqState{CreatesAt: 5, DeletesAt: 0}
+	at := &folder.ModSeqState{CreatesAt: 5}
 	cases := []struct {
 		name string
 		rng  []folder.Range
@@ -599,7 +602,7 @@ func TestSearch_Aggregated(t *testing.T) {
 	t.Run("Everything", func(t *testing.T) {
 		res := f.search(cond, searcher.Opts{
 			ReturnCount: true, ReturnMinUID: true, ReturnMaxUID: true,
-			ReturnModSeq: true, ReturnTotalSize: true, ReturnSeqNums: true, At: folder.ModSeqState{CreatesAt: 100},
+			ReturnModSeq: true, ReturnTotalSize: true, ReturnSeqNums: true, At: &folder.ModSeqState{CreatesAt: 100},
 		})
 		require.Equal(t, uint32(3), res.Count)
 		require.Equal(t, uint32(2), res.MinUID)
@@ -631,7 +634,7 @@ func TestSearch_Aggregated(t *testing.T) {
 		res := f.search(&searcher.Cond{
 			FolderIDs:  []ulid.ULID{f.inbox},
 			NumericIDs: []folder.Range{{SeqNum: true, Intervals: []folder.NumInterval{{Since: 2, Until: 3}}}},
-		}, searcher.Opts{ReturnCount: true, ReturnMinUID: true, At: folder.ModSeqState{CreatesAt: 100}})
+		}, searcher.Opts{ReturnCount: true, ReturnMinUID: true, At: &folder.ModSeqState{CreatesAt: 100}})
 		require.Equal(t, uint32(2), res.Count)
 		require.Equal(t, uint32(5), res.MinUID)
 	})
@@ -680,7 +683,7 @@ func TestSearch_AggregatedGroupByFolderSeqNums(t *testing.T) {
 	f.add(f.other, 3)
 
 	res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox, f.other}}, searcher.Opts{
-		GroupByFolder: true, ReturnMinUID: true, ReturnMaxUID: true, ReturnSeqNums: true, At: folder.ModSeqState{CreatesAt: 10},
+		GroupByFolder: true, ReturnMinUID: true, ReturnMaxUID: true, ReturnSeqNums: true, At: &folder.ModSeqState{CreatesAt: 10},
 	})
 
 	require.Equal(t, uint32(1), res.ByFolder[f.inbox].MinSeq)

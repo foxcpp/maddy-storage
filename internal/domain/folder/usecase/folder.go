@@ -15,19 +15,21 @@ import (
 	"go.uber.org/zap"
 )
 
-type Folder struct {
-	repo      folder.Repo
-	imap      folder.IMAPRepo
-	changelog changelog.Repo
-	searcher  searcher.Searcher
+type repos interface {
+	Folder() folder.Repo
+	IMAPFolder() folder.IMAPRepo
+	ChangeLog() changelog.Repo
 }
 
-func New(repo folder.Repo, imapRepo folder.IMAPRepo, changelog changelog.Repo, searcher searcher.Searcher) Folder {
+type Folder struct {
+	repos    repos
+	searcher searcher.Searcher
+}
+
+func New(repos repos, searcher searcher.Searcher) Folder {
 	return Folder{
-		repo:      repo,
-		imap:      imapRepo,
-		changelog: changelog,
-		searcher:  searcher,
+		repos:    repos,
+		searcher: searcher,
 	}
 }
 
@@ -69,7 +71,7 @@ type FolderData struct {
 }
 
 func (f Folder) GetByRole(ctx context.Context, accountID ulid.ULID, role folder.Role, fallbackName string) (*folder.Folder, error) {
-	roleFolder, err := f.repo.GetByAccount(ctx, accountID, folder.Filter{
+	roleFolder, err := f.repos.Folder().GetByAccount(ctx, accountID, folder.Filter{
 		Role: &role,
 	}, folder.OrderByName)
 	if err != nil || len(roleFolder) == 0 {
@@ -77,7 +79,7 @@ func (f Folder) GetByRole(ctx context.Context, accountID ulid.ULID, role folder.
 			return nil, fmt.Errorf("GetByRole %s: %w", role, err)
 		}
 
-		fallback, err := f.repo.GetByPath(ctx, accountID, fallbackName)
+		fallback, err := f.repos.Folder().GetByPath(ctx, accountID, fallbackName)
 		if err != nil {
 			if errors.Is(err, folder.ErrNotFound) {
 				return nil, fmt.Errorf("GetByRole %s: fallback GetByPath %s: %w", role, fallbackName, err)
@@ -98,7 +100,7 @@ func (f Folder) matchingDescendants(ctx context.Context, accountID ulid.ULID, fi
 		panic("PathPrefix not supported for descendant filtering")
 	}
 
-	matching, err := f.repo.GetByAccount(ctx, accountID, *filter, order)
+	matching, err := f.repos.Folder().GetByAccount(ctx, accountID, *filter, order)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +119,7 @@ func (f Folder) matchingDescendants(ctx context.Context, accountID ulid.ULID, fi
 }
 
 func (f Folder) List(ctx context.Context, accountID ulid.ULID, opts *ListOpts, order folder.Order) ([]FolderData, error) {
-	foundRoots, err := f.repo.GetByAccount(ctx, accountID, opts.Filter, order)
+	foundRoots, err := f.repos.Folder().GetByAccount(ctx, accountID, opts.Filter, order)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +141,7 @@ func (f Folder) List(ctx context.Context, accountID ulid.ULID, opts *ListOpts, o
 		for i, fold := range foundRoots {
 			ids[i] = fold.ID
 		}
-		folders, err := f.imap.GetIMAPFolders(ctx, ids)
+		folders, err := f.repos.IMAPFolder().GetIMAPFolders(ctx, ids)
 		if err != nil {
 			return nil, fmt.Errorf("get imap folder: %w", err)
 		}
@@ -217,7 +219,7 @@ func (f Folder) List(ctx context.Context, accountID ulid.ULID, opts *ListOpts, o
 				data.HasChildren = true
 			} else {
 				// TODO: Consider caching here as it is rather expensive to check every time.
-				cnt, err := f.repo.CountByAccount(ctx, accountID, folder.Filter{
+				cnt, err := f.repos.Folder().CountByAccount(ctx, accountID, folder.Filter{
 					ParentID: &fold.ID,
 				})
 				if err != nil {
@@ -252,7 +254,7 @@ func (f Folder) List(ctx context.Context, accountID ulid.ULID, opts *ListOpts, o
 	}
 
 	if opts.ReturnMaxModSeq {
-		modSeq, err := f.imap.LastModSeq(ctx, accountID)
+		modSeq, err := f.repos.IMAPFolder().LastModSeq(ctx, accountID)
 		if err != nil {
 			return nil, fmt.Errorf("last modseq: %w", err)
 		}
@@ -277,7 +279,7 @@ func (f Folder) Create(ctx context.Context, accountID ulid.ULID, path string, ro
 		parentPath := path[:strings.LastIndex(path, folder.PathSeparator)]
 		name = path[len(parentPath)+1:]
 		var err error
-		parent, err = f.repo.GetByPath(ctx, accountID, parentPath)
+		parent, err = f.repos.Folder().GetByPath(ctx, accountID, parentPath)
 		if err != nil {
 			if !errors.Is(err, folder.ErrNotFound) {
 				return nil, err
@@ -300,11 +302,11 @@ func (f Folder) Create(ctx context.Context, accountID ulid.ULID, path string, ro
 		return nil, storeerrors.InternalError{Reason: fmt.Errorf("new folder: %w", err)}
 	}
 
-	if err := f.repo.Create(ctx, newFolder); err != nil {
+	if err := f.repos.Folder().Create(ctx, newFolder); err != nil {
 		return nil, storeerrors.InternalError{Reason: fmt.Errorf("create: %w", err)}
 	}
 
-	if _, err := f.imap.CreateIMAPFolders(ctx, newFolder.ID); err != nil {
+	if _, err := f.repos.IMAPFolder().CreateIMAPFolders(ctx, newFolder.ID); err != nil {
 		return nil, storeerrors.InternalError{Reason: fmt.Errorf("create imap: %w", err)}
 	}
 
@@ -329,7 +331,7 @@ func (f Folder) Rename(ctx context.Context, accountID ulid.ULID, oldPath, newPat
 		parentPath := oldPath[:strings.LastIndex(oldPath, folder.PathSeparator)]
 		oldName = oldPath[len(parentPath)+1:]
 		var err error
-		oldParent, err = f.repo.GetByPath(ctx, accountID, parentPath)
+		oldParent, err = f.repos.Folder().GetByPath(ctx, accountID, parentPath)
 		if err != nil {
 			return nil, err
 		}
@@ -341,7 +343,7 @@ func (f Folder) Rename(ctx context.Context, accountID ulid.ULID, oldPath, newPat
 		parentPath := newPath[:strings.LastIndex(newPath, folder.PathSeparator)]
 		newName = newPath[len(parentPath)+1:]
 		var err error
-		newParent, err = f.repo.GetByPath(ctx, accountID, parentPath)
+		newParent, err = f.repos.Folder().GetByPath(ctx, accountID, parentPath)
 		if err != nil {
 			if !errors.Is(err, folder.ErrNotFound) {
 				return nil, err
@@ -359,7 +361,7 @@ func (f Folder) Rename(ctx context.Context, accountID ulid.ULID, oldPath, newPat
 		}
 	}
 
-	renamed, err := f.repo.RenameMove(
+	renamed, err := f.repos.Folder().RenameMove(
 		ctx, accountID,
 		oldParent, newParent,
 		oldName, newName,
@@ -381,11 +383,11 @@ func (f Folder) Rename(ctx context.Context, accountID ulid.ULID, oldPath, newPat
 
 func (f Folder) Delete(ctx context.Context, accountID ulid.ULID, recursive bool, path string) ([]folder.DeletedFolder, error) {
 	if !recursive {
-		deleted, err := f.repo.GetByPath(ctx, accountID, path)
+		deleted, err := f.repos.Folder().GetByPath(ctx, accountID, path)
 		if err != nil {
 			return nil, err
 		}
-		if err := f.repo.Delete(ctx, deleted.ID); err != nil {
+		if err := f.repos.Folder().Delete(ctx, deleted.ID); err != nil {
 			return nil, err
 		}
 		contextlib.Logger(ctx).Info("deleted folder", zap.Stringer("id", deleted.ID), zap.String("path", deleted.Path))
@@ -396,32 +398,32 @@ func (f Folder) Delete(ctx context.Context, accountID ulid.ULID, recursive bool,
 			},
 		}, nil
 	}
-	return f.repo.DeleteTree(ctx, accountID, path)
+	return f.repos.Folder().DeleteTree(ctx, accountID, path)
 }
 
 func (f Folder) Subscribe(ctx context.Context, accountID ulid.ULID, path string) error {
-	fold, err := f.repo.GetByPath(ctx, accountID, path)
+	fold, err := f.repos.Folder().GetByPath(ctx, accountID, path)
 	if err != nil {
 		return err
 	}
 
 	fold.SetSubscribed(true)
 
-	if err := f.repo.Update(ctx, fold); err != nil {
+	if err := f.repos.Folder().Update(ctx, fold); err != nil {
 		return err
 	}
 	return nil
 }
 
 func (f Folder) Unsubscribe(ctx context.Context, accountID ulid.ULID, path string) error {
-	fold, err := f.repo.GetByPath(ctx, accountID, path)
+	fold, err := f.repos.Folder().GetByPath(ctx, accountID, path)
 	if err != nil {
 		return err
 	}
 
 	fold.SetSubscribed(false)
 
-	if err := f.repo.Update(ctx, fold); err != nil {
+	if err := f.repos.Folder().Update(ctx, fold); err != nil {
 		return err
 	}
 	return nil

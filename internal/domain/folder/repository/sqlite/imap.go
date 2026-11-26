@@ -9,6 +9,7 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
@@ -31,11 +32,11 @@ func imapFolderAsModel(dto *model.ImapFolders) (folder.IMAPFolder, error) {
 }
 
 type IMAPRepo struct {
-	db sqlite.DB
+	executor sqlcommon.Tx
 }
 
-func NewIMAP(db sqlite.DB) IMAPRepo {
-	return IMAPRepo{db: db}
+func NewIMAP(db sqlcommon.Tx) IMAPRepo {
+	return IMAPRepo{executor: db}
 }
 
 func (r IMAPRepo) CreateIMAPFolders(ctx context.Context, ids ...ulid.ULID) ([]folder.IMAPFolder, error) {
@@ -59,7 +60,7 @@ func (r IMAPRepo) CreateIMAPFolders(ctx context.Context, ids ...ulid.ULID) ([]fo
 	}
 
 	stmt := table.ImapFolders.INSERT(table.ImapFolders.AllColumns).MODELS(dtos)
-	if _, err := r.db.Exec(ctx, stmt); err != nil {
+	if _, err := r.executor.Exec(ctx, stmt); err != nil {
 		return nil, err
 	}
 
@@ -73,7 +74,7 @@ func (r IMAPRepo) GetIMAPFolder(ctx context.Context, id ulid.ULID) (folder.IMAPF
 		FROM(table.ImapFolders).
 		WHERE(table.ImapFolders.FolderID.EQ(sqlite.ULID(id))).
 		LIMIT(1)
-	if err := r.db.Query(ctx, stmt, &dto); err != nil {
+	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
 		if errors.Is(err, qrm.ErrNoRows) {
 			return folder.IMAPFolder{}, folder.ErrNotFound
 		}
@@ -97,7 +98,7 @@ func (r IMAPRepo) GetIMAPFolders(ctx context.Context, ids []ulid.ULID) ([]folder
 	stmt := j.SELECT(table.ImapFolders.AllColumns).
 		FROM(table.ImapFolders).
 		WHERE(table.ImapFolders.FolderID.IN(sqlite.ULIDList(ids)...))
-	if err := r.db.Query(ctx, stmt, &dtos); err != nil {
+	if err := r.executor.Query(ctx, stmt, &dtos); err != nil {
 		return nil, storeerrors.InternalError{Reason: fmt.Errorf("failed to fetch imap folder info: %w", err)}
 	}
 
@@ -128,7 +129,7 @@ func (r IMAPRepo) NextUID(ctx context.Context, folderID ulid.ULID, n int) ([]uin
 		SET(table.ImapFolders.UIDNext.SET(table.ImapFolders.UIDNext.ADD(j.Int(int64(n))))).
 		WHERE(table.ImapFolders.FolderID.EQ(sqlite.ULID(folderID))).
 		RETURNING(table.ImapFolders.UIDNext)
-	if err := r.db.Query(ctx, stmt, &dto); err != nil {
+	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
 		if errors.Is(err, qrm.ErrNoRows) {
 			return nil, folder.ErrNotFound
 		}
@@ -154,7 +155,7 @@ func (r IMAPRepo) LastModSeq(ctx context.Context, accountID ulid.ULID) (folder.M
 		FROM(table.Modseq).
 		WHERE(table.Modseq.AccountID.EQ(sqlite.ULID(accountID))).
 		LIMIT(1)
-	if err := r.db.Query(ctx, stmt, &dto); err != nil {
+	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
 		if errors.Is(err, qrm.ErrNoRows) {
 			return 0, nil
 		}
@@ -174,7 +175,7 @@ func (r IMAPRepo) NextModSeq(ctx context.Context, accountID ulid.ULID) (folder.M
 		ON_CONFLICT(table.Modseq.AccountID).
 		DO_UPDATE(j.SET(table.Modseq.Modseq.SET(table.Modseq.Modseq.ADD(j.Int(1))))).
 		RETURNING(table.Modseq.Modseq)
-	if err := r.db.Query(ctx, stmt, &dto); err != nil {
+	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
 		return 0, storeerrors.InternalError{Reason: err}
 	}
 

@@ -6,6 +6,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 )
 
 const (
@@ -20,36 +21,35 @@ type Config struct {
 	MaxPartNesting      int
 }
 
+type repoProvider interface {
+	Folder() folder.Repo
+	IMAPFolder() folder.IMAPRepo
+	Message() message.Repo
+	ChangeLog() changelog.Repo
+	repos.HasTx
+}
+
 type Usecase struct {
-	cfg        Config
-	folderRepo folder.Repo
-	imapRepo   folder.IMAPRepo
-	msgRepo    message.Repo
-	searcher   searcher.Searcher
-	blobStore  blob.Store
-	tempStore  blob.Store
-	changeLog  changelog.Repo
+	cfg       Config
+	repos     repoProvider
+	searcher  searcher.Searcher
+	blobStore blob.Store
+	tempStore blob.Store
 }
 
 func New(
 	cfg Config,
-	folder folder.Repo,
-	imap folder.IMAPRepo,
-	msg message.Repo,
+	repos repoProvider,
 	searcher searcher.Searcher,
 	blobStore blob.Store,
 	tempStore blob.Store,
-	changeLog changelog.Repo,
 ) Usecase {
 	uc := Usecase{
-		cfg:        cfg,
-		folderRepo: folder,
-		imapRepo:   imap,
-		msgRepo:    msg,
-		searcher:   searcher,
-		blobStore:  blobStore,
-		tempStore:  tempStore,
-		changeLog:  changeLog,
+		cfg:       cfg,
+		repos:     repos,
+		searcher:  searcher,
+		blobStore: blobStore,
+		tempStore: tempStore,
 	}
 	if uc.cfg.InlineMaxPartSize == 0 {
 		uc.cfg.InlineMaxPartSize = defaultInlineMaxPartSize

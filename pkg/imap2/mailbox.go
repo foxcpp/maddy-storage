@@ -102,7 +102,7 @@ func (s *session) Rename(mailbox, newName string, opts *imap.RenameOptions) erro
 					Until: math.MaxUint32,
 				},
 			},
-			At:        s.mbox.At,
+			At: &s.mbox.At,
 		}, s.mbox.FolderID, created.Path, false)
 		if err != nil {
 			return s.asIMAPError(err)

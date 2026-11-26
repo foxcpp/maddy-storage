@@ -8,6 +8,7 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
@@ -17,11 +18,11 @@ import (
 )
 
 type repo struct {
-	db sqlite.DB
+	executor sqlcommon.Tx
 }
 
-func New(db sqlite.DB) changelog.Repo {
-	return repo{db: db}
+func New(db sqlcommon.Tx) changelog.Repo {
+	return repo{executor: db}
 }
 
 // lastTime returns the time of the newest entry whose idCol equals id or zero
@@ -34,7 +35,7 @@ func (r repo) lastTime(ctx context.Context, idCol j.ColumnBlob, id ulid.ULID) (t
 		WHERE(idCol.EQ(sqlite.ULID(id))).
 		ORDER_BY(table.ChangelogEntries.At.DESC()).
 		LIMIT(1)
-	if err := r.db.Query(ctx, stmt, &dto); err != nil {
+	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
 		if errors.Is(err, qrm.ErrNoRows) {
 			return time.Time{}, nil
 		}
@@ -61,7 +62,7 @@ func (r repo) changes(ctx context.Context, idCol j.ColumnBlob, id ulid.ULID, atG
 	if limit != 0 {
 		stmt = stmt.LIMIT(int64(limit))
 	}
-	if err := r.db.Query(ctx, stmt, &dtos); err != nil {
+	if err := r.executor.Query(ctx, stmt, &dtos); err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
 	}
 
@@ -130,7 +131,7 @@ func (r repo) Create(ctx context.Context, entries ...changelog.Entry) error {
 	}
 
 	stmt := table.ChangelogEntries.INSERT(table.ChangelogEntries.AllColumns).MODELS(dtos)
-	if _, err := r.db.Exec(ctx, stmt); err != nil {
+	if _, err := r.executor.Exec(ctx, stmt); err != nil {
 		return storeerrors.InternalError{Reason: err}
 	}
 

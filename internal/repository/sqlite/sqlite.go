@@ -63,10 +63,8 @@ func NewMemory(cfg Cfg) (DB, error) {
 
 	ret := DB{cfg: &cfg, db: db}
 
-	if cfg.MigrateOnOpen {
-		if err := ret.MigrationsUp(context.Background()); err != nil {
-			return DB{}, err
-		}
+	if err := ret.MigrationsUp(context.Background()); err != nil {
+		return DB{}, err
 	}
 
 	return ret, nil

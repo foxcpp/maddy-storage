@@ -41,7 +41,7 @@ func (s *session) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) error 
 		}
 	}
 
-	uidsRange.At = s.mbox.At
+	uidsRange.At = &s.mbox.At
 	_, err := s.b.messages.Delete(ctx, s.accountID, s.mbox.FolderID, true, uidsRange, false)
 	if err != nil {
 		return s.asIMAPError(err)

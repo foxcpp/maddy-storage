@@ -15,6 +15,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
@@ -93,7 +94,7 @@ func (uc *Usecase) CreateMessage(
 		return nil, fmt.Errorf("prepare message: %w", err)
 	}
 
-	targetFolder, err := uc.folderRepo.GetByPath(ctx, accountID, folderPath)
+	targetFolder, err := uc.repos.Folder().GetByPath(ctx, accountID, folderPath)
 	if err != nil {
 		if derr := uc.RemoveDanglingParts(ctx, newMsg); derr != nil {
 			contextlib.Logger(ctx).Error("RemoveDanglingParts failed", zap.Error(derr))
@@ -245,46 +246,62 @@ func (uc *Usecase) AddMessageToFolder(
 ) (*CreateData, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.AddMessageToFolder").End()
 
-	modSeq, err := uc.imapRepo.NextModSeq(ctx, accountID)
-	if err != nil {
-		return nil, fmt.Errorf("modseq: %w", err)
-	}
-	newMsg.ModSeq = modSeq
-
-	msg, err := message.New(newMsg, contextlib.GetAdditionalMeta(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("create message object: %v", err)
-	}
-
-	if err = uc.msgRepo.Create(ctx, *msg); err != nil {
-		return nil, err
-	}
-
-	imapFolder, err := uc.imapRepo.GetIMAPFolder(ctx, targetFolder.ID)
+	imapFolder, err := uc.repos.IMAPFolder().GetIMAPFolder(ctx, targetFolder.ID)
 	if err != nil {
 		return nil, fmt.Errorf("get imap folder by id %v: %w", targetFolder.ID, err)
 	}
 
-	uids, err := uc.imapRepo.NextUID(ctx, targetFolder.ID, 1)
-	if err != nil {
-		return nil, fmt.Errorf("nextuid: %w", err)
-	}
-
-	entry := folder.NewEntry(targetFolder.ID, msg.ID, uids[0], msg.ModSeq, time.Now())
-	if err := uc.folderRepo.CreateEntry(ctx, entry); err != nil {
-		return nil, fmt.Errorf("create folder entry: %w", err)
-	}
-
-	contextlib.Logger(ctx).Info("added message to folder",
-		zap.Stringer("folder_id", targetFolder.ID), zap.Stringer("msg_id", msg.ID),
-		zap.Uint32("imap_uid", entry.IMAPUID), zap.Uint32("size", msg.TotalSize))
-
-	return &CreateData{
+	data := &CreateData{
 		Folder: targetFolder,
 		IMAP:   &imapFolder,
-		Entry:  &entry,
-		Msg:    msg,
-	}, nil
+	}
+
+	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
+		// Ordering matters to prevent deadlocks!
+
+		// 1. ModSeq
+		modSeq, err := repos.IMAPFolder().NextModSeq(ctx, accountID)
+		if err != nil {
+			return fmt.Errorf("modseq: %w", err)
+		}
+		newMsg.ModSeq = modSeq
+
+		msg, err := message.New(newMsg, contextlib.GetAdditionalMeta(ctx))
+		if err != nil {
+			return fmt.Errorf("create message object: %v", err)
+		}
+
+		// 2. NextUID
+		uids, err := repos.IMAPFolder().NextUID(ctx, targetFolder.ID, 1)
+		if err != nil {
+			return fmt.Errorf("nextuid: %w", err)
+		}
+
+		entry := folder.NewEntry(targetFolder.ID, msg.ID, uids[0], msg.ModSeq, time.Now())
+
+		// 3. Message.Create
+		if err = repos.Message().Create(ctx, *msg); err != nil {
+			return err
+		}
+
+		// 4. CreateEntry
+		if err := repos.Folder().CreateEntry(ctx, entry); err != nil {
+			return fmt.Errorf("create folder entry: %w", err)
+		}
+
+		contextlib.Logger(ctx).Info("added message to folder",
+			zap.Stringer("folder_id", targetFolder.ID), zap.Stringer("msg_id", msg.ID),
+			zap.Uint32("imap_uid", entry.IMAPUID), zap.Uint32("size", msg.TotalSize))
+
+		data.Entry = &entry
+		data.Msg = msg
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("tx: %w", err)
+	}
+
+	return data, nil
 }
 
 func (uc *Usecase) bufferStoreMessage(ctx context.Context, accountID ulid.ULID, modSeq folder.ModSeq, date time.Time, flags []string, size int64, mime io.Reader) (*message.Msg, error) {
@@ -332,7 +349,7 @@ func (uc *Usecase) bufferStoreMessage(ctx context.Context, accountID ulid.ULID, 
 		return nil, fmt.Errorf("create message object: %v", err)
 	}
 
-	if err = uc.msgRepo.Create(ctx, *msg); err != nil {
+	if err = uc.repos.Message().Create(ctx, *msg); err != nil {
 		return nil, err
 	}
 

@@ -10,7 +10,7 @@ import (
 )
 
 type InfoOpts struct {
-	At folder.ModSeqState
+	At *folder.ModSeqState
 
 	ReturnNamespace bool
 	ReturnIMAPMeta  bool
@@ -44,20 +44,20 @@ func (uc *Usecase) fetchFolderInfo(ctx context.Context, f *folder.Folder, opts I
 		Folder: f,
 	}
 
-	if opts.At.IsZero() || opts.ReturnModSeq {
-		modSeq, err := uc.folderRepo.CurrentModSeq(ctx, f.ID)
+	if opts.At == nil || opts.ReturnModSeq {
+		modSeq, err := uc.repos.Folder().CurrentModSeq(ctx, f.ID)
 		if err != nil {
 			return FolderInfo{}, fmt.Errorf("fetch current mod seq: %w", err)
 		}
 
-		if opts.At.IsZero() {
-			opts.At = modSeq
+		if opts.At == nil {
+			opts.At = &modSeq
 		}
 		info.ModSeq = modSeq
 	}
 
 	if opts.ReturnIMAPMeta {
-		imap, err := uc.imapRepo.GetIMAPFolder(ctx, f.ID)
+		imap, err := uc.repos.IMAPFolder().GetIMAPFolder(ctx, f.ID)
 		if err != nil {
 			return FolderInfo{}, fmt.Errorf("get imap folder: %w", err)
 		}
@@ -65,7 +65,7 @@ func (uc *Usecase) fetchFolderInfo(ctx context.Context, f *folder.Folder, opts I
 	}
 
 	if opts.UsedFlags {
-		flags, err := uc.folderRepo.UsedFlags(ctx, f.ID, info.ModSeq)
+		flags, err := uc.repos.Folder().UsedFlags(ctx, f.ID, &info.ModSeq)
 		if err != nil {
 			return FolderInfo{}, fmt.Errorf("failed to get used flags (%v): %w",
 				f.ID, err)
@@ -136,7 +136,7 @@ func (uc *Usecase) FetchFolderInfoByID(
 	ctx context.Context, accountID, folderID ulid.ULID,
 	opts InfoOpts,
 ) (FolderInfo, error) {
-	f, err := uc.folderRepo.GetByID(ctx, folderID)
+	f, err := uc.repos.Folder().GetByID(ctx, folderID)
 	if err != nil {
 		return FolderInfo{}, fmt.Errorf("failed to get folder (%v, %v): %w",
 			accountID, folderID, err)
@@ -149,7 +149,7 @@ func (uc *Usecase) FetchFolderInfo(
 	ctx context.Context, accountID ulid.ULID, folderPath string,
 	opts InfoOpts,
 ) (FolderInfo, error) {
-	f, err := uc.folderRepo.GetByPath(ctx, accountID, folderPath)
+	f, err := uc.repos.Folder().GetByPath(ctx, accountID, folderPath)
 	if err != nil {
 		return FolderInfo{}, fmt.Errorf("failed to get folder (%v, %v): %w",
 			accountID, folderPath, err)

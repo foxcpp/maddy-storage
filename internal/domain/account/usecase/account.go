@@ -44,21 +44,25 @@ type Account struct {
 	changeLog  changelog.Repo
 }
 
+type repos interface {
+	Account() account.Repo
+	Folder() folder.Repo
+	IMAPFolder() folder.IMAPRepo
+	ChangeLog() changelog.Repo
+}
+
 func NewAccount(
 	cfg Cfg,
-	repo account.Repo,
-	folderRepo folder.Repo,
-	imapRepo folder.IMAPRepo,
+	r repos,
 	auth Auth,
-	changeLog changelog.Repo,
 ) Account {
 	return Account{
 		cfg:        cfg,
-		repo:       repo,
-		folderRepo: folderRepo,
-		imapRepo:   imapRepo,
+		repo:       r.Account(),
+		folderRepo: r.Folder(),
+		imapRepo:   r.IMAPFolder(),
 		auth:       auth,
-		changeLog:  changeLog,
+		changeLog:  r.ChangeLog(),
 	}
 }
 

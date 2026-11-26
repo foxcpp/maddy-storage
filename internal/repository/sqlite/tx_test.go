@@ -37,7 +37,9 @@ func countAccounts(ctx context.Context, t *testing.T, db sqlcommon.Tx) int {
 }
 
 func TestTxRollback(t *testing.T) {
-	db, err := sqlite.NewMemory(sqlite.Cfg{})
+	db, err := sqlite.NewMemory(sqlite.Cfg{
+		MigrateOnOpen: true,
+	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 

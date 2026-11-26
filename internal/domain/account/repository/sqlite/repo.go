@@ -8,6 +8,7 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
@@ -17,11 +18,11 @@ import (
 )
 
 type repo struct {
-	db sqlite.DB
+	executor sqlcommon.Tx
 }
 
-func New(db sqlite.DB) account.Repo {
-	return repo{db: db}
+func New(db sqlcommon.Tx) account.Repo {
+	return repo{executor: db}
 }
 
 func orderKey(o account.Order) j.OrderByClause {
@@ -44,7 +45,7 @@ func (r repo) GetAll(ctx context.Context, createdAtGt time.Time, order account.O
 		FROM(table.Accounts).
 		WHERE(table.Accounts.CreatedAt.GT(sqlite.Timestamp(createdAtGt))).
 		ORDER_BY(orderKey(order))
-	if err := r.db.Query(ctx, stmt, &dtos); err != nil {
+	if err := r.executor.Query(ctx, stmt, &dtos); err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
 	}
 
@@ -69,7 +70,7 @@ func (r repo) GetByID(ctx context.Context, id ulid.ULID) (*account.Account, erro
 		FROM(table.Accounts).
 		WHERE(table.Accounts.ID.EQ(j.Blob(id[:]))).
 		LIMIT(1)
-	if err := r.db.Query(ctx, stmt, &dto); err != nil {
+	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
 		if errors.Is(err, qrm.ErrNoRows) {
 			return nil, account.ErrNotFound
 		}
@@ -93,7 +94,7 @@ func (r repo) GetByName(ctx context.Context, name string) (*account.Account, err
 		FROM(table.Accounts).
 		WHERE(table.Accounts.Name.EQ(j.String(name))).
 		LIMIT(1)
-	if err := r.db.Query(ctx, stmt, &dto); err != nil {
+	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
 		if errors.Is(err, qrm.ErrNoRows) {
 			return nil, account.ErrNotFound
 		}
@@ -117,7 +118,7 @@ func (r repo) Create(ctx context.Context, acct *account.Account) error {
 	}
 
 	stmt := table.Accounts.INSERT(table.Accounts.AllColumns).MODEL(dto)
-	if _, err := r.db.Exec(ctx, stmt); err != nil {
+	if _, err := r.executor.Exec(ctx, stmt); err != nil {
 		if sqlite.IsUniqueConstraintError(err) {
 			return account.ErrAlreadyExists
 		}
@@ -131,7 +132,7 @@ func (r repo) Delete(ctx context.Context, id ulid.ULID) error {
 	defer trace.StartRegion(ctx, "maddy-storage/account.repository.sqlite.Delete").End()
 
 	stmt := table.Accounts.DELETE().WHERE(table.Accounts.ID.EQ(j.Blob(id[:])))
-	if _, err := r.db.Exec(ctx, stmt); err != nil {
+	if _, err := r.executor.Exec(ctx, stmt); err != nil {
 		return storeerrors.InternalError{Reason: err}
 	}
 

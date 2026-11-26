@@ -46,7 +46,7 @@ func (uc *Usecase) FetchByIDs(
 ) ([]message.Msg, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.FetchByIDs").End()
 
-	msgs, err := uc.msgRepo.GetByIDs(ctx, folder.ModSeq(0), partial, ids...)
+	msgs, err := uc.repos.Message().GetByIDs(ctx, folder.ModSeq(0), partial, ids...)
 	if err != nil {
 		return nil, fmt.Errorf("GetByIDs: %w", err)
 	}
@@ -61,7 +61,7 @@ func (uc *Usecase) Fetch(
 ) ([]FetchedMessage, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.Fetch").End()
 
-	entries, err := uc.folderRepo.GetEntryByRange(ctx, folderID, ids, returnSeq)
+	entries, err := uc.repos.Folder().GetEntryByRange(ctx, folderID, ids, returnSeq)
 	if err != nil {
 		return nil, fmt.Errorf("GetEntryByRange: %w", err)
 	}
@@ -84,7 +84,7 @@ func (uc *Usecase) Fetch(
 		msgIDs = append(msgIDs, ent.MsgID)
 	}
 
-	msgs, err := uc.msgRepo.GetByIDs(ctx, modSeqGt, partial, msgIDs...)
+	msgs, err := uc.repos.Message().GetByIDs(ctx, modSeqGt, partial, msgIDs...)
 	if err != nil {
 		return nil, fmt.Errorf("GetByIDs: %w", err)
 	}

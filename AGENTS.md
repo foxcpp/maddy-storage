@@ -55,6 +55,32 @@ go test -tags imaptest ./tests/imap2/ -test.imaptest=/path/to/imaptest
 
 CGo vs non-CGo SQLite: both `mattn/go-sqlite3` (CGo) and `modernc.org/sqlite` (pure Go) are supported via build tags — see `implementation_cgo.go`/`implementation_modernc.go`.
 
+It is possible to have SQLite file available for direct access if
+`-test.sqlite-file`. Beginning of the log will contain a line like `temporary
+directory: /tmp/TestConcurrentInvisibleAppendDeleteSeqnum3526411936/001` where
+you can find and inspect test.db SQLite3 file. Note that the file exists only
+while the test is running so you need to pause execution using debugger or
+`time.Sleep` at the right point.
+
+## Test server startup
+
+It is possible to start a minimal IMAP server for manual testing. You need to
+have a temporary directory to store messages and DB sqlite file.
+
+```sh
+# Initialize DB in /tmp/sqlite.db.
+go run ./cmd/imapctl --sqlite /tmp/sqlite.db db migrations-up
+
+# Create account foxcpp@maddy.test
+go run ./cmd/imapctl --sqlite /tmp/sqlite.db account create foxcpp@maddy.test
+
+# Start IMAP server on 127.0.0.1:1143.
+go run ./cmd/imapd -listen 127.0.0.1:1143 -blobfs /tmp/msgs -sqlite /tmp/imapsql2.db
+```
+
+Then you can connect to 127.0.0.1:1143 using any tool or IMAP client and run
+commands manually to verify behavior.
+
 ## Conventions
 
 - **Constructor pattern**: `NewFoo(args) (*Foo, error)` validates and returns entity with generated ULID and timestamps.
@@ -63,5 +89,5 @@ CGo vs non-CGo SQLite: both `mattn/go-sqlite3` (CGo) and `modernc.org/sqlite` (p
 - **Test servers** (`tests/imap2/utils/server.go`): `TestServer(t)` wires all repos with in-memory SQLite + memory blob store for integration tests.
 - **Searcher** has two strategies: `metaonly` (SQL-based metadata search) and `scan` (reads blob content). `scan.New()` composes both.
 - **Migrations**: SQL files in `internal/repository/sqlite/migrations/`, auto-applied via goose on DB open.
-- **Folder paths** use `/` separator (`folder.PathSeparator`). INBOX is always uppercased.
+- **Folder paths** use `/` separator (`folder.PathSeparator`). INBOX is always uppercased (use `folder.FolderINBOX` constant)
 

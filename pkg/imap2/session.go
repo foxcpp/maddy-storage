@@ -54,7 +54,7 @@ func (m *selectedMbox) recentsRange() folder.Range {
 
 func (m *selectedMbox) idsAsRange(set imap.NumSet) (folder.Range, error) {
 	res := folder.Range{
-		At: m.At,
+		At: &m.At,
 	}
 	if imap.IsSearchRes(set) {
 		set = m.SavedSearchResult
@@ -148,7 +148,7 @@ func (m *selectedMbox) searchIDsAsRange(set imap.NumSet) (folder.Range, error) {
 		return folder.Range{
 			SeqNum: true,
 			Values: []uint32{},
-			At:     m.At,
+			At:     &m.At,
 		}, nil
 	}
 

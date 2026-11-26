@@ -10,17 +10,13 @@ import (
 	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
-	accountsqlite "github.com/foxcpp/maddy-storage/internal/domain/account/repository/sqlite"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
-	changelogsqlite "github.com/foxcpp/maddy-storage/internal/domain/changelog/repository/sqlite"
-	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
-	messagesqlite "github.com/foxcpp/maddy-storage/internal/domain/message/repository/sqlite"
-	searchersqlcommon "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
+	searchersqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
+	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
@@ -29,39 +25,27 @@ import (
 func initMessageTestUsecase(t *testing.T) (Usecase, *storememory.Store, *account.Account) {
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
-	db, err := sqlite.NewMemory(sqlite.Cfg{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	blobStore := storememory.New()
 
-	acctRepo := accountsqlite.New(db)
-	folderRepo := foldersqlite.New(db)
-	imapRepo := foldersqlite.NewIMAP(db)
-	msgRepo := messagesqlite.New(db)
-	changelogRepo := changelogsqlite.New(db)
+	db, repos := testrepos.Sqlite(t)
 
 	acctUC := accountusecase.NewAccount(
 		accountusecase.Cfg{},
-		acctRepo,
-		folderRepo,
-		imapRepo,
+		repos,
 		accountusecase.StubAuth{},
-		changelogRepo,
 	)
 	acct, err := acctUC.Create(ctx, "test_account")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	searcher := searchersqlcommon.New(db, searchersqlcommon.Cfg{})
+	searcher := searchersqlite.New(db, searchersqlite.Cfg{})
 
 	uc := New(
 		Config{},
-		folderRepo, imapRepo, msgRepo,
+		repos,
 		searcher,
 		blobStore, blobStore,
-		changelogRepo,
 	)
 
 	return uc, blobStore, acct

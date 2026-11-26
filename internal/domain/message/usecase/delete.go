@@ -34,12 +34,12 @@ func (uc *Usecase) DeleteByIDs(
 ) ([]DeletedMsg, error) {
 	deleted := make([]DeletedMsg, 0, len(msgIDs))
 
-	delModSeq, err := uc.imapRepo.NextModSeq(ctx, accountID)
+	delModSeq, err := uc.repos.IMAPFolder().NextModSeq(ctx, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("modseq: %w", err)
 	}
 
-	deletedEnts, err := uc.folderRepo.DeleteEntryByIDs(ctx, folderID, msgIDs, delModSeq)
+	deletedEnts, err := uc.repos.Folder().DeleteEntryByIDs(ctx, folderID, msgIDs, delModSeq)
 	if err != nil {
 		return nil, fmt.Errorf("failed to delete %d entries from folder %v: %w", len(msgIDs), folderID, err)
 	}
@@ -127,7 +127,7 @@ func (uc *Usecase) deleteExternalIDs(ctx context.Context, ids []string) error {
 		return nil
 	}
 
-	ids, err := uc.msgRepo.DeletableExternalIDs(ctx, ids)
+	ids, err := uc.repos.Message().DeletableExternalIDs(ctx, ids)
 	if err != nil {
 		return err
 	}
@@ -142,14 +142,14 @@ func (uc *Usecase) deleteExternalIDs(ctx context.Context, ids []string) error {
 }
 
 func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {
-	msgIDs, err := uc.msgRepo.DanglingMsgIDs(ctx, 1000)
+	msgIDs, err := uc.repos.Message().DanglingMsgIDs(ctx, 1000)
 	if err != nil {
 		return fmt.Errorf("failed to fetch dangling messages for deletion: %w", err)
 	}
 	if len(msgIDs) == 0 {
 		return nil
 	}
-	msgs, err := uc.msgRepo.GetByIDs(ctx, 0, message.PartialMsgParts, msgIDs...)
+	msgs, err := uc.repos.Message().GetByIDs(ctx, 0, message.PartialMsgParts, msgIDs...)
 	if err != nil {
 		return fmt.Errorf("failed to fetch messages for deletion: %w", err)
 	}
@@ -178,7 +178,7 @@ func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {
 		}
 	}
 
-	if err := uc.msgRepo.DeleteByID(ctx, msgIDs...); err != nil {
+	if err := uc.repos.Message().DeleteByID(ctx, msgIDs...); err != nil {
 		return fmt.Errorf("failed to delete messages from db: %w", err)
 	}
 
@@ -192,7 +192,7 @@ func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {
 }
 
 func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID ulid.ULID) error {
-	ents, err := uc.folderRepo.DeletedEntries(ctx, folderID, time.Now().Add(-time.Hour), 100)
+	ents, err := uc.repos.Folder().DeletedEntries(ctx, folderID, time.Now().Add(-time.Hour), 100)
 	if err != nil {
 		return fmt.Errorf("failed to fetch deleted entries for folder %v: %w", folderID, err)
 	}
@@ -204,7 +204,7 @@ func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID ulid.UL
 	for _, ent := range ents {
 		msgIDs = append(msgIDs, ent.MsgID)
 	}
-	msgs, err := uc.msgRepo.GetByIDs(ctx, 0, message.PartialMsgParts, msgIDs...)
+	msgs, err := uc.repos.Message().GetByIDs(ctx, 0, message.PartialMsgParts, msgIDs...)
 	if err != nil {
 		return fmt.Errorf("failed to fetch messages for deletion: %w", err)
 	}
@@ -233,7 +233,7 @@ func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID ulid.UL
 		}
 	}
 
-	if err := uc.msgRepo.DeleteByID(ctx, msgIDs...); err != nil {
+	if err := uc.repos.Message().DeleteByID(ctx, msgIDs...); err != nil {
 		return fmt.Errorf("failed to delete messages from db: %w", err)
 	}
 

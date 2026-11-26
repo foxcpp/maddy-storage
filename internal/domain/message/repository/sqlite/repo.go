@@ -27,9 +27,13 @@ func New(db sqlite.DB) message.Repo {
 	return repo{db: &db, executor: db}
 }
 
+func NewTx(tx sqlcommon.Tx) message.Repo {
+	return repo{executor: tx}
+}
+
 func (r repo) inTx(ctx context.Context, fn func(r repo) error) error {
 	if r.db == nil {
-		contextlib.Logger(ctx).Error("nested transactions not supported, reusing outer transaction")
+		contextlib.Logger(ctx).Debug("nested transactions not supported, reusing outer transaction")
 		return fn(r)
 	}
 

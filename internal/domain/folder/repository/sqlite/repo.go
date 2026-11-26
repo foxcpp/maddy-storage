@@ -34,13 +34,19 @@ func New(db sqlcommon.DB) folder.Repo {
 	}
 }
 
+func NewTx(tx sqlcommon.Tx) folder.Repo {
+	return repo{
+		executor: tx,
+	}
+}
+
 var _ folder.Repo = &repo{}
 
 var likeEscape = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 func (r repo) inTx(ctx context.Context, readOnly bool, fn func(r repo) error) error {
 	if r.db == nil {
-		contextlib.Logger(ctx).Error("nested transactions not supported, reusing outer transaction")
+		contextlib.Logger(ctx).Debug("nested transactions not supported, reusing outer transaction")
 		return fn(r)
 	}
 
@@ -513,11 +519,16 @@ func (r repo) DeleteTree(ctx context.Context, accountID ulid.ULID, root string) 
 
 // visibleAt limits entries to the ones existing at the account state
 // identified by "at" and "deletesAt" modseqs.
-func visibleAt(e *table.FolderEntriesTable, at folder.ModSeqState) j.BoolExpression {
+func visibleAt(e *table.FolderEntriesTable, at *folder.ModSeqState) j.BoolExpression {
 	// XXX: Duplicated in searcher code.
 
-	if at.DeletesAt == 0 {
-		at.DeletesAt = at.CreatesAt
+	if at == nil {
+		return j.Bool(true)
+	}
+
+	deletesAt := at.DeletesAt
+	if deletesAt == 0 {
+		deletesAt = at.CreatesAt
 	}
 
 	// TODO: We need a separate ModSeq for tracking message deletion since message
@@ -525,15 +536,15 @@ func visibleAt(e *table.FolderEntriesTable, at folder.ModSeqState) j.BoolExpress
 	// the EXPUNGEd message back into view of a connection that should not see it.
 
 	return e.CreatedAtModseq.LT_EQ(j.Int(int64(at.CreatesAt))).
-		AND(e.DeletedAtModseq.IS_NULL().OR(e.DeletedAtModseq.GT(j.Int(int64(at.DeletesAt)))))
+		AND(e.DeletedAtModseq.IS_NULL().OR(e.DeletedAtModseq.GT(j.Int(int64(deletesAt)))))
 }
 
 // seqNums returns a sub-query numbering entries of the folder the way they
 // were visible at the specified state. Exposed columns are "folder_id", "uid"
 // and "seq".
-func seqNums(folderID ulid.ULID, at folder.ModSeqState) (j.SelectTable, j.ColumnBlob, j.ColumnInteger, j.ColumnInteger) {
+func seqNums(folderID ulid.ULID, at *folder.ModSeqState) (j.SelectTable, j.ColumnBlob, j.ColumnInteger, j.ColumnInteger) {
 	// XXX: Duplicated in searcher code.
-	if at.IsZero() {
+	if at == nil {
 		panic("ranges.At must be set to use ranges.SeqNum or returnSeq")
 	}
 
@@ -571,10 +582,10 @@ func newEntriesQuery(folderID ulid.ULID, ranges folder.Range, withSeq bool) entr
 		sub, subFolder, subUID, subSeq := seqNums(folderID, ranges.At)
 		q.from = e.INNER_JOIN(sub, subUID.EQ(e.UID).AND(subFolder.EQ(e.FolderID)))
 		q.seq = subSeq
-	case !ranges.At.IsZero():
+	case ranges.At != nil:
 		q.where = q.where.AND(visibleAt(e, ranges.At))
 	default:
-		q.where = q.where.AND(e.DeletedAt.IS_NULL())
+		q.where = q.where.AND(e.DeletedAtModseq.IS_NULL())
 	}
 
 	if cond := rangeConds(ranges, q.seq); cond != nil {
@@ -800,7 +811,7 @@ func (r repo) DeleteEntryByRange(ctx context.Context, folderID ulid.ULID, ranges
 	return deleted, nil
 }
 
-func (r repo) UsedFlags(ctx context.Context, folderID ulid.ULID, at folder.ModSeqState) ([]string, error) {
+func (r repo) UsedFlags(ctx context.Context, folderID ulid.ULID, at *folder.ModSeqState) ([]string, error) {
 	var rows []struct{ Flag string }
 
 	stmt := j.SELECT(table.MessageFlags.Flag.AS("flag")).DISTINCT().
@@ -875,13 +886,13 @@ func (r repo) CurrentModSeq(ctx context.Context, folderID ulid.ULID) (folder.Mod
 	}
 
 	stmt := j.SELECT(
-		j.COALESCE(j.MAX(table.FolderEntries.Modseq), j.Int(0)).AS("state.modseq"),
+		j.COALESCE(j.MAX(table.Messages.Modseq), j.Int(0)).AS("state.modseq"),
 		j.COALESCE(j.MAX(table.FolderEntries.CreatedAtModseq), j.Int(0)).AS("state.created"),
 		j.COALESCE(
 			sqlite.FILTER(j.MAX(table.FolderEntries.DeletedAtModseq)).WHERE(table.FolderEntries.DeletedAtModseq.IS_NOT_NULL()),
 			j.Int(0),
 		).AS("state.deleted"),
-	).FROM(table.FolderEntries).WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)))
+	).FROM(table.FolderEntries.INNER_JOIN(table.Messages, table.Messages.ID.EQ(table.FolderEntries.MessageID))).WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)))
 	if err := r.executor.Query(ctx, stmt, &row); err != nil {
 		return folder.ModSeqState{}, fmt.Errorf("failed to fetch max mod sequence for folder %v: %w", folderID, err)
 	}

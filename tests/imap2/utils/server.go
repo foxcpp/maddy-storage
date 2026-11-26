@@ -6,39 +6,32 @@ import (
 	"flag"
 	"math/rand"
 	"net"
-	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-imap/v2/imapserver"
-	"github.com/foxcpp/maddy-storage/internal/domain/account"
-	accountsqlite "github.com/foxcpp/maddy-storage/internal/domain/account/repository/sqlite"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
-	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
-	changelogsqlite "github.com/foxcpp/maddy-storage/internal/domain/changelog/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
 	recentsqlcommon "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/sqlite"
 	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
-	"github.com/foxcpp/maddy-storage/internal/domain/message"
-	messagesqlite "github.com/foxcpp/maddy-storage/internal/domain/message/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	metaonlysqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher/scan"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
+	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/foxcpp/maddy-storage/pkg/imap2"
 	"go.uber.org/zap/zaptest"
 )
 
 var (
-	flagDBImpl     = flag.String("test.db", "sqlite", "Database/repository implementation to use")
-	flagSqliteFile = flag.Bool("test.sqlite-file", false, "When SQLite is used, use file instead of in-memory DB")
-	flagIMAPLog    = flag.Bool("test.imap-log", false, "Write IMAP commands to test log")
+	flagDBImpl  = flag.String("test.db", "sqlite", "Database/repository implementation to use")
+	flagIMAPLog = flag.Bool("test.imap-log", false, "Write IMAP commands to test log")
 )
 
 type testAuth struct {
@@ -179,46 +172,16 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	logger := zaptest.NewLogger(t)
 
 	var (
-		accountsRepo   account.Repo
-		folderRepo     folder.Repo
-		imapFolderRepo folder.IMAPRepo
-		messageRepo    message.Repo
-		changelogRepo  changelog.Repo
-		recents        recent.Tracker
-		watcher        folder.Watcher
-		searcher       searcher.Searcher
+		repos    repos.Container
+		recents  recent.Tracker
+		watcher  folder.Watcher
+		searcher searcher.Searcher
 	)
 
 	t.Log("db implementation:", *flagDBImpl)
 	if *flagDBImpl == "sqlite" {
-		t.Log("sqlite3 driver:", sqlite.DefaultImplementation())
-
-		var (
-			db  sqlite.DB
-			err error
-		)
-		if *flagSqliteFile {
-			dir := t.TempDir()
-			t.Log("temporary directory:", dir)
-			db, err = sqlite.New(filepath.Join(dir, "test.db"), sqlite.Cfg{
-				SlowLogThreshold: time.Second,
-				MigrateOnOpen:    true,
-			})
-		} else {
-			db, err = sqlite.NewMemory(sqlite.Cfg{
-				SlowLogThreshold: time.Second,
-				MigrateOnOpen:    true,
-			})
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		accountsRepo = accountsqlite.New(db)
-		folderRepo = foldersqlite.New(db)
-		imapFolderRepo = foldersqlite.NewIMAP(db)
-		messageRepo = messagesqlite.New(db)
-		changelogRepo = changelogsqlite.New(db)
+		db, rc := testrepos.Sqlite(t)
+		repos = rc
 
 		recents = recentsqlcommon.New(db)
 		watcher = foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
@@ -230,7 +193,7 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 			BatchSize: 100,
 		}, metaonlysqlite.New(db, metaonlysqlite.Cfg{
 			MaxResults: 1000,
-		}), messageRepo, blobStore)
+		}), rc.Message(), blobStore)
 	} else {
 		t.Fatal("Unknown DB implementation:", *flagDBImpl)
 	}
@@ -246,27 +209,19 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 
 	s.Accounts = accountusecase.NewAccount(
 		accountusecase.Cfg{},
-		accountsRepo,
-		folderRepo,
-		imapFolderRepo,
+		repos,
 		s.Auth,
-		changelogRepo,
 	)
 	s.Folders = folderusecase.New(
-		folderRepo,
-		imapFolderRepo,
-		changelogRepo,
+		repos,
 		s.Searcher,
 	)
 	s.Message = messageusecase.New(
 		messageusecase.Config{},
-		folderRepo,
-		imapFolderRepo,
-		messageRepo,
+		repos,
 		s.Searcher,
 		blobStore,
 		tempBlobStore,
-		changelogRepo,
 	)
 
 	s.Backend = imap2.New(

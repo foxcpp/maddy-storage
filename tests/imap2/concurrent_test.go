@@ -35,6 +35,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/tests/imap2/utils"
 	"github.com/oklog/ulid/v2"
@@ -589,4 +590,231 @@ func TestConcurrentAppendExpungeSeqnum(t *testing.T) {
 
 	// Session A: NOOP. The * 3 EXPUNGE that the old code sent must not appear.
 	assertNoSeqTooHigh(t, cA, existsA)
+}
+
+// msgIDsByUID resolves message IDs of the given UIDs in INBOX.
+func msgIDsByUID(t *testing.T, s *utils.Server, accountID ulid.ULID, uids ...uint32) (ulid.ULID, map[uint32]ulid.ULID) {
+	t.Helper()
+
+	ctx := t.Context()
+	inbox, err := s.Message.FetchFolderInfo(ctx, accountID, folder.FolderINBOX, messageusecase.InfoOpts{})
+	require.NoError(t, err)
+	fetched, err := s.Message.Fetch(ctx, accountID, inbox.Folder.ID, folder.Range{Values: uids}, 0, false, message.PartialMsgMinimal)
+	require.NoError(t, err)
+
+	ids := map[uint32]ulid.ULID{}
+	for _, m := range fetched {
+		ids[m.Entry.IMAPUID] = m.Entry.MsgID
+	}
+	return inbox.Folder.ID, ids
+}
+
+// Every deletion by another session must be reported, not only the first one:
+// the EXPUNGE of a message created before the previous deletion must not be
+// lost once the deletion cursor has advanced.
+func TestConcurrentConsecutiveExpunges(t *testing.T) {
+	ctx := t.Context()
+
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+	msg := utils.CRLF(concTestMsg)
+
+	c := s.Conn()
+	defer c.Close()
+	c.ExpectPattern(`\* *`)
+	c.Login(username, password)
+	appendMsgRaw(c, "INBOX", msg)
+	appendMsgRaw(c, "INBOX", msg)
+
+	c.Writeln(". SELECT INBOX")
+	exists, _, _ := drainUntilOK(c)
+	require.Equal(t, uint32(2), exists)
+
+	acct, err := s.Accounts.GetByName(ctx, username)
+	require.NoError(t, err)
+	folderID, ids := msgIDsByUID(t, s, acct.ID, 1, 2)
+
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []ulid.ULID{ids[2]})
+	require.NoError(t, err)
+
+	c.Writeln(". NOOP")
+	_, expunges, _ := drainUntilOK(c)
+	assert.Equal(t, []uint32{2}, expunges, "first deletion")
+
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []ulid.ULID{ids[1]})
+	require.NoError(t, err)
+
+	c.Writeln(". NOOP")
+	_, expunges, _ = drainUntilOK(c)
+	assert.Equal(t, []uint32{1}, expunges, "second deletion of an older message")
+}
+
+// A flag change made by another session must be delivered to a client exactly
+// once, whether it happened before or after SELECT.
+func TestConcurrentFlagUpdateDeliveredOnce(t *testing.T) {
+	ctx := t.Context()
+
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+	msg := utils.CRLF(concTestMsg)
+
+	c := s.Conn()
+	defer c.Close()
+	c.ExpectPattern(`\* *`)
+	c.Login(username, password)
+	appendMsgRaw(c, "INBOX", msg)
+
+	acct, err := s.Accounts.GetByName(ctx, username)
+	require.NoError(t, err)
+	folderID := func() ulid.ULID { id, _ := msgIDsByUID(t, s, acct.ID, 1); return id }()
+	flag := func(f imap.Flag) {
+		t.Helper()
+		_, err := s.Message.AddFlags(ctx, acct.ID, folderID, folder.Range{Values: []uint32{1}}, []string{string(f)}, 0, false)
+		require.NoError(t, err)
+	}
+
+	// Changed before SELECT: already part of the state SELECT reports.
+	flag(imap.FlagSeen)
+
+	c.Writeln(". SELECT INBOX")
+	exists, _, fetches := drainUntilOK(c)
+	require.Equal(t, uint32(1), exists)
+	require.Empty(t, fetches)
+
+	c.Writeln(". NOOP")
+	_, _, fetches = drainUntilOK(c)
+	assert.Empty(t, fetches, "flag change made before SELECT must not be re-sent")
+
+	flag(imap.FlagFlagged)
+
+	c.Writeln(". NOOP")
+	_, _, fetches = drainUntilOK(c)
+	assert.Equal(t, []uint32{1}, fetches, "flag change after SELECT is delivered")
+
+	c.Writeln(". NOOP")
+	_, _, fetches = drainUntilOK(c)
+	assert.Empty(t, fetches, "flag change must not be delivered twice")
+}
+
+// Commands that must not report EXPUNGE (FETCH, STORE, SEARCH) can still
+// announce new messages. That must not make the session forget about
+// deletions it could not report yet.
+//
+// XXX: go-imap passes "UID FETCH" to Poll with allowExpunge=true, so
+// sequence-number commands are used here.
+func TestConcurrentDeferredExpungeSurvivesNewMessage(t *testing.T) {
+	ctx := t.Context()
+
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+	msg := utils.CRLF(concTestMsg)
+
+	c := s.Conn()
+	defer c.Close()
+	c.ExpectPattern(`\* *`)
+	c.Login(username, password)
+	appendMsgRaw(c, "INBOX", msg)
+	appendMsgRaw(c, "INBOX", msg)
+
+	c.Writeln(". SELECT INBOX")
+	exists, _, _ := drainUntilOK(c)
+	require.Equal(t, uint32(2), exists)
+
+	acct, err := s.Accounts.GetByName(ctx, username)
+	require.NoError(t, err)
+	folderID, ids := msgIDsByUID(t, s, acct.ID, 1, 2)
+
+	// Another session deletes UID 1 and then appends UID 3.
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []ulid.ULID{ids[1]})
+	require.NoError(t, err)
+	_, err = s.Message.CreateMessage(ctx, acct.ID, folder.FolderINBOX, time.Now(), nil, int64(len(msg)), strings.NewReader(msg))
+	require.NoError(t, err)
+
+	// EXPUNGE is not allowed here, EXISTS is.
+	// Client's view must converge to the real one: UID 2 and UID 3.
+	known := uint32(2)
+	c.Writeln(". FETCH 2 (UID)")
+	existsRes, expunges, _ := drainUntilOK(c)
+	require.Empty(t, expunges, "EXPUNGE is not allowed in response to FETCH")
+	known = trackCount(known, existsRes, expunges)
+
+	c.Writeln(". NOOP")
+	existsRes, expunges, _ = drainUntilOK(c)
+	assert.Equal(t, []uint32{1}, expunges, "deferred EXPUNGE must be delivered by the next NOOP")
+	known = trackCount(known, existsRes, expunges)
+
+	assert.Equal(t, uint32(2), known, "client must end up with UID 2 and UID 3 only")
+}
+
+// trackCount applies drainUntilOK results to the client's message count.
+// EXISTS, when present, is the absolute count after all EXPUNGEs of the same
+// response.
+func trackCount(known, exists uint32, expunges []uint32) uint32 {
+	if exists != 0 {
+		return exists
+	}
+	return known - uint32(len(expunges))
+}
+
+// A message created and deleted between polls is never announced, so it must
+// stay invisible even if EXPUNGE of another message is still deferred when
+// the session moves past it.
+func TestConcurrentDeferredExpungeWithInvisibleMessage(t *testing.T) {
+	ctx := t.Context()
+
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+	msg := utils.CRLF(concTestMsg)
+
+	c := s.Conn()
+	defer c.Close()
+	c.ExpectPattern(`\* *`)
+	c.Login(username, password)
+	appendMsgRaw(c, "INBOX", msg)
+	appendMsgRaw(c, "INBOX", msg)
+
+	c.Writeln(". SELECT INBOX")
+	exists, _, _ := drainUntilOK(c)
+	require.Equal(t, uint32(2), exists)
+
+	acct, err := s.Accounts.GetByName(ctx, username)
+	require.NoError(t, err)
+	folderID, ids := msgIDsByUID(t, s, acct.ID, 1, 2)
+	create := func() *messageusecase.CreateData {
+		data, err := s.Message.CreateMessage(ctx, acct.ID, folder.FolderINBOX, time.Now(), nil, int64(len(msg)), strings.NewReader(msg))
+		require.NoError(t, err)
+		return data
+	}
+
+	// UID 1: deleted, EXPUNGE deferred.
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []ulid.ULID{ids[1]})
+	require.NoError(t, err)
+	// UID 3: created and deleted, never visible.
+	invisible := create()
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []ulid.ULID{invisible.Entry.MsgID})
+	require.NoError(t, err)
+	// UID 4: visible.
+	create()
+
+	known := uint32(2)
+	c.Writeln(". FETCH 2 (UID)")
+	existsRes, expunges, _ := drainUntilOK(c)
+	require.Empty(t, expunges, "EXPUNGE is not allowed in response to FETCH")
+	known = trackCount(known, existsRes, expunges)
+
+	// EXPUNGE 1 is due, nothing else.
+	known = assertNoSeqTooHigh(t, c, known)
+	assert.Equal(t, uint32(2), known, "client must end up with UID 2 and UID 4 only")
 }

@@ -95,7 +95,7 @@ func (s *session) applyExpungeUpdates(ctx context.Context, w ExpungeWriter, entr
 	if needMaxUIDUpd {
 		res, err := s.b.messages.Search(ctx, s.accountID, s.mbox.FolderID, nil, searcher.Opts{
 			ReturnMaxUID: true,
-			At:           s.mbox.At,
+			At:           &s.mbox.At,
 		})
 		if err != nil {
 			return fmt.Errorf("search max uid: %w", err)
@@ -150,6 +150,13 @@ func (s *session) applyNewMessageUpdates(ctx context.Context, w *imapserver.Upda
 	}
 
 	s.mbox.MaxUID = newMaxUID
+	// Entries created and deleted since the previous poll were never announced
+	// and must not be reported as EXPUNGE once CreatesAt moves past them.
+	// Deletions of announced entries have already been applied by
+	// applyExpungeUpdates, so moving DeletesAt forward does not lose any.
+	if hasNewMessages && newAt.DeletesAt < newAt.CreatesAt {
+		newAt.DeletesAt = newAt.CreatesAt
+	}
 	s.mbox.At = newAt
 
 	return nil
@@ -166,8 +173,9 @@ func (s *session) applyFlagUpdates(ctx context.Context, w *imapserver.UpdateWrit
 			continue
 		}
 
-		if newAt.UpdatesAt < ent.Updated.ModSeq {
-			newAt.UpdatesAt = ent.Updated.ModSeq
+		// ent.At is the message modseq (entry modseq never changes on flag updates).
+		if newAt.UpdatesAt < ent.At {
+			newAt.UpdatesAt = ent.At
 		}
 		if s.mbox.SkipFlagUpdateUntil[ent.Updated.IMAPUID] >=
 			ent.At {
@@ -186,7 +194,7 @@ func (s *session) applyFlagUpdates(ctx context.Context, w *imapserver.UpdateWrit
 
 		fetched, err := s.b.messages.Fetch(ctx, s.accountID, s.mbox.FolderID, folder.Range{
 			Values: fetchFlagsID,
-			At:     newAt,
+			At:     &newAt,
 		}, 0, true, message.PartialMsgFlags)
 		if err != nil {
 			return fmt.Errorf("failed to fetch changes: %w", err)
@@ -205,6 +213,7 @@ func (s *session) applyFlagUpdates(ctx context.Context, w *imapserver.UpdateWrit
 	}
 
 	s.mbox.SkipFlagUpdateUntil = map[uint32]folder.ModSeq{}
+	s.mbox.At = newAt
 
 	return nil
 }
@@ -333,9 +342,9 @@ func (s *session) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
 	)
 	ctx = contextlib.WithLogger(ctx, log)
 
-	changeMask := folder.ChangeNewMessage | folder.ChangeMessageUpdated
+	changeMask := folder.ChangeMessageUpdated
 	if allowExpunge {
-		changeMask |= folder.ChangeMessageDeleted
+		changeMask |= folder.ChangeNewMessage | folder.ChangeMessageDeleted
 	}
 	entries, err := s.b.watcher.Sync(
 		ctx, []ulid.ULID{s.mbox.FolderID},

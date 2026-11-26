@@ -97,10 +97,12 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since folder.Mod
 		// Only report expunges for messages the client already knows about.
 		// A message added and deleted after the client's snapshot is invisible;
 		// sending an EXPUNGE for it would use a seqnum beyond the client's
-		// known EXISTS count. When deletesSince==0 there is no prior snapshot
-		// so we apply no such filter.
-		delCond := table.FolderEntries.Modseq.GT(j.Int64(int64(since.DeletesAt))).
-			AND(table.FolderEntries.DeletedAtModseq.IS_NOT_NULL()).
+		// known EXISTS count. Poll keeps DeletesAt >= CreatesAt so that entries
+		// created and deleted between two polls fall behind the deletion cursor.
+		//
+		// Compare deleted_at_modseq, not entry.modseq: the latter is set at
+		// creation only and does not change when the entry is deleted.
+		delCond := table.FolderEntries.DeletedAtModseq.GT(j.Int64(int64(since.DeletesAt))).
 			AND(table.FolderEntries.CreatedAtModseq.LT_EQ(j.Int64(int64(since.CreatesAt))))
 
 		conds = append(conds, delCond)
@@ -120,9 +122,9 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since folder.Mod
 		// Only report flag updates for entries the client already knows
 		// about (created_at_modseq <= since). New entries are handled by
 		// ChangeNewMessage above; including them here would cause a double
-		// announcement.
-		updCond := table.FolderEntries.Modseq.NOT_EQ(table.Messages.Modseq).
-			AND(table.Messages.Modseq.GT(j.Int64(int64(since.CreatesAt)))).
+		// announcement. Message modseq is bumped on every flag change, so it is
+		// compared with the UpdatesAt cursor.
+		updCond := table.Messages.Modseq.GT(j.Int64(int64(since.UpdatesAt))).
 			AND(table.FolderEntries.CreatedAtModseq.LT_EQ(j.Int64(int64(since.CreatesAt)))).
 			AND(table.FolderEntries.DeletedAtModseq.IS_NULL())
 
