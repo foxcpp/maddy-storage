@@ -542,20 +542,32 @@ func visibleAt(e *table.FolderEntriesTable, at *folder.ModSeqState) j.BoolExpres
 // seqNums returns a sub-query numbering entries of the folder the way they
 // were visible at the specified state. Exposed columns are "folder_id", "uid"
 // and "seq".
-func seqNums(folderID ulid.ULID, at *folder.ModSeqState) (j.SelectTable, j.ColumnBlob, j.ColumnInteger, j.ColumnInteger) {
+//
+// maxUID, when non-zero, stops the numbering at that UID. Sequence numbers are
+// positional (the count of visible entries with a lower UID), so entries above
+// the highest UID the query can match cannot affect any sequence number the
+// caller receives. Bounding the window this way keeps a fetch of a handful of
+// entries from numbering the whole folder.
+func seqNums(folderID ulid.ULID, at *folder.ModSeqState, maxUID uint32) (j.SelectTable, j.ColumnBlob, j.ColumnInteger, j.ColumnInteger) {
 	// XXX: Duplicated in searcher code.
 	if at == nil {
 		panic("ranges.At must be set to use ranges.SeqNum or returnSeq")
 	}
 
 	e := table.FolderEntries.AS("seqnums_entries")
+
+	where := e.FolderID.EQ(sqlite.ULID(folderID)).AND(visibleAt(e, at))
+	if maxUID != 0 {
+		where = where.AND(e.UID.LT_EQ(j.Int(int64(maxUID))))
+	}
+
 	sub := j.SELECT(
 		e.FolderID,
 		e.UID,
 		j.ROW_NUMBER().OVER(j.PARTITION_BY(e.FolderID).ORDER_BY(e.UID)).AS("seq"),
 	).
 		FROM(e).
-		WHERE(e.FolderID.EQ(sqlite.ULID(folderID)).AND(visibleAt(e, at))).
+		WHERE(where).
 		AsTable("seqnums")
 
 	return sub, e.FolderID.From(sub), e.UID.From(sub), j.IntegerColumn("seq").From(sub)
@@ -579,7 +591,7 @@ func newEntriesQuery(folderID ulid.ULID, ranges folder.Range, withSeq bool) entr
 
 	switch {
 	case withSeq:
-		sub, subFolder, subUID, subSeq := seqNums(folderID, ranges.At)
+		sub, subFolder, subUID, subSeq := seqNums(folderID, ranges.At, ranges.MaxUID())
 		q.from = e.INNER_JOIN(sub, subUID.EQ(e.UID).AND(subFolder.EQ(e.FolderID)))
 		q.seq = subSeq
 	case ranges.At != nil:

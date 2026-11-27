@@ -3,6 +3,7 @@ package searchersqlite
 import (
 	"context"
 	"runtime/trace"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,7 +90,13 @@ func visibleAt(e *table.FolderEntriesTable, at *folder.ModSeqState) j.BoolExpres
 // seqNums returns a sub-query numbering entries of each folder the way they
 // were visible at the specified state. Exposed columns are "folder_id", "uid"
 // and "seq". If folders is empty, all folders are numbered.
-func seqNums(at *folder.ModSeqState, folders []ulid.ULID) (sub j.SelectTable, folderID j.ColumnBlob, uid, seq j.ColumnInteger) {
+//
+// maxUID, when non-zero, stops the numbering at that UID. Sequence numbers are
+// positional (the count of visible entries with a lower UID), so entries above
+// the highest UID the query can match cannot affect any sequence number the
+// caller receives. Bounding the window this way keeps a fetch of a handful of
+// entries from numbering the whole folder.
+func seqNums(at *folder.ModSeqState, folders []ulid.ULID, maxUID uint32) (sub j.SelectTable, folderID j.ColumnBlob, uid, seq j.ColumnInteger) {
 	// XXX: Duplicated in folder repository code.
 	if at == nil {
 		panic("ranges.At must be set to use ranges.SeqNum or returnSeq")
@@ -100,6 +107,9 @@ func seqNums(at *folder.ModSeqState, folders []ulid.ULID) (sub j.SelectTable, fo
 	where := visibleAt(e, at)
 	if len(folders) != 0 {
 		where = e.FolderID.IN(sqlite.ULIDList(folders)...).AND(where)
+	}
+	if maxUID != 0 {
+		where = where.AND(e.UID.LT_EQ(j.Int(int64(maxUID))))
 	}
 
 	sub = j.SELECT(
@@ -112,6 +122,19 @@ func seqNums(at *folder.ModSeqState, folders []ulid.ULID) (sub j.SelectTable, fo
 		AsTable("seqnums")
 
 	return sub, e.FolderID.From(sub), e.UID.From(sub), j.IntegerColumn("seq").From(sub)
+}
+
+// condMaxUID returns the highest UID the condition can match, or 0 when it does
+// not limit UIDs. Ranges expressed in sequence numbers are ignored: their
+// values are positions, not UIDs, and using them as a UID bound would drop rows.
+func condMaxUID(cond *searcher.Cond) uint32 {
+	var res uint32
+	for _, rang := range cond.NumericIDs {
+		if rangMaxUID := rang.MaxUID(); res == 0 || rangMaxUID > res {
+			res = rangMaxUID
+		}
+	}
+	return res
 }
 
 // rangeConds returns nil if the range does not limit anything.
@@ -153,11 +176,17 @@ func flagsInCond(flags []string) j.BoolExpression {
 	return j.LOWER(table.MessageFlags.Flag).IN(lower...)
 }
 
+// hasAllFlags matches entries whose message carries every one of flags.
+//
+// The subquery is correlated on folder_entries.message_id rather than
+// messages.id: the column values are equal for any row that survives the
+// messages join, but using the folder_entries column keeps the subquery
+// answerable when messages is not joined at all.
 func hasAllFlags(flags []string) j.BoolExpression {
 	return j.EXISTS(
 		j.SELECT(j.Int(1)).
 			FROM(table.MessageFlags).
-			WHERE(table.MessageFlags.MessageID.EQ(table.Messages.ID).
+			WHERE(table.MessageFlags.MessageID.EQ(table.FolderEntries.MessageID).
 				AND(flagsInCond(flags))).
 			GROUP_BY(table.MessageFlags.MessageID).
 			HAVING(j.COUNT(j.STAR).EQ(j.Int(int64(len(flags))))),
@@ -168,7 +197,7 @@ func hasAnyFlag(flags []string) j.BoolExpression {
 	return j.EXISTS(
 		j.SELECT(j.Int(1)).
 			FROM(table.MessageFlags).
-			WHERE(table.MessageFlags.MessageID.EQ(table.Messages.ID).
+			WHERE(table.MessageFlags.MessageID.EQ(table.FolderEntries.MessageID).
 				AND(flagsInCond(flags))),
 	)
 }
@@ -302,28 +331,76 @@ func recentUIDs(ctx context.Context) []int {
 	return set.AsIMAPUIDList()
 }
 
-// query is the part shared by all searches: entries joined with their
-// messages andExpression folders, limited to the account andExpression visible at the requested
-// state.
+// aggregateNeedsMessages reports whether the aggregated query reads any
+// messages column in its projections.
+func aggregateNeedsMessages(cond *searcher.Cond, opts searcher.Opts) bool {
+	if opts.ReturnModSeq || opts.ReturnTotalSize {
+		return true
+	}
+	return condNeedsMessages(cond)
+}
+
+// condNeedsMessages reports whether evaluating the condition reads a messages
+// column. Flag subqueries are correlated on folder_entries.message_id, which
+// is a folder_entries column, so they do not count.
+func condNeedsMessages(cond *searcher.Cond) bool {
+	if cond == nil {
+		return false
+	}
+
+	if !cond.SentAfter.IsZero() || !cond.SentBefore.IsZero() ||
+		!cond.ReceivedAfter.IsZero() || !cond.ReceivedBefore.IsZero() ||
+		!cond.UpdatedGt.IsZero() || !cond.UpdatedLt.IsZero() ||
+		cond.SizeGt != 0 || cond.SizeLt != 0 {
+		return true
+	}
+
+	if slices.ContainsFunc(cond.Not, condNeedsMessages) {
+		return true
+	}
+	for _, or := range cond.Or {
+		if slices.ContainsFunc(or, condNeedsMessages) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// query is the part shared by all searches: entries joined with their messages
+// and folders, limited to the account and visible at the requested state.
+//
+// The messages join is optional: it is only needed when the query reads a
+// messages column. Aggregates that do not (e.g. COUNT(uid), MAX(uid)) skip it
+// and rely on the foreign key instead, which is a large win because messages
+// rows are ~1.7 KB each while the needed columns are covered by an index.
 type query struct {
 	from  j.ReadableTable
 	where j.BoolExpression
 	seq   j.ColumnInteger // nil unless sequence numbers are joined
 }
 
-func newQuery(ctx context.Context, accountID ulid.ULID, cond *searcher.Cond, opts searcher.Opts) query {
+func newQuery(ctx context.Context, accountID ulid.ULID, cond *searcher.Cond, opts searcher.Opts, needMessages bool) query {
 	e := table.FolderEntries
 
 	q := query{
-		from: e.
-			INNER_JOIN(table.Messages, table.Messages.ID.EQ(e.MessageID)).
-			INNER_JOIN(table.Folders, table.Folders.ID.EQ(e.FolderID)),
 		where: table.Folders.AccountID.EQ(sqlite.ULID(accountID)),
+	}
+	if needMessages {
+		q.from = e.
+			INNER_JOIN(table.Messages, table.Messages.ID.EQ(e.MessageID)).
+			INNER_JOIN(table.Folders, table.Folders.ID.EQ(e.FolderID))
+	} else {
+		q.from = e.INNER_JOIN(table.Folders, table.Folders.ID.EQ(e.FolderID))
+		// The messages join used to drop entries whose message is gone. The
+		// foreign key is ON DELETE SET NULL, so message_id is NULL for them
+		// and the same rows are excluded without reading messages.
+		q.where = q.where.AND(e.MessageID.IS_NOT_NULL())
 	}
 
 	switch {
 	case cond.NeedsSeqNum() || opts.ReturnSeqNums:
-		sub, subFolder, subUID, subSeq := seqNums(opts.At, cond.FolderIDs)
+		sub, subFolder, subUID, subSeq := seqNums(opts.At, cond.FolderIDs, condMaxUID(cond))
 		q.from = q.from.INNER_JOIN(sub, subUID.EQ(e.UID).AND(subFolder.EQ(e.FolderID)))
 		q.seq = subSeq
 	case opts.At != nil:
@@ -365,7 +442,7 @@ func (s *Searcher) searchAggregated(ctx context.Context, accountID ulid.ULID, co
 	if opts.GroupByFolder {
 		proj = append(proj, e.FolderID.AS(alias+"folder_id"))
 	}
-	q := newQuery(ctx, accountID, cond, opts)
+	q := newQuery(ctx, accountID, cond, opts, aggregateNeedsMessages(cond, opts))
 	if opts.ReturnMinUID {
 		proj = append(proj, j.MIN(e.UID).AS(alias+"min_uid"))
 		if opts.ReturnSeqNums {
@@ -456,7 +533,7 @@ func (s *Searcher) searchAll(ctx context.Context, accountID ulid.ULID, cond *sea
 	const alias = "found_row."
 
 	e := table.FolderEntries
-	q := newQuery(ctx, accountID, cond, opts)
+	q := newQuery(ctx, accountID, cond, opts, true)
 
 	// We don't bother using DB to aggregate results as we will have all of them
 	// in memory anyway.

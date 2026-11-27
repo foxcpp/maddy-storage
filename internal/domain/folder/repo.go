@@ -70,6 +70,24 @@ func (r Range) Empty() bool {
 	return len(r.Values) == 0 && len(r.Intervals) == 0
 }
 
+// MaxUID returns the highest IMAP UID a range can match. It returns 0 when the
+// range is expressed in sequence numbers rather than UIDs, or when it does not
+// limit UIDs at all.
+func (r Range) MaxUID() uint32 {
+	if r.SeqNum {
+		return 0
+	}
+
+	var res uint32
+	for _, v := range r.Values {
+		res = max(res, v)
+	}
+	for _, inter := range r.Intervals {
+		res = max(res, inter.Until)
+	}
+	return res
+}
+
 func (r Range) Includes(num uint32) bool {
 	if slices.Contains(r.Values, num) {
 		return true
