@@ -81,6 +81,17 @@ CREATE TABLE folder_entries (
     CHECK(uid > 0)
 );
 
+-- Covers the ROW_NUMBER() windows in Watcher.Sync and seqNums (repo.go), which
+-- partition by folder_id and order by uid. Putting uid second lets those
+-- windows be read in index order, so the planner can skip the temp B-tree sort
+-- and keep using the bloom-filter nested loop against the outer query. With
+-- (folder_id, created_at_modseq, ...) instead, the ordered scan is impossible:
+-- the planner adds "USE TEMP B-TREE FOR LAST TERM OF ORDER BY" and then gives up
+-- on the bloom-filter join, rescanning the materialized window once per output
+-- row. The remaining two columns let the window subqueries be answered from the
+-- index alone.
+CREATE INDEX folder_entries_modseq ON folder_entries(folder_id, uid, created_at_modseq, deleted_at_modseq);
+
 CREATE TABLE modseq (
     account_id BLOB NOT NULL PRIMARY KEY
         REFERENCES accounts(id)

@@ -62,13 +62,19 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since folder.Mod
 		boundedWhere = seqNumEntries.DeletedAtModseq.IS_NULL().OR(seqNumEntries.DeletedAtModseq.GT(j.Int(int64(since.DeletesAt))))
 	}
 
+	// Both windows are scoped to `folders` with FolderID.IN. ROW_NUMBER is
+	// already PARTITION BY folder_id and the outer query only reads these
+	// folders, so the results are identical. Without the predicate SQLite
+	// materializes every folder_entries row in the database (all folders,
+	// twice) on every poll, which dominated APPEND latency (~0.6s of a 1s
+	// APPEND with 261k entries).
 	seqnums := j.SELECT(
 		seqNumEntries.FolderID,
 		seqNumEntries.UID,
 		j.ROW_NUMBER().OVER(j.PARTITION_BY(seqNumEntries.FolderID).ORDER_BY(seqNumEntries.UID)).AS("seq"),
 	).
 		FROM(seqNumEntries).
-		WHERE(boundedWhere).
+		WHERE(seqNumEntries.FolderID.IN(sqlite.ULIDList(folders)...).AND(boundedWhere)).
 		AsTable("seqnums")
 	seqFolder := seqNumEntries.FolderID.From(seqnums)
 	seqUID := seqNumEntries.UID.From(seqnums)
@@ -86,7 +92,8 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since folder.Mod
 		j.ROW_NUMBER().OVER(j.PARTITION_BY(newEntries.FolderID).ORDER_BY(newEntries.UID)).AS("seq"),
 	).
 		FROM(newEntries).
-		WHERE(newEntries.DeletedAtModseq.IS_NULL().OR(newEntries.DeletedAtModseq.GT(j.Int(int64(since.DeletesAt))))).
+		WHERE(newEntries.FolderID.IN(sqlite.ULIDList(folders)...).
+			AND(newEntries.DeletedAtModseq.IS_NULL().OR(newEntries.DeletedAtModseq.GT(j.Int(int64(since.DeletesAt)))))).
 		AsTable("new_seqnums")
 	newSeqFolder := newEntries.FolderID.From(newSeqnums)
 	newSeqUID := newEntries.UID.From(newSeqnums)
