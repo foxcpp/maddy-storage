@@ -26,6 +26,8 @@ type SQLiteConfig struct {
 var DefaultsSQLite = SQLiteConfig{
 	SQLite: sqlite.Cfg{
 		SlowLogThreshold: time.Second,
+		// MMapSizeMB, CacheSizeMB and OptimizePeriod are left at their zero
+		// values, which resolve to the tuned defaults documented on sqlite.Cfg.
 	},
 	ScanSearch: scan.Cfg{
 		BatchSize: 100,

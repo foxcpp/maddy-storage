@@ -7,6 +7,7 @@ package sqlite
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 
 	"modernc.org/sqlite"
@@ -37,6 +38,17 @@ func addParams(dsn string, cfg *Cfg) string {
 	// _time_format makes modernc.org default format for time.Time match mattn/go-sqlite3. Needed for compatibility.
 
 	dsn += "_time_format=sqlite&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(10000)&_txlock=immediate"
+
+	// mmap_size turns page reads into page-cache lookups and is shared through
+	// the OS page cache instead of being charged per connection. cache_size is
+	// per connection, so it is capped deliberately: the file-backed pool is not
+	// limited by SetMaxOpenConns.
+	if bytes := cfg.mmapBytes(); bytes > 0 {
+		dsn += fmt.Sprintf("&_pragma=mmap_size(%d)", bytes)
+	}
+	if kb := cfg.cacheSizeKB(); kb > 0 {
+		dsn += fmt.Sprintf("&_pragma=cache_size(-%d)", kb)
+	}
 
 	return dsn
 }
