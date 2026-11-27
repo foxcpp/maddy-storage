@@ -164,6 +164,15 @@ type DeletedFolder struct {
 	Path string
 }
 
+// ModSeqState is a client's view of a folder: only entries created at or
+// before CreatesAt, not deleted at or before DeletesAt and not updated at or
+// before UpdatesAt are visible through it.
+//
+// The cursors depend on modseq order matching commit order: a consumer advances
+// them monotonically, so a change that commits with a lower modseq after one
+// with a higher modseq has already been observed is invisible forever. Every
+// repository that allocates a modseq with NextModSeq must therefore commit the
+// allocation together with the change it orders, in one transaction.
 type ModSeqState struct {
 	CreatesAt ModSeq
 	UpdatesAt ModSeq

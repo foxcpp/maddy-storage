@@ -152,8 +152,15 @@ func (s *session) applyNewMessageUpdates(ctx context.Context, w *imapserver.Upda
 	s.mbox.MaxUID = newMaxUID
 	// Entries created and deleted since the previous poll were never announced
 	// and must not be reported as EXPUNGE once CreatesAt moves past them.
-	// Deletions of announced entries have already been applied by
-	// applyExpungeUpdates, so moving DeletesAt forward does not lose any.
+	//
+	// This relies on modseq order matching commit order: every deletion with
+	// deleted_at_modseq <= CreatesAt must already be visible by now, i.e. it
+	// was reported by applyExpungeUpdates above or it belongs to an entry
+	// created after the client's snapshot. Repositories guarantee that by
+	// allocating the modseq in the same transaction as the write it orders
+	// (see messageusecase.DeleteByIDs and flagOp); without that, an append
+	// could commit a higher modseq while an older deletion is still pending,
+	// and this advance would silently discard it.
 	if hasNewMessages && newAt.DeletesAt < newAt.CreatesAt {
 		newAt.DeletesAt = newAt.CreatesAt
 	}

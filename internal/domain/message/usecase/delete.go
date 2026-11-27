@@ -9,6 +9,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
@@ -34,30 +35,37 @@ func (uc *Usecase) DeleteByIDs(
 ) ([]DeletedMsg, error) {
 	deleted := make([]DeletedMsg, 0, len(msgIDs))
 
-	delModSeq, err := uc.repos.IMAPFolder().NextModSeq(ctx, accountID)
-	if err != nil {
-		return nil, fmt.Errorf("modseq: %w", err)
-	}
+	err := uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
+		delModSeq, err := repos.IMAPFolder().NextModSeq(ctx, accountID)
+		if err != nil {
+			return fmt.Errorf("modseq: %w", err)
+		}
 
-	deletedEnts, err := uc.repos.Folder().DeleteEntryByIDs(ctx, folderID, msgIDs, delModSeq)
+		deletedEnts, err := repos.Folder().DeleteEntryByIDs(ctx, folderID, msgIDs, delModSeq)
+		if err != nil {
+			return fmt.Errorf("failed to delete %d entries from folder %v: %w", len(msgIDs), folderID, err)
+		}
+		for _, ent := range deletedEnts {
+			deleted = append(deleted, DeletedMsg{
+				MsgID:             ent.MsgID,
+				SeqNum:            ent.SeqNum, // XXX: Not populated by DeleteEntryByIDs
+				UID:               ent.IMAPUID,
+				At:                ent.DeletedAtModSeq, // may not match delModSeq if the message is already deleted
+				PreviouslyDeleted: false,
+			})
+		}
+		contextlib.Logger(ctx).Info("messages soft-deleted",
+			zap.Stringer("folder_id", folderID),
+			zap.Stringer("account_id", accountID),
+			zap.Uint64("modseq", uint64(delModSeq)),
+			zap.Int("count", len(deletedEnts)),
+		)
+
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to delete %d entries from folder %v: %w", len(msgIDs), folderID, err)
+		return nil, err
 	}
-	for _, ent := range deletedEnts {
-		deleted = append(deleted, DeletedMsg{
-			MsgID:             ent.MsgID,
-			SeqNum:            ent.SeqNum, // XXX: Not populated by DeleteEntryByIDs
-			UID:               ent.IMAPUID,
-			At:                ent.DeletedAtModSeq, // may not match delModSeq if the message is already deleted
-			PreviouslyDeleted: false,
-		})
-	}
-	contextlib.Logger(ctx).Info("messages soft-deleted",
-		zap.Stringer("folder_id", folderID),
-		zap.Stringer("account_id", accountID),
-		zap.Uint64("modseq", uint64(delModSeq)),
-		zap.Int("count", len(deletedEnts)),
-	)
 
 	return deleted, nil
 }
