@@ -26,7 +26,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/foxcpp/maddy-storage/pkg/imap2"
-	"go.uber.org/zap/zaptest"
 )
 
 var (
@@ -59,8 +58,14 @@ type Server struct {
 	Searcher searcher.Searcher
 	Backend  *imap2.Backend
 
+	// ReposWrap, when set by a TestServerOption, wraps the repository
+	// container before any usecase or the IMAP backend is constructed.
+	// It is applied to the container returned by TestServer, including
+	// repositories created for transactions.
+	ReposWrap func(repos.Container) repos.Container
+
 	server   *imapserver.Server
-	listener net.Listener
+	listener *trackingListener
 	connect  func() net.Conn
 }
 
@@ -68,7 +73,9 @@ func (s *Server) Run() {
 	if s.listener != nil {
 		panic("Server.Run cannot be called twice")
 	}
-	s.listener, s.connect = TestListener()
+	l, connect := TestListener()
+	s.listener = trackListener(l)
+	s.connect = connect
 
 	go func() {
 		if err := s.server.Serve(s.listener); err != nil {
@@ -92,7 +99,7 @@ func (s *Server) RunTCP() (port int) {
 	}
 	port = l.Addr().(*net.TCPAddr).Port
 
-	s.listener = l
+	s.listener = trackListener(l)
 	s.connect = func() net.Conn {
 		conn, err := net.Dial("tcp", l.Addr().String())
 		if err != nil {
@@ -119,6 +126,14 @@ func (s *Server) RunTCP() (port int) {
 func (s *Server) Close() {
 	if err := s.server.Close(); err != nil && errors.Is(err, net.ErrClosed) {
 		s.T.Log(err)
+	}
+
+	// The server closes the connections of all sessions, but the per-connection
+	// goroutines finish asynchronously. Wait for them so they cannot log through
+	// testing.T after the test is over (and so -race does not report the
+	// resulting unsynchronized access).
+	if !s.listener.WaitConns(10 * time.Second) {
+		s.T.Log("timed out waiting for IMAP connection goroutines to finish")
 	}
 }
 
@@ -169,7 +184,7 @@ type TestServerOption func(*Server)
 func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	tempBlobStore := storememory.New()
 	blobStore := storememory.New()
-	logger := zaptest.NewLogger(t)
+	logger := bufferedLogger(t)
 
 	var (
 		repos    repos.Container
@@ -205,6 +220,15 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		Creds: map[string]string{},
 	}
 
+	// Options are applied before usecases are constructed so that they can
+	// intercept repository access (see Server.ReposWrap).
+	for _, opt := range opts {
+		opt(s)
+	}
+	if s.ReposWrap != nil {
+		repos = s.ReposWrap(repos)
+	}
+
 	s.Searcher = searcher
 
 	s.Accounts = accountusecase.NewAccount(
@@ -232,10 +256,6 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		recents, watcher,
 	)
 	s.server = imapserver.New(s.Backend.Options())
-
-	for _, opt := range opts {
-		opt(s)
-	}
 
 	return s
 }
