@@ -62,6 +62,10 @@ func BenchmarkWatcher_Sync(b *testing.B) {
 		b.Logf("folder %v with %d entries", large, largeN)
 		runBench(b, db, w, large)
 	})
+	b.Run("expunge", func(b *testing.B) {
+		b.Logf("folder %v with %d entries", large, largeN)
+		runExpungeBench(b, db, w, large)
+	})
 
 	_ = ctx
 }
@@ -108,6 +112,66 @@ func runBench(b *testing.B, db sqlite.DB, w *foldersqlite.Watcher, folderID ulid
 		}
 		if len(changes) == 0 {
 			b.Fatal("sync returned no changes, benchmark state is not exercising the query")
+		}
+	}
+}
+
+// runExpungeBench polls a folder that has deletions behind the snapshot, so
+// fillExpungeSeqNums actually runs. The regular benchmark leaves DeletesAt at
+// the newest deletion and therefore reports no Deleted entries at all, making
+// the expunge path invisible to it.
+//
+// The snapshot is placed below the oldest deletion so every deleted entry is
+// reported, and the deleted batch spans most of the folder. This is the worst
+// case for the uid bound in fillExpungeSeqNums: when the highest deleted UID is
+// near the folder's end the bound cannot truncate anything, so the window
+// degenerates to the full scan. A workload that drains old mail is faster.
+func runExpungeBench(b *testing.B, db sqlite.DB, w *foldersqlite.Watcher, folderID ulid.ULID) {
+	b.Helper()
+	ctx := context.Background()
+
+	var del struct {
+		Count   int64 `alias:"del.count"`
+		Max     int64 `alias:"del.maxuid"`
+		Creates int64 `alias:"del.creates"`
+	}
+	stmt := j.SELECT(
+		j.COUNT(j.STAR).AS("del.count"),
+		j.COALESCE(j.MAX(table.FolderEntries.UID), j.Int(0)).AS("del.maxuid"),
+		j.COALESCE(j.MAX(table.FolderEntries.CreatedAtModseq), j.Int(0)).AS("del.creates"),
+	).
+		FROM(table.FolderEntries).
+		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)).
+			AND(table.FolderEntries.DeletedAtModseq.IS_NOT_NULL()))
+	if err := db.Query(ctx, stmt, &del); err != nil {
+		b.Fatalf("deletion count: %v", err)
+	}
+	if del.Count == 0 {
+		b.Skip("folder has no deletions, nothing for fillExpungeSeqNums to do")
+	}
+	b.Logf("%d deleted entries, highest uid %d", del.Count, del.Max)
+
+	// DeletesAt must sit below every deletion so they are reported, and
+	// CreatesAt above every creation: the deletion branch of Sync requires
+	// created_at_modseq <= CreatesAt, so a zero CreatesAt reports nothing.
+	seen := folder.ModSeqState{
+		CreatesAt: folder.ModSeq(del.Creates),
+		DeletesAt: 0,
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		changes, err := w.Sync(ctx, []ulid.ULID{folderID}, seen, folder.ChangeMessageDeleted)
+		if err != nil {
+			b.Fatalf("sync: %v", err)
+		}
+		var n int
+		for _, ch := range changes {
+			if ch.Deleted != nil {
+				n++
+			}
+		}
+		if n == 0 {
+			b.Fatal("sync reported no deletions, benchmark is not exercising fillExpungeSeqNums")
 		}
 	}
 }

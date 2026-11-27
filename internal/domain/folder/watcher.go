@@ -34,8 +34,10 @@ var ErrSyncTooStale = errors.New("difference between current and provided 'since
 
 // Watcher allows to efficiently fetch changed folder entries.
 //
-// Note that changes entries include SeqNum that are up-to-date
-// at the time specified by "since" argument for both Sync and Wait.
+// SeqNum is populated only for Deleted entries, where it is the position the
+// entry had in the view at the time specified by "since". It is left zero for
+// New entries because the correct value depends on the EXPUNGEs of the same
+// batch; callers that need seqnums for other entries must recompute them.
 //
 // Changes are always ordered from oldest to newest.
 type Watcher interface {

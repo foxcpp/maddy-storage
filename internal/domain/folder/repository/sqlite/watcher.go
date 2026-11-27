@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
@@ -36,8 +37,7 @@ func NewWatcher(cfg WatcherConfig, db sqlcommon.DB) *Watcher {
 type changedEntryRow struct {
 	model.FolderEntries
 
-	// Projected as "changed_entry_row.seq" and "changed_entry_row.msg_modseq".
-	Seq       uint32
+	// Projected as "changed_entry_row.msg_modseq".
 	MsgModSeq int64
 }
 
@@ -45,59 +45,6 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since folder.Mod
 	if types == folder.ChangeNone || len(folders) == 0 {
 		return nil, nil
 	}
-
-	// seqnums computes sequence numbers relative to the client's snapshot at
-	// `since`. The CreatedAtModseq <= since bound matches visibleAt(): without
-	// it, messages appended by concurrent sessions (created_at_modseq > since)
-	// inflate the ROW_NUMBER window, making seqnums for expunge/update FETCH
-	// responses exceed the client's known EXISTS count ("seq too high" in imaptest run).
-	// This bounded CTE is used for Deleted and Updated entries.
-	// When since==0 there is no prior snapshot, so we use the unbounded window.
-	seqNumEntries := table.FolderEntries.AS("seqnums_entries")
-	var boundedWhere j.BoolExpression
-	if since.CreatesAt != 0 {
-		boundedWhere = seqNumEntries.CreatedAtModseq.LT_EQ(j.Int(int64(since.CreatesAt))).
-			AND(seqNumEntries.DeletedAtModseq.IS_NULL().OR(seqNumEntries.DeletedAtModseq.GT(j.Int(int64(since.DeletesAt)))))
-	} else {
-		boundedWhere = seqNumEntries.DeletedAtModseq.IS_NULL().OR(seqNumEntries.DeletedAtModseq.GT(j.Int(int64(since.DeletesAt))))
-	}
-
-	// Both windows are scoped to `folders` with FolderID.IN. ROW_NUMBER is
-	// already PARTITION BY folder_id and the outer query only reads these
-	// folders, so the results are identical. Without the predicate SQLite
-	// materializes every folder_entries row in the database (all folders,
-	// twice) on every poll, which dominated APPEND latency (~0.6s of a 1s
-	// APPEND with 261k entries).
-	seqnums := j.SELECT(
-		seqNumEntries.FolderID,
-		seqNumEntries.UID,
-		j.ROW_NUMBER().OVER(j.PARTITION_BY(seqNumEntries.FolderID).ORDER_BY(seqNumEntries.UID)).AS("seq"),
-	).
-		FROM(seqNumEntries).
-		WHERE(seqNumEntries.FolderID.IN(sqlite.ULIDList(folders)...).AND(boundedWhere)).
-		AsTable("seqnums")
-	seqFolder := seqNumEntries.FolderID.From(seqnums)
-	seqUID := seqNumEntries.UID.From(seqnums)
-	seq := j.IntegerColumn("seq").From(seqnums)
-
-	// newSeqnums is the unbounded window used to assign seqnums to newly
-	// arrived messages. New messages have created_at_modseq > since so they
-	// are absent from the bounded CTE above. Their final seqnum is their
-	// position in the full current view (after all concurrent additions are
-	// accounted for), which is what the client will see once EXISTS is sent.
-	newEntries := table.FolderEntries.AS("new_seqnums_entries")
-	newSeqnums := j.SELECT(
-		newEntries.FolderID,
-		newEntries.UID,
-		j.ROW_NUMBER().OVER(j.PARTITION_BY(newEntries.FolderID).ORDER_BY(newEntries.UID)).AS("seq"),
-	).
-		FROM(newEntries).
-		WHERE(newEntries.FolderID.IN(sqlite.ULIDList(folders)...).
-			AND(newEntries.DeletedAtModseq.IS_NULL().OR(newEntries.DeletedAtModseq.GT(j.Int(int64(since.DeletesAt)))))).
-		AsTable("new_seqnums")
-	newSeqFolder := newEntries.FolderID.From(newSeqnums)
-	newSeqUID := newEntries.UID.From(newSeqnums)
-	newSeq := j.IntegerColumn("seq").From(newSeqnums)
 
 	var conds []j.BoolExpression
 	if types.Includes(folder.ChangeMessageDeleted) {
@@ -145,13 +92,9 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since folder.Mod
 	stmt := j.SELECT(
 		table.FolderEntries.AllColumns,
 		table.Messages.Modseq.AS("changed_entry_row.msg_modseq"),
-		// Use bounded seqnums for deleted/updated; unbounded for new (bounded will be NULL).
-		j.COALESCE(seq, newSeq).AS("changed_entry_row.seq"),
 	).
 		FROM(table.FolderEntries.
-			INNER_JOIN(table.Messages, table.Messages.ID.EQ(table.FolderEntries.MessageID)).
-			LEFT_JOIN(seqnums, seqUID.EQ(table.FolderEntries.UID).AND(seqFolder.EQ(table.FolderEntries.FolderID))).
-			LEFT_JOIN(newSeqnums, newSeqUID.EQ(table.FolderEntries.UID).AND(newSeqFolder.EQ(table.FolderEntries.FolderID)))).
+			INNER_JOIN(table.Messages, table.Messages.ID.EQ(table.FolderEntries.MessageID))).
 		WHERE(table.FolderEntries.FolderID.IN(sqlite.ULIDList(folders)...).AND(anyChange)).
 		ORDER_BY(table.FolderEntries.FolderID, table.FolderEntries.UID).
 		LIMIT(int64(w.cfg.MaxSyncEntries) + 1)
@@ -167,7 +110,7 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since folder.Mod
 
 	models := make([]folder.EntryChange, 0, len(rows))
 	for i := range rows {
-		entry, err := entryAsModel(&entryRow{FolderEntries: rows[i].FolderEntries, Seq: rows[i].Seq})
+		entry, err := entryAsModel(&entryRow{FolderEntries: rows[i].FolderEntries})
 		if err != nil {
 			return nil, err
 		}
@@ -193,7 +136,152 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since folder.Mod
 
 		models = append(models, change)
 	}
+
+	if err := w.fillExpungeSeqNums(ctx, folders, since, models); err != nil {
+		return nil, err
+	}
+
 	return models, nil
+}
+
+// fillExpungeSeqNums assigns SeqNum to the Deleted changes in models.
+//
+// SeqNum is consumed only for EXPUNGE responses (applyExpungeUpdates); the IMAP
+// layer recomputes it for FETCH/STORE results and deliberately ignores it for
+// new messages, because a seqnum for an entry created after the client's
+// snapshot is wrong until the EXPUNGEs of the same batch are applied. Computing
+// it for every changed row therefore only costs the poll a full ROW_NUMBER pass
+// over the folder on the hot path, so the window below runs only when the batch
+// actually contains deletions.
+//
+// The window is bounded by `since` the same way visibleAt() is: without the
+// CreatedAtModseq <= since bound, messages appended by concurrent sessions
+// would inflate the numbering and EXPUNGEs would use a seqnum beyond the
+// client's known EXISTS count ("seq too high" in imaptest runs).
+func (w Watcher) fillExpungeSeqNums(ctx context.Context, folders []ulid.ULID, since folder.ModSeqState, models []folder.EntryChange) error {
+	deleted := make([]*folder.Entry, 0, 8)
+	for _, ch := range models {
+		if ch.Deleted != nil {
+			deleted = append(deleted, ch.Deleted)
+		}
+	}
+	if len(deleted) == 0 {
+		return nil
+	}
+
+	e := table.FolderEntries.AS("expunge_seqnums_entries")
+	var visible j.BoolExpression
+	if since.CreatesAt != 0 {
+		visible = e.CreatedAtModseq.LT_EQ(j.Int(int64(since.CreatesAt))).
+			AND(e.DeletedAtModseq.IS_NULL().OR(e.DeletedAtModseq.GT(j.Int(int64(since.DeletesAt)))))
+	} else {
+		visible = e.DeletedAtModseq.IS_NULL().OR(e.DeletedAtModseq.GT(j.Int(int64(since.DeletesAt))))
+	}
+
+	// The window must rank each deletion among ALL entries visible at `since`;
+	// filtering the window input down to the deleted UIDs would renumber the
+	// subset and produce wrong EXPUNGE seqnums. The UID predicate therefore sits
+	// outside the window, and SQLite cannot flatten a subquery that contains a
+	// window function, so the ranks are computed before the filter applies.
+	//
+	// The input is truncated at the highest deleted UID in each folder. The
+	// window is ORDER BY uid, so rows above that point cannot affect the rank of
+	// any row at or below it, and their ranks are discarded by the UID filter
+	// below anyway. This makes the pass proportional to the expunged prefix
+	// instead of the whole folder. It degrades to the full scan when deletions
+	// reach the tail of the folder, which is the common "delete recent mail"
+	// case; the win is for clients draining a backlog of old messages.
+	//
+	// The bound is taken per folder rather than as one global maximum. A global
+	// maximum is also correct (truncating at a larger uid only includes extra
+	// rows, which cannot change the rank of a row below them, and the extra
+	// ranks are discarded by the UID filter below), but it would give up the
+	// truncation win for every folder whose deletions sit below the largest
+	// deletion elsewhere in the batch. Polls normally cover a single folder, so
+	// this only matters for the multi-folder Wait path.
+	maxUID := make(map[ulid.ULID]uint32, len(folders))
+	for _, ent := range deleted {
+		if ent.IMAPUID > maxUID[ent.FolderID] {
+			maxUID[ent.FolderID] = ent.IMAPUID
+		}
+	}
+
+	// Iterate folders, not maxUID, so the generated SQL is deterministic.
+	var uidBound j.BoolExpression
+	for _, fld := range folders {
+		bound, ok := maxUID[fld]
+		if !ok {
+			continue
+		}
+
+		cond := e.FolderID.EQ(sqlite.ULID(fld)).AND(e.UID.LT_EQ(j.Int(int64(bound))))
+		if uidBound == nil {
+			uidBound = cond
+		} else {
+			uidBound = uidBound.OR(cond)
+		}
+	}
+	if uidBound == nil {
+		// Sync only reports entries in `folders`, so every Deleted entry's
+		// folder is in the list. Reaching this means the invariant broke, and
+		// returning nil would leave SeqNum zero for a deletion, which
+		// applyExpungeUpdates treats as a panic rather than an error.
+		return storeerrors.LogicError{
+			Text: "fillExpungeSeqNums: deleted entry in a folder that was not polled",
+		}
+	}
+
+	seqnums := j.SELECT(
+		e.FolderID,
+		e.UID,
+		j.ROW_NUMBER().OVER(j.PARTITION_BY(e.FolderID).ORDER_BY(e.UID)).AS("seq"),
+	).
+		FROM(e).
+		WHERE(e.FolderID.IN(sqlite.ULIDList(folders)...).AND(visible).AND(uidBound)).
+		AsTable("expunge_seqnums")
+
+	seqFolder := e.FolderID.From(seqnums)
+	seqUID := e.UID.From(seqnums)
+	seq := j.IntegerColumn("seq").From(seqnums)
+
+	stmt := j.SELECT(seqFolder, seqUID, seq).
+		FROM(seqnums).
+		WHERE(seqUID.IN(uidExpressions(deleted)...))
+
+	var rows []struct {
+		FolderID []byte `alias:"expunge_seqnums_entries.folder_id"`
+		UID      int64  `alias:"expunge_seqnums_entries.uid"`
+		Seq      uint32 `alias:"seq"`
+	}
+	if err := w.db.Query(ctx, stmt, &rows); err != nil {
+		return err
+	}
+
+	type entryKey struct {
+		folderID [16]byte
+		uid      uint32
+	}
+	byKey := make(map[entryKey]uint32, len(rows))
+	for _, row := range rows {
+		var key entryKey
+		copy(key.folderID[:], row.FolderID)
+		key.uid = uint32(row.UID)
+		byKey[key] = row.Seq
+	}
+
+	for _, ent := range deleted {
+		ent.SeqNum = byKey[entryKey{folderID: ent.FolderID, uid: ent.IMAPUID}]
+	}
+
+	return nil
+}
+
+func uidExpressions(entries []*folder.Entry) []j.Expression {
+	out := make([]j.Expression, 0, len(entries))
+	for _, ent := range entries {
+		out = append(out, j.Int(int64(ent.IMAPUID)))
+	}
+	return out
 }
 
 func (w Watcher) Wait(ctx context.Context, folders []ulid.ULID, since folder.ModSeqState, types folder.ChangeType) ([]folder.EntryChange, error) {

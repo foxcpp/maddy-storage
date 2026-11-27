@@ -1114,13 +1114,17 @@ func TestWatcher_Sync(t *testing.T) {
 
 		require.NotNil(t, got[0].New)
 		require.Equal(t, uint32(3), got[0].New.IMAPUID)
-		require.Equal(t, uint32(3), got[0].New.SeqNum)
+		// SeqNum is only computed for Deleted entries: the IMAP layer ignores it
+		// for new messages (the seqnum of an entry created after the client's
+		// snapshot is wrong until the same batch's EXPUNGEs are applied) and
+		// recomputes it for FETCH results.
+		require.Zero(t, got[0].New.SeqNum)
 		require.Equal(t, ids[2], got[0].New.MsgID)
 		require.Equal(t, folder.ModSeq(3), got[0].At)
 
 		require.NotNil(t, got[1].New)
 		require.Equal(t, uint32(4), got[1].New.IMAPUID)
-		require.Equal(t, uint32(4), got[1].New.SeqNum)
+		require.Zero(t, got[1].New.SeqNum)
 	})
 
 	t.Run("deleted", func(t *testing.T) {
@@ -1132,6 +1136,9 @@ func TestWatcher_Sync(t *testing.T) {
 		require.Len(t, got, 1)
 		require.NotNil(t, got[0].Deleted)
 		require.Equal(t, uint32(2), got[0].Deleted.IMAPUID)
+		// Ranked among all entries visible at `since` (UIDs 1-4), not among
+		// the deleted subset.
+		require.Equal(t, uint32(2), got[0].Deleted.SeqNum)
 		require.Equal(t, folder.ModSeq(7), got[0].At)
 		require.False(t, got[0].Deleted.DeletedAt.IsZero())
 
@@ -1183,4 +1190,51 @@ func TestWatcher_Sync(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 	})
+}
+
+// TestWatcher_Sync_ExpungeSeqNums_PerFolder covers seqnum partitioning across
+// folders in fillExpungeSeqNums: each folder's EXPUNGE positions must be ranked
+// within that folder, so a deletion in a folder with a wider uid range must not
+// shift or swallow the smaller folder's position.
+func TestWatcher_Sync_ExpungeSeqNums_PerFolder(t *testing.T) {
+	f := newFixture(t)
+	w := foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
+		PollInterval:   time.Millisecond,
+		MaxSyncEntries: 100,
+	}, f.db)
+
+	// Both folders share UID numbering starting at 1; the other folder holds
+	// the entries with the largest uids and also the largest set.
+	small := f.mkFolder(f.acct, nil, folder.FolderINBOX)
+	smallIDs := f.mkEntries(small, 4)
+
+	big := f.mkFolder(f.acct, nil, "Archive")
+	bigIDs := f.mkEntries(big, 8)
+
+	// Delete UIDs 2 and 4 in the 4-entry folder and UID 7 in the 8-entry
+	// folder. Two deletions in one folder are essential: with a single one the
+	// uid bound equals its own position, so an over-truncating bound (one that
+	// cut input below the highest deleted uid) would still yield the right
+	// answer. With two, any lost prefix row shifts UID 4's rank to 3, or drops
+	// it from the result and leaves SeqNum zero.
+	_, err := f.repo.DeleteEntryByIDs(f.ctx, small.ID, []ulid.ULID{smallIDs[1], smallIDs[3]}, 20)
+	require.NoError(t, err)
+	_, err = f.repo.DeleteEntryByIDs(f.ctx, big.ID, bigIDs[6:7], 21)
+	require.NoError(t, err)
+
+	got, err := w.Sync(f.ctx, []ulid.ULID{small.ID, big.ID},
+		folder.ModSeqState{CreatesAt: 8, DeletesAt: 8}, folder.ChangeMessageDeleted)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+
+	seqs := map[ulid.ULID]map[uint32]uint32{}
+	for _, ch := range got {
+		require.NotNil(t, ch.Deleted)
+		if seqs[ch.Deleted.FolderID] == nil {
+			seqs[ch.Deleted.FolderID] = map[uint32]uint32{}
+		}
+		seqs[ch.Deleted.FolderID][ch.Deleted.IMAPUID] = ch.Deleted.SeqNum
+	}
+	require.Equal(t, map[uint32]uint32{2: 2, 4: 4}, seqs[small.ID], "ranked within its own folder")
+	require.Equal(t, map[uint32]uint32{7: 7}, seqs[big.ID], "ranked within its own folder")
 }
