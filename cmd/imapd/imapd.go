@@ -3,21 +3,34 @@ package main
 import (
 	"flag"
 	"fmt"
+	"log"
+	"net/http"
 	"os"
 
 	"github.com/emersion/go-imap/v2/imapserver"
+	"github.com/felixge/fgprof"
 	maddy_storage "github.com/foxcpp/maddy-storage"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	storefs "github.com/foxcpp/maddy-storage/internal/domain/blob/store/fs"
 	"github.com/foxcpp/maddy-storage/pkg/imap2"
 	"go.uber.org/zap"
+
+	_ "net/http/pprof"
 )
 
 func main() {
 	addr := flag.String("listen", "127.0.0.1:143", "addr:port to listen on")
 	sqliteDB := flag.String("sqlite", "", "path to sqlite DB to operate on")
 	blobFS := flag.String("blobfs", "", "path to store message blobs in")
+	pprof := flag.String("pprof", "", "path to pprof server address")
 	flag.Parse()
+
+	if *pprof != "" {
+		http.Handle("/debug/fgprof", fgprof.Handler())
+		go func() {
+			log.Println(http.ListenAndServe(*pprof, nil))
+		}()
+	}
 
 	logger, err := zap.NewDevelopment()
 	if err != nil {
