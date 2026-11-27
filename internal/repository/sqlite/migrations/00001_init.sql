@@ -61,6 +61,9 @@ CREATE TABLE messages (
       content BLOB NOT NULL DEFAULT x'7b7d'
 ) WITHOUT ROWID;
 
+-- Covering index for metadata lookups that allows skipping reading large columns meta and content.
+CREATE INDEX messages_metadata_cover ON messages(id, modseq, total_size, updated_at);
+
 CREATE TABLE folder_entries (
     folder_id BLOB NOT NULL
         REFERENCES folders(id)
@@ -81,6 +84,8 @@ CREATE TABLE folder_entries (
     CHECK(uid > 0)
 );
 
+CREATE INDEX folder_entries_message_id ON folder_entries(message_id);
+
 -- Covers the ROW_NUMBER() windows in Watcher.Sync and seqNums (repo.go), which
 -- partition by folder_id and order by uid. Putting uid second lets those
 -- windows be read in index order, so the planner can skip the temp B-tree sort
@@ -91,6 +96,7 @@ CREATE TABLE folder_entries (
 -- row. The remaining two columns let the window subqueries be answered from the
 -- index alone.
 CREATE INDEX folder_entries_modseq ON folder_entries(folder_id, uid, created_at_modseq, deleted_at_modseq);
+CREATE INDEX folder_entries_modseq_deletes_first ON folder_entries(folder_id, uid, deleted_at_modseq, created_at_modseq);
 
 CREATE TABLE modseq (
     account_id BLOB NOT NULL PRIMARY KEY
@@ -117,6 +123,8 @@ CREATE TABLE message_flags (
 
     PRIMARY KEY(message_id, flag)
 ) STRICT, WITHOUT ROWID;
+
+CREATE INDEX message_flags_lower ON message_flags(LOWER(flag), message_id);
 
 CREATE TABLE message_parts (
     id BLOB NOT NULL PRIMARY KEY,
