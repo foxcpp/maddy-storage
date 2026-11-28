@@ -10,6 +10,27 @@ CREATE TABLE accounts (
       UNIQUE(name)
 ) STRICT, WITHOUT ROWID;
 
+CREATE TABLE account_quotas (
+    account_id BLOB NOT NULL PRIMARY KEY
+       REFERENCES accounts(id) ON DELETE CASCADE,
+
+    max_message_size INTEGER DEFAULT NULL,
+    max_message_count INTEGER DEFAULT NULL,
+    max_total_size INTEGER DEFAULT NULL,
+
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch('now'))
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE account_quotas_usage (
+    account_id BLOB NOT NULL PRIMARY KEY
+      REFERENCES accounts(id) ON DELETE CASCADE,
+
+    message_count INTEGER DEFAULT 0,
+    total_size INTEGER DEFAULT 0,
+
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch('now'))
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE folders (
      id BLOB NOT NULL PRIMARY KEY,
      parent_id BLOB DEFAULT NULL
