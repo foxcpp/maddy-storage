@@ -81,7 +81,6 @@ func (s *session) Select(mailbox string, options *imap.SelectOptions) (*imap.Sel
 		MaxUID:            info.MaxUID,
 		Recents:           recents,
 		ReadOnly:          options.ReadOnly,
-		CondStoreActive:   options.CondStore,
 		SavedSearchResult: imap.UIDSetNum(),
 		UsedFlags:         folderFlags,
 		UsedFlagsMap:      usedFlagsMap,

@@ -88,6 +88,7 @@ func (b *Backend) Options() *imapserver.Options {
 			imap.CapEnable:       {},
 			imap.CapUnselect:     {},
 			imap.CapIdle:         {},
+			imap.CapCondStore:    {},
 
 			imap.CapCreateSpecialUse: {},
 			imap.CapUnauthenticate:   {},

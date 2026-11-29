@@ -24,7 +24,6 @@ type selectedMbox struct {
 	MaxUID            uint32
 	Recents           recent.Set
 	ReadOnly          bool
-	CondStoreActive   bool
 	SavedSearchResult imap.UIDSet
 
 	UsedFlags    []string
@@ -202,6 +201,13 @@ type session struct {
 	ctx           context.Context
 	sessionCancel context.CancelCauseFunc
 	sessionTask   *trace.Task
+}
+
+// condStoreEnabled reports whether CONDSTORE is enabled for this connection
+// right now. Its scope is the connection, not the command: once any enabling
+// command has been seen, every subsequent untagged FETCH must carry MODSEQ.
+func (s *session) condStoreEnabled() bool {
+	return s.c.EnabledCaps().Has(imap.CapCondStore)
 }
 
 func (s *session) UnsetAccountID(ctx context.Context) error {

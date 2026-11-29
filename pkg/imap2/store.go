@@ -44,10 +44,6 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		zap.Stringer("imap_numset", numSet),
 		zap.Stringer("folder_id", s.mbox.FolderID)))
 
-	if options.UnchangedSince != nil && !s.mbox.CondStoreActive {
-		s.mbox.CondStoreActive = true
-	}
-
 	numIDs, err := s.mbox.idsAsRange(numSet)
 	if err != nil {
 		return nil, s.asIMAPError(err)

@@ -127,9 +127,6 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 	if err != nil {
 		return nil, s.asIMAPError(err)
 	}
-	if hasModSeq && !s.mbox.CondStoreActive {
-		s.mbox.CondStoreActive = true
-	}
 
 	ctx = recent.WithSet(ctx, s.mbox.Recents)
 

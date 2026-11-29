@@ -292,10 +292,6 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *
 		zap.Array("imap_opts", loggedFetchOptions{options: options}))
 	ctx = contextlib.WithLogger(ctx, log)
 
-	if (options.ChangedSince != 0 || options.ModSeq) && !s.mbox.CondStoreActive {
-		s.mbox.CondStoreActive = true
-	}
-
 	setSeen := false
 	for _, bodySect := range options.BodySection {
 		if !bodySect.Peek {
