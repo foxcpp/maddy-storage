@@ -5,8 +5,6 @@ import (
 	"time"
 	"unicode/utf8"
 	"uuid"
-
-	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 )
 
 type Account struct {
@@ -14,7 +12,6 @@ type Account struct {
 	Name      string
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	Namespace folder.Namespace // Root folder namespace configuration.
 }
 
 func NewAccount(name string) (*Account, error) {

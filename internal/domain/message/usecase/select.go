@@ -12,20 +12,18 @@ import (
 type InfoOpts struct {
 	At *folder.ModSeqState
 
-	ReturnNamespace bool
-	ReturnIMAPMeta  bool
-	ReturnMaxUID    bool
-	CountMsgs       bool
-	CountDeleted    bool
-	CountUnseen     bool
-	CountSize       bool
-	UsedFlags       bool
-	ReturnModSeq    bool
+	ReturnIMAPMeta bool
+	ReturnMaxUID   bool
+	CountMsgs      bool
+	CountDeleted   bool
+	CountUnseen    bool
+	CountSize      bool
+	UsedFlags      bool
+	ReturnModSeq   bool
 }
 
 type FolderInfo struct {
 	Folder    *folder.Folder
-	Namespace *folder.Namespace
 	IMAP      *folder.IMAPFolder
 	UsedFlags []string
 

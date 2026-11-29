@@ -17,7 +17,7 @@ func TestManagedStorage_MessageLifecycle(t *testing.T) {
 	t.Parallel()
 
 	srv := utils.TestServer(t)
-	storage := New(&srv.Accounts, &srv.Folders, &srv.Message)
+	storage := New(&srv.Accounts, &srv.Folders, &srv.Message, srv.Quota)
 	ctx := context.Background()
 
 	acct, err := storage.CreateAccount(ctx, "managed-account", AccountOptions{})

@@ -41,8 +41,6 @@ type ListOpts struct {
 	Filter           folder.Filter
 	DescendantFilter *folder.Filter
 
-	ReturnNamespace bool
-
 	CheckChildren bool
 
 	CountMsgs       bool
@@ -59,7 +57,6 @@ type FolderData struct {
 	Folder             folder.Folder
 	IMAP               folder.IMAPFolder
 	MatchingDescendant []folder.Folder
-	Namespace          folder.Namespace
 
 	HasChildren bool
 

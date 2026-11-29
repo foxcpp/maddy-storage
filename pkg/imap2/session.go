@@ -193,12 +193,11 @@ type session struct {
 	c   *imapserver.Conn
 	sid uuid.UUID
 
-	accountID     uuid.UUID
-	rootNamespace *folder.Namespace
-	accountName   string // name of the account, also the quota root name
-	appendLimit   uint32 // cached effective MaxMessageSize, math.MaxUint32 when unlimited
-	mbox          selectedMbox
-	enabledCaps   imap.CapSet // populated after first select
+	accountID   uuid.UUID
+	accountName string // name of the account, also the quota root name
+	appendLimit uint32 // cached effective MaxMessageSize, math.MaxUint32 when unlimited
+	mbox        selectedMbox
+	enabledCaps imap.CapSet // populated after first select
 
 	log           *zap.Logger
 	ctx           context.Context
@@ -220,7 +219,6 @@ func (s *session) UnsetAccountID(ctx context.Context) error {
 		}
 	}
 	s.accountID = uuid.UUID{}
-	s.rootNamespace = nil
 	s.accountName = ""
 	s.appendLimit = 0
 	s.log.Debug("unauthenticated")

@@ -60,5 +60,5 @@ func (c *Container) Delivery(cfg delivery.Config, logger *zap.Logger) *delivery.
 }
 
 func (c *Container) Manager() *managed.Container {
-	return managed.New(&c.accounts, &c.folders, &c.message)
+	return managed.New(&c.accounts, &c.folders, &c.message, c.quota)
 }

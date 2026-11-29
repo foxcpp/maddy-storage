@@ -128,16 +128,6 @@ func (a Account) DeleteByName(ctx context.Context, name string) (uuid.UUID, erro
 	return acct.ID, nil
 }
 
-func (a Account) AccountNamespace(ctx context.Context, id uuid.UUID) (folder.Namespace, error) {
-	// TODO: Caching, this method is going to be called a lot.
-
-	acct, err := a.repo.GetByID(ctx, id)
-	if err != nil {
-		return folder.Namespace{}, err
-	}
-	return acct.Namespace, nil
-}
-
 func (a Account) AuthPlain(ctx context.Context, username, password string) (*account.Account, error) {
 	authzUsername, err := a.auth.Login(ctx, username, password)
 	if err != nil {

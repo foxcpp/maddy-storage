@@ -17,6 +17,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
+	quotausecase "github.com/foxcpp/maddy-storage/internal/domain/quota/usecase"
 )
 
 var (
@@ -33,9 +34,25 @@ type AccountDTO struct {
 type AccountInfo struct {
 	AccountDTO
 
-	CustomAppendLimit uint32
-	MaxStorageBytes   uint64
-	MaxMessagesCount  uint32
+	Quota QuotaInfo
+}
+
+// QuotaUsage is the account's current consumption.
+type QuotaUsage struct {
+	MessagesCount uint32
+	StorageBytes  uint64
+}
+
+// QuotaInfo is the account's effective quota policy together with its usage.
+//
+// An nil override means the account inherits the global default; a non-nil
+// zero inside an override means unlimited.
+type QuotaInfo struct {
+	MaxMessageSize   *uint32
+	MaxMessagesCount *uint32
+	MaxStorageBytes  *uint64
+
+	Usage QuotaUsage
 }
 
 type AccountOptions struct{}
@@ -61,17 +78,20 @@ type Container struct {
 	accounts *accountusecase.Account
 	folders  *folderusecase.Folder
 	message  *messageusecase.Usecase
+	quota    *quotausecase.Usecase
 }
 
 func New(
 	accounts *accountusecase.Account,
 	folders *folderusecase.Folder,
 	message *messageusecase.Usecase,
+	quota *quotausecase.Usecase,
 ) *Container {
 	return &Container{
 		accounts: accounts,
 		folders:  folders,
 		message:  message,
+		quota:    quota,
 	}
 }
 
@@ -81,15 +101,67 @@ func (m Container) GetAccountInfo(ctx context.Context, username string) (*Accoun
 		return nil, err
 	}
 
+	override, err := m.quota.GetAccountQuota(ctx, acct.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	usage, err := m.quota.GetUsage(ctx, acct.ID)
+	if err != nil {
+		return nil, err
+	}
+
 	return &AccountInfo{
-		AccountDTO: AccountDTO{
-			ID:        acct.ID.String(),
-			Name:      acct.Name,
-			CreatedAt: acct.CreatedAt,
+		AccountDTO: accountToDTO(*acct),
+		Quota: QuotaInfo{
+			MaxMessageSize:   override.MaxMessageSize,
+			MaxMessagesCount: override.MaxMessagesCount,
+			MaxStorageBytes:  override.MaxStorageBytes,
+			Usage: QuotaUsage{
+				MessagesCount: usage.MessagesCount,
+				StorageBytes:  usage.StorageBytes,
+			},
 		},
-		CustomAppendLimit: acct.Namespace.AppendLimit,
-		MaxStorageBytes:   acct.Namespace.MaxStorageBytes,
-		MaxMessagesCount:  acct.Namespace.MaxMessagesCount,
+	}, nil
+}
+
+// SetAccountMaxMessages writes the account's message count override. A nil
+// value removes the override, so the account follows the global default.
+func (m Container) SetAccountMaxMessages(ctx context.Context, username string, limit *uint32) error {
+	acct, err := m.accounts.GetByName(ctx, username)
+	if err != nil {
+		return err
+	}
+
+	return m.quota.SetMaxMessageCount(ctx, acct.ID, limit)
+}
+
+// SetAccountMaxStorageBytes writes the account's storage override. A nil value
+// removes the override, so the account follows the global default.
+func (m Container) SetAccountMaxStorageBytes(ctx context.Context, username string, limit *uint64) error {
+	acct, err := m.accounts.GetByName(ctx, username)
+	if err != nil {
+		return err
+	}
+
+	return m.quota.SetMaxStorageBytes(ctx, acct.ID, limit)
+}
+
+// GetAccountUsage reports how much of the account's quota is in use.
+func (m Container) GetAccountUsage(ctx context.Context, username string) (QuotaUsage, error) {
+	acct, err := m.accounts.GetByName(ctx, username)
+	if err != nil {
+		return QuotaUsage{}, err
+	}
+
+	usage, err := m.quota.GetUsage(ctx, acct.ID)
+	if err != nil {
+		return QuotaUsage{}, err
+	}
+
+	return QuotaUsage{
+		MessagesCount: usage.MessagesCount,
+		StorageBytes:  usage.StorageBytes,
 	}, nil
 }
 
