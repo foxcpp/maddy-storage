@@ -122,17 +122,15 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		// TODO(go-imap): needs a way to write FLAGS update.
 	}
 
-	// STORE $ resolves to the saved SEARCHRES set; the rejection set must be
-	// reported in the same kind the client used, so resolve it here too.
-	effNumSet := numSet
-	if imap.IsSearchRes(effNumSet) {
-		effNumSet = s.mbox.SavedSearchResult
-	}
-
+	// MODIFIED must name the rejected messages in the kind the client used:
+	// sequence numbers for STORE, UIDs for UID STORE (RFC 7162 section 3.1.3).
+	// The kind follows the command, not the Go type of numSet: numIDs is the
+	// range the change was actually applied to, and idsAsRange already resolved
+	// SEARCHRES to whichever kind it produces, so MODIFIED cannot disagree with
+	// what was modified.
 	var modified imap.NumSet
 	if len(upds.Rejected) > 0 {
-		switch effNumSet.(type) {
-		case imap.SeqSet:
+		if numIDs.SeqNum {
 			set := imap.SeqSet{}
 			for _, r := range upds.Rejected {
 				if r.Seq != 0 {
@@ -140,7 +138,7 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 				}
 			}
 			modified = set
-		case imap.UIDSet:
+		} else {
 			set := imap.UIDSet{}
 			for _, r := range upds.Rejected {
 				if r.UID != 0 {

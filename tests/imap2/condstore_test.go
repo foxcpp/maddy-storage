@@ -612,6 +612,30 @@ func TestCondStoreStoreUidModifiedListsUIDs(t *testing.T) {
 	c.ExpectPattern(`\. OK \[MODIFIED 1:3\] *`)
 }
 
+// TestCondStoreStoreModifiedKindFollowsCommand pins the numbering scheme of
+// MODIFIED: RFC 7162 section 3.1.3 requires sequence numbers for STORE and UIDs
+// for UID STORE. UIDs and seqnums are made to differ here, so reporting one
+// kind where the other is required fails instead of passing by coincidence.
+func TestCondStoreStoreModifiedKindFollowsCommand(t *testing.T) {
+	c := condStoreStoreConn(t, 3, true)
+
+	// Drop the first message: the survivors keep UIDs 2 and 3, but their
+	// seqnums become 1 and 2.
+	c.Writeln(". STORE 1 +FLAGS (\\Deleted)")
+	drainUntilOK(c)
+	c.Writeln(". EXPUNGE")
+	drainUntilOK(c)
+
+	// UID STORE names the rejected messages by UID.
+	c.Writeln(". UID STORE 1:3 (UNCHANGEDSINCE 0) +FLAGS.SILENT (\\Answered)")
+	c.ExpectPattern(`\. OK \[MODIFIED 2:3\] *`)
+
+	// STORE names the same messages by seqnum. A rejected store emits no
+	// untagged FETCH, so the tagged OK is the next line.
+	c.Writeln(". STORE 1:2 (UNCHANGEDSINCE 0) +FLAGS.SILENT (\\Draft)")
+	c.ExpectPattern(`\. OK \[MODIFIED 1:2\] *`)
+}
+
 func TestCondStoreStorePartialRejection(t *testing.T) {
 	c := condStoreStoreConn(t, 3, true)
 
