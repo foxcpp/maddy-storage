@@ -817,21 +817,41 @@ func TestMessage_DanglingMsgIDs(t *testing.T) {
 func insertFolder(t *testing.T, f *fixture) uuid.UUID {
 	t.Helper()
 
+	return insertAccountFolder(t, f, insertAccount(t, f, "test"), "INBOX")
+}
+
+// insertAccountFolder creates a folder in an existing account. accounts.name
+// is UNIQUE and folders.path is UNIQUE per account, so a second folder either
+// needs its own account or a different path — hence the caller supplies both.
+func insertAccountFolder(t *testing.T, f *fixture, acctID uuid.UUID, name string) uuid.UUID {
+	t.Helper()
+
 	now := time.Now()
-	acctID, fldID := uuid.NewV7(), uuid.NewV7()
+	fldID := uuid.NewV7()
 
-	_, err := f.db.Exec(f.ctx, table.Accounts.INSERT(table.Accounts.AllColumns).MODEL(model.Accounts{
-		ID: acctID[:], Name: "test", CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(), Namespace: []byte("{}"),
-	}))
-	require.NoError(t, err)
-
-	_, err = f.db.Exec(f.ctx, table.Folders.INSERT(table.Folders.AllColumns).MODEL(model.Folders{
-		ID: fldID[:], AccountID: acctID[:], Name: "INBOX", Path: "INBOX",
+	_, err := f.db.Exec(f.ctx, table.Folders.INSERT(table.Folders.AllColumns).MODEL(model.Folders{
+		ID: fldID[:], AccountID: acctID[:], Name: name, Path: name,
 		Subscribed: 1, SortOrder: 1, Meta: []byte("{}"), CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
 	}))
 	require.NoError(t, err)
 
 	return fldID
+}
+
+// insertAccount creates an account, the message repository does not depend on
+// the account repository.
+func insertAccount(t *testing.T, f *fixture, name string) uuid.UUID {
+	t.Helper()
+
+	now := time.Now()
+	acctID := uuid.NewV7()
+
+	_, err := f.db.Exec(f.ctx, table.Accounts.INSERT(table.Accounts.AllColumns).MODEL(model.Accounts{
+		ID: acctID[:], Name: name, CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(), Namespace: []byte("{}"),
+	}))
+	require.NoError(t, err)
+
+	return acctID
 }
 
 func insertEntry(t *testing.T, f *fixture, fldID, msgID uuid.UUID, uid int64) {
@@ -884,6 +904,44 @@ func TestMessage_AddFlagsAdvancesEntryModSeq(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.EqualValues(t, 7, rows[0].Modseq)
 	require.EqualValues(t, 1, rows[0].CreatedAtModseq, "created_at_modseq must not move")
+	require.Equal(t, folder.ModSeq(7), f.get(m.ID).ModSeq, "message and entry modseq must agree")
+}
+
+func TestMessage_AddFlagsAdvancesEveryMailboxOfMessage(t *testing.T) {
+	f := newFixture(t)
+
+	// Two mailboxes of one account, so this is a message in two mailboxes
+	// rather than two unrelated accounts.
+	acctID := insertAccount(t, f, "multi")
+	fld1, fld2 := insertAccountFolder(t, f, acctID, "INBOX"), insertAccountFolder(t, f, acctID, "Archive")
+	insertIMAPFolder(t, f, fld1)
+	insertIMAPFolder(t, f, fld2)
+	m := f.store(withModSeq(3))
+	insertEntry(t, f, fld1, m.ID, 1)
+	insertEntry(t, f, fld2, m.ID, 1)
+
+	_, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{"x"}, nil, 7)
+	require.NoError(t, err)
+
+	var entryRows []model.FolderEntries
+	require.NoError(t, f.db.Query(f.ctx,
+		table.FolderEntries.SELECT(table.FolderEntries.FolderID, table.FolderEntries.Modseq).
+			WHERE(table.FolderEntries.MessageID.EQ(sqlite.ULID(m.ID))),
+		&entryRows))
+	require.Len(t, entryRows, 2)
+	for _, row := range entryRows {
+		require.EqualValues(t, 7, row.Modseq, "every mailbox of the message must advance")
+	}
+
+	var imapRows []model.ImapFolders
+	require.NoError(t, f.db.Query(f.ctx,
+		table.ImapFolders.SELECT(table.ImapFolders.FolderID, table.ImapFolders.HighestModseq).
+			WHERE(table.ImapFolders.FolderID.IN(sqlite.ULID(fld1), sqlite.ULID(fld2))),
+		&imapRows))
+	require.Len(t, imapRows, 2)
+	for _, row := range imapRows {
+		require.EqualValues(t, 7, row.HighestModseq, "every mailbox counter must advance")
+	}
 }
 
 func TestMessage_AddFlagsRaisesFolderCounter(t *testing.T) {
