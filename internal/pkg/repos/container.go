@@ -8,6 +8,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 )
 
 type Repos interface {
@@ -16,6 +17,7 @@ type Repos interface {
 	IMAPFolder() folder.IMAPRepo
 	Message() message.Repo
 	ChangeLog() changelog.Repo
+	Quota() quota.Repo
 }
 
 type TxOptions struct {
