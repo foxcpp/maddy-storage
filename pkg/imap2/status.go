@@ -21,7 +21,7 @@ func (s *session) Status(mailbox string, options *imap.StatusOptions) (*imap.Sta
 	info, err := s.b.messages.FetchFolderInfo(ctx, s.accountID, mailbox, messageusecase.InfoOpts{
 		ReturnIMAPMeta: true,
 		CountMsgs:      options.NumMessages,
-		CountDeleted:   options.NumDeleted,
+		CountDeleted:   options.NumDeleted || options.DeletedStorage,
 		CountUnseen:    options.NumUnseen,
 		CountSize:      options.Size,
 		UsedFlags:      false,
@@ -57,6 +57,9 @@ func (s *session) Status(mailbox string, options *imap.StatusOptions) (*imap.Sta
 	}
 	if options.NumDeleted {
 		data.NumDeleted = &info.DeletedMsgs
+	}
+	if options.DeletedStorage {
+		data.DeletedStorage = &info.DeletedSize
 	}
 	if options.NumUnseen {
 		data.NumUnseen = &info.UnseenMsgs

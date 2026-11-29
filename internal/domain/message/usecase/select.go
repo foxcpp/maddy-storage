@@ -103,8 +103,9 @@ func (uc *Usecase) fetchFolderInfo(ctx context.Context, f *folder.Folder, opts I
 			deletedStats, err = uc.searcher.SearchFlag(
 				ctx, f.AccountID,
 				f.ID, "\\Deleted", searcher.Opts{
-					At:          opts.At,
-					ReturnCount: true,
+					At:              opts.At,
+					ReturnCount:     true,
+					ReturnTotalSize: true,
 				})
 			if err != nil {
 				return FolderInfo{}, fmt.Errorf("failed to fetch deleted stats: %w", err)

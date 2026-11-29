@@ -191,8 +191,9 @@ func (f Folder) List(ctx context.Context, accountID uuid.UUID, opts *ListOpts, o
 				FolderIDs: rootIDs,
 				Flag:      []string{"\\Deleted"},
 			}, searcher.Opts{
-				ReturnCount:   true,
-				GroupByFolder: true,
+				ReturnCount:     true,
+				ReturnTotalSize: true,
+				GroupByFolder:   true,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch unseen stats: %w", err)
