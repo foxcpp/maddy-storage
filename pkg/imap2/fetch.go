@@ -422,9 +422,11 @@ func (s *session) writeMessage(ctx context.Context, w *imapserver.FetchWriter, m
 	if options.UID {
 		msgWriter.WriteUID(imap.UID(msg.Entry.IMAPUID))
 	}
-	if options.ModSeq {
-		// TODO: Missing MODSEQ in go-imap
-		panic("implement me")
+	// WriteModSeq does not self-gate, so this check is what keeps plain
+	// connections clean. options.ModSeq alone is not enough either: a bare
+	// "FETCH 1 MODSEQ" sets it without enabling CONDSTORE.
+	if options.ModSeq || s.condStoreEnabled() {
+		msgWriter.WriteModSeq(uint64(msg.Msg.ModSeq))
 	}
 	for _, sect := range options.BodySection {
 		if err := s.writeMessageBody(ctx, msgWriter, msg, sect); err != nil {

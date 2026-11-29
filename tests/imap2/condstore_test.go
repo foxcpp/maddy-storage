@@ -149,3 +149,129 @@ func TestCondStoreStatusHighestModSeq(t *testing.T) {
 	require.NotContains(t, line, "(HIGHESTMODSEQ 0")
 	c.ExpectOK()
 }
+
+func TestCondStoreFetchModSeq(t *testing.T) {
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+
+	c := s.Conn()
+	defer c.Close()
+	c.ExpectPattern(`\* *`)
+	c.Login(username, password)
+
+	msg := utils.CRLF(`From: user@domain.org
+Date: Sat, 24 Mar 2007 23:00:00 +0200
+Message-Id: <1@domain.org>
+Mime-Version: 1.0
+Content-Type: text/plain
+
+Body.
+`)
+	c.Writeln(fmt.Sprintf(`. APPEND "INBOX" "22-Feb-2008 17:06:23 +0300" {%d+}`, len(msg)))
+	c.Writeln(msg)
+	c.ExpectOK()
+
+	c.Writeln(". SELECT inbox (CONDSTORE)")
+	c.ExpectPattern(`\* 1 EXISTS`)
+	c.ExpectPattern(`\* 1 RECENT`)
+	c.ExpectPattern(`\* OK \[UIDVALIDITY *\] *`)
+	c.ExpectPattern(`\* OK \[UIDNEXT *\] *`)
+	c.ExpectPattern(`\* FLAGS \(*\)`)
+	c.ExpectPattern(`\* OK \[PERMANENTFLAGS \(*\)\] *`)
+	c.ExpectPattern(`\* OK \[HIGHESTMODSEQ *\] *`)
+	c.ExpectPattern(`\* LIST () "/" INBOX`)
+	c.ExpectOK()
+
+	c.Writeln(". FETCH 1 MODSEQ")
+	c.ExpectPattern(`\* 1 FETCH (MODSEQ (*))`)
+	c.ExpectOK()
+}
+
+func TestCondStoreFetchModSeqImplicitAfterEnable(t *testing.T) {
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+
+	c := s.Conn()
+	defer c.Close()
+	c.ExpectPattern(`\* *`)
+	c.Login(username, password)
+
+	msg := utils.CRLF(`From: user@domain.org
+Date: Sat, 24 Mar 2007 23:00:00 +0200
+Message-Id: <1@domain.org>
+Mime-Version: 1.0
+Content-Type: text/plain
+
+Body.
+`)
+	c.Writeln(fmt.Sprintf(`. APPEND "INBOX" "22-Feb-2008 17:06:23 +0300" {%d+}`, len(msg)))
+	c.Writeln(msg)
+	c.ExpectOK()
+
+	c.Writeln(". SELECT inbox (CONDSTORE)")
+	c.ExpectPattern(`\* 1 EXISTS`)
+	c.ExpectPattern(`\* 1 RECENT`)
+	c.ExpectPattern(`\* OK \[UIDVALIDITY *\] *`)
+	c.ExpectPattern(`\* OK \[UIDNEXT *\] *`)
+	c.ExpectPattern(`\* FLAGS \(*\)`)
+	c.ExpectPattern(`\* OK \[PERMANENTFLAGS \(*\)\] *`)
+	c.ExpectPattern(`\* OK \[HIGHESTMODSEQ *\] *`)
+	c.ExpectPattern(`\* LIST () "/" INBOX`)
+	c.ExpectOK()
+
+	// MODSEQ must appear even though it was not requested, because the
+	// connection has CONDSTORE enabled. Item order is not fixed, so match
+	// with * on both sides.
+	c.Writeln(". FETCH 1 FLAGS")
+	c.ExpectPattern(`\* 1 FETCH (*MODSEQ*`)
+	c.ExpectOK()
+}
+
+func TestCondStoreFetchNoModSeqWhenNotEnabled(t *testing.T) {
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+
+	c := s.Conn()
+	defer c.Close()
+	c.ExpectPattern(`\* *`)
+	c.Login(username, password)
+
+	msg := utils.CRLF(`From: user@domain.org
+Date: Sat, 24 Mar 2007 23:00:00 +0200
+Message-Id: <1@domain.org>
+Mime-Version: 1.0
+Content-Type: text/plain
+
+Body.
+`)
+	c.Writeln(fmt.Sprintf(`. APPEND "INBOX" "22-Feb-2008 17:06:23 +0300" {%d+}`, len(msg)))
+	c.Writeln(msg)
+	c.ExpectOK()
+
+	c.Writeln(". SELECT inbox")
+	c.ExpectPattern(`\* 1 EXISTS`)
+	c.ExpectPattern(`\* 1 RECENT`)
+	c.ExpectPattern(`\* OK \[UIDVALIDITY *\] *`)
+	c.ExpectPattern(`\* OK \[UIDNEXT *\] *`)
+	c.ExpectPattern(`\* FLAGS \(*\)`)
+	c.ExpectPattern(`\* OK \[PERMANENTFLAGS \(*\)\] *`)
+	c.ExpectPattern(`\* LIST () "/" INBOX`)
+	c.ExpectOK()
+
+	c.Writeln(". FETCH 1 FLAGS")
+	// A glob cannot express "does not contain", so assert on the line itself.
+	line, err := c.Readln()
+	require.NoError(t, err)
+	require.Contains(t, line, "FLAGS")
+	require.NotContains(t, line, "MODSEQ")
+	c.ExpectOK()
+}
