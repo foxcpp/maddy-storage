@@ -10,11 +10,10 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
+	quotausecase "github.com/foxcpp/maddy-storage/internal/domain/quota/usecase"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
-
-const defaultAppendLimit = 100 * 1024 * 1024 // 100 MiB
 
 type Config struct {
 	ConnLogLevel zapcore.Level
@@ -26,8 +25,6 @@ type Config struct {
 	// If SetAccountID is used or authentication is successful - create
 	// account if it does not exist yet.
 	AutoCreateAccounts bool
-
-	DefaultAppendLimit uint32
 }
 
 type Backend struct {
@@ -37,6 +34,7 @@ type Backend struct {
 	accounts accountusecase.Account
 	folders  folderusecase.Folder
 	messages messageusecase.Usecase
+	quota    *quotausecase.Usecase
 	recents  recent.Tracker
 	watcher  folder.Watcher
 }
@@ -47,12 +45,10 @@ func New(
 	accounts accountusecase.Account,
 	folders folderusecase.Folder,
 	messages messageusecase.Usecase,
+	quota *quotausecase.Usecase,
 	recents recent.Tracker,
 	watcher folder.Watcher,
 ) *Backend {
-	if cfg.DefaultAppendLimit == 0 {
-		cfg.DefaultAppendLimit = defaultAppendLimit
-	}
 	if cfg.ConnLogLevel == 0 {
 		cfg.ConnLogLevel = zapcore.InfoLevel
 	}
@@ -64,6 +60,7 @@ func New(
 		accounts: accounts,
 		folders:  folders,
 		messages: messages,
+		quota:    quota,
 		recents:  recents,
 		watcher:  watcher,
 	}

@@ -19,14 +19,13 @@ func (s *session) Status(mailbox string, options *imap.StatusOptions) (*imap.Sta
 		zap.Any("imap_opts", options)))
 
 	info, err := s.b.messages.FetchFolderInfo(ctx, s.accountID, mailbox, messageusecase.InfoOpts{
-		ReturnNamespace: options.AppendLimit,
-		ReturnIMAPMeta:  true,
-		CountMsgs:       options.NumMessages,
-		CountDeleted:    options.NumDeleted,
-		CountUnseen:     options.NumUnseen,
-		CountSize:       options.Size,
-		UsedFlags:       false,
-		ReturnModSeq:    options.HighestModSeq,
+		ReturnIMAPMeta: true,
+		CountMsgs:      options.NumMessages,
+		CountDeleted:   options.NumDeleted,
+		CountUnseen:    options.NumUnseen,
+		CountSize:      options.Size,
+		UsedFlags:      false,
+		ReturnModSeq:   options.HighestModSeq,
 	})
 	if err != nil {
 		return nil, s.asIMAPError(err)
@@ -43,7 +42,8 @@ func (s *session) Status(mailbox string, options *imap.StatusOptions) (*imap.Sta
 		data.UIDValidity = info.IMAP.UIDValidity
 	}
 	if options.AppendLimit {
-		data.AppendLimit = &info.Namespace.AppendLimit
+		appendLimit := s.AppendLimit()
+		data.AppendLimit = &appendLimit
 	}
 	if options.NumMessages {
 		data.NumMessages = &info.Msgs

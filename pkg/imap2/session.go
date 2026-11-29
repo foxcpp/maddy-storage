@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"runtime/trace"
 	"uuid"
 
@@ -194,6 +195,8 @@ type session struct {
 
 	accountID     uuid.UUID
 	rootNamespace *folder.Namespace
+	accountName   string // name of the account, also the quota root name
+	appendLimit   uint32 // cached effective MaxMessageSize, math.MaxUint32 when unlimited
 	mbox          selectedMbox
 	enabledCaps   imap.CapSet // populated after first select
 
@@ -218,6 +221,8 @@ func (s *session) UnsetAccountID(ctx context.Context) error {
 	}
 	s.accountID = uuid.UUID{}
 	s.rootNamespace = nil
+	s.accountName = ""
+	s.appendLimit = 0
 	s.log.Debug("unauthenticated")
 	s.ctx = contextlib.WithAdditionalMeta(ctx, map[string]string{
 		"authz_username": "",
@@ -272,8 +277,7 @@ func (s *session) Login(username, password string) error {
 	}
 
 	s.log.Info("authenticated", zap.String("sasl_username", username), zap.Stringer("account_id", authzAcct.ID))
-	s.accountID = authzAcct.ID
-	s.rootNamespace = &authzAcct.Namespace
+	s.setAccount(authzAcct.ID, authzAcct.Name)
 	return s.SetMetadata(s.ctx, map[string]string{
 		"authz_username": username,
 	})
@@ -302,8 +306,7 @@ func (s *session) autoCreateLogin(ctx context.Context, username string) error {
 	}
 
 	s.log.Info("authenticated", zap.String("username", username), zap.Stringer("account_id", acct.ID))
-	s.accountID = acct.ID
-	s.rootNamespace = &acct.Namespace
+	s.setAccount(acct.ID, acct.Name)
 	return nil
 }
 
@@ -325,8 +328,7 @@ func (s *session) SetAccount(ctx context.Context, username string) error {
 	}
 
 	s.log.Info("authenticated via SetAccount", zap.String("username", username), zap.Stringer("account_id", acct.ID))
-	s.accountID = acct.ID
-	s.rootNamespace = &acct.Namespace
+	s.setAccount(acct.ID, acct.Name)
 
 	return s.SetMetadata(s.ctx, map[string]string{
 		"authz_username": username,
@@ -345,15 +347,40 @@ func (s *session) Close() error {
 	return nil
 }
 
+// AppendLimit implements imapserver.SessionAppendLimit.
+//
+// The limit is read once, when the account is selected, and advertised in
+// the capability list and in LIST/STATUS responses. RFC 7889 permits a
+// cached limit for the duration of the connection.
 func (s *session) AppendLimit() uint32 {
-	if s.rootNamespace == nil {
-		return s.b.cfg.DefaultAppendLimit
+	if s.accountID == (uuid.UUID{}) {
+		return math.MaxUint32
+	}
+	return s.appendLimit
+}
+
+// setAccount records the authenticated account and caches its append limit.
+func (s *session) setAccount(accountID uuid.UUID, name string) {
+	s.accountID = accountID
+	s.accountName = name
+	s.appendLimit = s.lookupAppendLimit(accountID)
+}
+
+// lookupAppendLimit reads the account's effective MaxMessageSize.
+//
+// A failure is not fatal for the session: the account is treated as
+// unlimited, so a quota storage problem cannot lock a user out of APPEND.
+// The message use case re-checks the limit anyway, inside the write
+// transaction, so the cached value only governs what the client is told.
+func (s *session) lookupAppendLimit(accountID uuid.UUID) uint32 {
+	eff, err := s.b.quota.GetQuotaAtFolder(s.ctx, accountID, "")
+	if err != nil {
+		s.log.Error("failed to read account quota, treating as unlimited", zap.Error(err))
+		return math.MaxUint32
 	}
 
-	if s.rootNamespace.AppendLimit == 0 {
-		// Not specified
-		return s.b.cfg.DefaultAppendLimit
+	if eff.MaxMessageSize == 0 {
+		return math.MaxUint32
 	}
-
-	return s.rootNamespace.AppendLimit
+	return eff.MaxMessageSize
 }

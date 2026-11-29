@@ -6,6 +6,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/mimeutils"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"go.uber.org/zap"
@@ -20,6 +21,22 @@ func (s *session) asIMAPError(err error) error {
 	var imapErr *imap.Error
 	if errors.As(err, &imapErr) {
 		return imapErr
+	}
+
+	if errors.Is(err, messageusecase.ErrQuotaExceeded) {
+		return &imap.Error{
+			Type: imap.StatusResponseTypeNo,
+			Code: imap.ResponseCodeOverQuota,
+			Text: "Quota exceeded",
+		}
+	}
+
+	if errors.Is(err, messageusecase.ErrMessageTooLarge) {
+		return &imap.Error{
+			Type: imap.StatusResponseTypeNo,
+			Code: imap.ResponseCodeTooBig,
+			Text: "Message exceeds size limit",
+		}
 	}
 
 	var valid storeerrors.ValidationError

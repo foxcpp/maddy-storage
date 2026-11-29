@@ -46,7 +46,7 @@ func (c *Container) CLI() (storagecli.App, error) {
 func (c *Container) IMAP(logger *zap.Logger, cfg imap2.Config) *imap2.Backend {
 	return imap2.New(
 		cfg, logger,
-		c.accounts, c.folders, c.message,
+		c.accounts, c.folders, c.message, c.quota,
 		c.recents, c.watcher,
 	)
 }

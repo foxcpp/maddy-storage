@@ -133,7 +133,6 @@ func (s *session) List(w *imapserver.ListWriter, ref string, patterns []string, 
 		opts.ReturnMaxModSeq = status.HighestModSeq
 		opts.CountSize = status.Size
 		opts.CountUnseen = status.NumUnseen
-		opts.ReturnNamespace = status.AppendLimit
 	}
 
 	options.ReturnSubscribed = options.ReturnSubscribed || options.SelectSubscribed
@@ -189,7 +188,8 @@ func (s *session) List(w *imapserver.ListWriter, ref string, patterns []string, 
 				data.Status.Size = &f.Size
 			}
 			if options.ReturnStatus.AppendLimit {
-				data.Status.AppendLimit = &f.Namespace.AppendLimit
+				appendLimit := s.AppendLimit()
+				data.Status.AppendLimit = &appendLimit
 			}
 			if options.ReturnStatus.DeletedStorage {
 				data.Status.DeletedStorage = &f.DeletedSize

@@ -28,6 +28,8 @@ import (
 	metaonlysqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher/scan"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/quota"
+	quotausecase "github.com/foxcpp/maddy-storage/internal/domain/quota/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
@@ -63,9 +65,14 @@ type Server struct {
 	Accounts accountusecase.Account
 	Folders  folderusecase.Folder
 	Message  messageusecase.Usecase
+	Quota    *quotausecase.Usecase
 	Searcher searcher.Searcher
-	Backend  *imap2.Backend
-	DB       sqlite.DB
+
+	// Quotas are the account-wide defaults enforced by Message and reported
+	// by Quota. Tests change them through WithQuotas.
+	Quotas  quota.EffectiveQuota
+	Backend *imap2.Backend
+	DB      sqlite.DB
 
 	// ReposWrap, when set by a TestServerOption, wraps the repository
 	// container before any usecase or the IMAP backend is constructed.
@@ -224,6 +231,13 @@ func LockerWrap(wrap func(locker.Locker) locker.Locker) TestServerOption {
 	return func(s *Server) { s.lockerWrap = wrap }
 }
 
+// WithQuotas sets the account-wide quota defaults of the test server.
+func WithQuotas(q quota.EffectiveQuota) TestServerOption {
+	return func(s *Server) {
+		s.Quotas = q
+	}
+}
+
 func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	tempBlobStore := storememory.New()
 	blobStore := storememory.New()
@@ -306,8 +320,12 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	if s.blobStoreWrap != nil {
 		messageBlobs = s.blobStoreWrap(messageBlobs)
 	}
+	s.Quota = quotausecase.New(
+		quotausecase.Config{Default: s.Quotas},
+		repoContainer,
+	)
 	msgUC, err := messageusecase.New(
-		messageusecase.Config{Deduplicate: s.dedupConfig},
+		messageusecase.Config{Deduplicate: s.dedupConfig, DefaultQuotas: s.Quotas},
 		repoContainer,
 		s.Searcher,
 		messageBlobs,
@@ -323,7 +341,7 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		imap2.Config{
 			InsecureAuth: true,
 			IODump:       *flagIMAPLog,
-		}, logger, s.Accounts, s.Folders, s.Message,
+		}, logger, s.Accounts, s.Folders, s.Message, s.Quota,
 		recents, watcher,
 	)
 	s.server = imapserver.New(s.Backend.Options())
