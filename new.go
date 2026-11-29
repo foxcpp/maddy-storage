@@ -19,6 +19,7 @@ import (
 	metaonlysqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher/scan"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
+	quotausecase "github.com/foxcpp/maddy-storage/internal/domain/quota/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	sqliterepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
@@ -82,7 +83,7 @@ func New(components Components, cfg Config) (*Container, error) {
 	)
 	var err error
 	c.message, err = messageusecase.New(
-		messageusecase.Config{Deduplicate: cfg.Deduplicate},
+		messageusecase.Config{Deduplicate: cfg.Deduplicate, DefaultQuotas: cfg.DefaultQuotas},
 		c.Repos,
 		c.searcher,
 		c.Components.MessageBlobStore,
@@ -92,6 +93,10 @@ func New(components Components, cfg Config) (*Container, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init message usecase: %w", err)
 	}
+	c.quota = quotausecase.New(
+		quotausecase.Config{Default: cfg.DefaultQuotas},
+		c.Repos,
+	)
 
 	c.db = components.DB
 

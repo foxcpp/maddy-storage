@@ -7,6 +7,7 @@ import (
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
+	quotausecase "github.com/foxcpp/maddy-storage/internal/domain/quota/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	storagecli "github.com/foxcpp/maddy-storage/pkg/cli"
@@ -24,6 +25,7 @@ type Container struct {
 	accounts accountusecase.Account
 	folders  folderusecase.Folder
 	message  messageusecase.Usecase
+	quota    *quotausecase.Usecase
 	watcher  folder.Watcher
 	recents  recent.Tracker
 

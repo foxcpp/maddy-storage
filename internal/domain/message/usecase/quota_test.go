@@ -1,0 +1,226 @@
+package messageusecase_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"uuid"
+
+	"github.com/foxcpp/maddy-storage/internal/domain/account"
+	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
+	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
+	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
+	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	searchersqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
+	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/quota"
+	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
+	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zaptest"
+)
+
+// quotaBody returns a message of exactly n octets with CRLF line endings, so
+// that tests can compare the size limit against TotalSize without guessing how
+// the parser splits a header from a body.
+func quotaBody(n int) string {
+	const header = "Subject: quota test\r\n\r\n"
+	if n <= len(header) {
+		n = len(header)
+	}
+	return header + strings.Repeat("x", n-len(header))
+}
+
+type quotaFixture struct {
+	t     *testing.T
+	ctx   context.Context
+	uc    messageusecase.Usecase
+	blobs *storememory.Store
+	acct  *account.Account
+	repos repos.Container
+}
+
+func newQuotaFixture(t *testing.T, cfg messageusecase.Config) *quotaFixture {
+	t.Helper()
+
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+	blobs := storememory.New()
+	db, rs := testrepos.Sqlite(t)
+
+	acctUC := accountusecase.NewAccount(accountusecase.Cfg{}, rs, accountusecase.StubAuth{})
+	acct, err := acctUC.Create(ctx, "quota-test")
+	require.NoError(t, err)
+
+	msgUC, err := messageusecase.New(
+		cfg,
+		rs,
+		searchersqlite.New(db, searchersqlite.Cfg{}),
+		blobs, blobs,
+		lockmemory.New(),
+	)
+	require.NoError(t, err)
+
+	return &quotaFixture{
+		t:     t,
+		ctx:   ctx,
+		uc:    msgUC,
+		blobs: blobs,
+		acct:  acct,
+		repos: rs,
+	}
+}
+
+// appendBody stores a message of exactly n octets in INBOX.
+func (f *quotaFixture) appendBody(n int) (*messageusecase.CreateData, error) {
+	f.t.Helper()
+
+	body := quotaBody(n)
+	return f.uc.CreateMessage(f.ctx, f.acct.ID, "INBOX", time.Now(), nil,
+		int64(len(body)), strings.NewReader(body))
+}
+
+func (f *quotaFixture) mustAppend(n int) *message.Msg {
+	f.t.Helper()
+
+	data, err := f.appendBody(n)
+	require.NoError(f.t, err)
+	return data.Msg
+}
+
+func (f *quotaFixture) usage() *quota.Usage {
+	f.t.Helper()
+
+	usage, err := f.repos.Quota().GetUsage(f.ctx, f.acct.ID)
+	require.NoError(f.t, err)
+	return usage
+}
+
+// inboxTotals reports what the folder actually contains, independently of the
+// usage counter, so a rejection can be shown to leave no entry behind.
+func (f *quotaFixture) inboxTotals() (uint32, uint64) {
+	f.t.Helper()
+
+	inbox, err := f.repos.Folder().GetByPath(f.ctx, f.acct.ID, "INBOX")
+	require.NoError(f.t, err)
+
+	count, size, err := f.repos.Folder().EntryTotals(f.ctx, []uuid.UUID{inbox.ID})
+	require.NoError(f.t, err)
+	return count, size
+}
+
+func TestAddMessageToFolderCountsUsage(t *testing.T) {
+	f := newQuotaFixture(t, messageusecase.Config{})
+
+	// Bodies larger than the inline part size land in the blob store, so this
+	// also proves usage is charged for externally stored parts.
+	msg := f.mustAppend(16384 + 100)
+	require.Equal(t, 16384+100, int(msg.TotalSize), "body size assumption is wrong")
+
+	usage := f.usage()
+	require.Equal(t, uint32(1), usage.MessagesCount)
+	require.Equal(t, uint64(msg.TotalSize), usage.StorageBytes)
+}
+
+func TestAddMessageToFolderMaxMessageSizeAcceptsExactlyAtLimit(t *testing.T) {
+	const size = 2000
+
+	f := newQuotaFixture(t, messageusecase.Config{
+		DefaultQuotas: quota.EffectiveQuota{MaxMessageSize: size},
+	})
+
+	msg, err := f.appendBody(size)
+	require.NoError(t, err, "a message exactly at the size limit must be accepted")
+	require.Equal(t, size, int(msg.Msg.TotalSize))
+}
+
+func TestAddMessageToFolderRejectsOversizeMessage(t *testing.T) {
+	const size = 2000
+
+	f := newQuotaFixture(t, messageusecase.Config{
+		DefaultQuotas: quota.EffectiveQuota{MaxMessageSize: size - 1},
+	})
+
+	_, err := f.appendBody(size)
+	require.ErrorIs(t, err, messageusecase.ErrMessageTooLarge)
+	require.NotErrorIs(t, err, messageusecase.ErrQuotaExceeded)
+
+	usage := f.usage()
+	require.Equal(t, uint32(0), usage.MessagesCount, "rejected message must not be charged")
+	require.Equal(t, uint64(0), usage.StorageBytes)
+
+	count, total := f.inboxTotals()
+	require.Equal(t, uint32(0), count, "rejected message must not be stored")
+	require.Equal(t, uint64(0), total)
+}
+
+func TestAddMessageToFolderRejectsOnMessageCount(t *testing.T) {
+	f := newQuotaFixture(t, messageusecase.Config{
+		DefaultQuotas: quota.EffectiveQuota{MaxMessagesCount: 2},
+	})
+
+	f.mustAppend(2000)
+	f.mustAppend(2000)
+
+	_, err := f.appendBody(2000)
+	require.ErrorIs(t, err, messageusecase.ErrQuotaExceeded)
+	require.NotErrorIs(t, err, messageusecase.ErrMessageTooLarge)
+
+	require.Equal(t, uint32(2), f.usage().MessagesCount)
+	count, _ := f.inboxTotals()
+	require.Equal(t, uint32(2), count)
+}
+
+func TestAddMessageToFolderRejectsOnTotalSize(t *testing.T) {
+	const size = 2000
+
+	f := newQuotaFixture(t, messageusecase.Config{
+		DefaultQuotas: quota.EffectiveQuota{MaxStorageBytes: 2 * size},
+	})
+
+	f.mustAppend(size)
+	f.mustAppend(size)
+
+	_, err := f.appendBody(size)
+	require.ErrorIs(t, err, messageusecase.ErrQuotaExceeded)
+
+	require.Equal(t, uint64(2*size), f.usage().StorageBytes)
+	count, total := f.inboxTotals()
+	require.Equal(t, uint32(2), count)
+	require.Equal(t, uint64(2*size), total)
+}
+
+func TestAddMessageToFolderLeavesNoBlobsOnRejection(t *testing.T) {
+	f := newQuotaFixture(t, messageusecase.Config{
+		DefaultQuotas: quota.EffectiveQuota{MaxMessageSize: 500},
+	})
+
+	// Larger than the inline part size, so the rejected message pushed its body
+	// into the blob store before the quota check ran.
+	body := quotaBody(16384)
+	_, err := f.uc.CreateMessage(f.ctx, f.acct.ID, "INBOX", time.Now(), nil,
+		int64(len(body)), strings.NewReader(body))
+	require.ErrorIs(t, err, messageusecase.ErrMessageTooLarge)
+
+	require.Equal(t, 0, f.blobs.Len(), "rejected message must not leave blobs behind")
+}
+
+func TestAddMessageToFolderUsesAccountOverride(t *testing.T) {
+	f := newQuotaFixture(t, messageusecase.Config{
+		DefaultQuotas: quota.EffectiveQuota{MaxMessagesCount: 5},
+	})
+
+	override := uint32(1)
+	require.NoError(t, f.repos.Quota().UpdateAccountQuota(f.ctx, f.acct.ID, &quota.Quota{
+		AccountID:        f.acct.ID,
+		MaxMessagesCount: &override,
+	}))
+
+	f.mustAppend(2000)
+
+	_, err := f.appendBody(2000)
+	require.ErrorIs(t, err, messageusecase.ErrQuotaExceeded)
+	require.Equal(t, uint32(1), f.usage().MessagesCount)
+}

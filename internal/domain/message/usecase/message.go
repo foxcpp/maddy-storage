@@ -10,6 +10,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 )
 
@@ -34,13 +35,24 @@ type Config struct {
 	// value disables it and reproduces the behaviour of a build without the
 	// feature.
 	Deduplicate dedup.Config
+
+	// DefaultQuotas are the account-wide limits used when an account has no
+	// override. The composition layer copies them from the single configured
+	// default so no use case owns the policy.
+	DefaultQuotas quota.EffectiveQuota
 }
+
+var (
+	ErrQuotaExceeded   = quota.ErrQuotaExceeded
+	ErrMessageTooLarge = quota.ErrMessageTooLarge
+)
 
 type repoProvider interface {
 	Folder() folder.Repo
 	IMAPFolder() folder.IMAPRepo
 	Message() message.Repo
 	ChangeLog() changelog.Repo
+	Quota() quota.Repo
 	repos.HasTx
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
@@ -280,7 +281,29 @@ func (uc *Usecase) AddMessageToFolder(
 			return fmt.Errorf("create message object: %v", err)
 		}
 
-		// 2. NextUID
+		// 2. Quota. The reservation and the insert below must share this
+		// transaction, or a failure leaves usage charged for a message that
+		// was never stored.
+		overrides, err := repos.Quota().GetAccountQuota(ctx, accountID)
+		if err != nil {
+			return fmt.Errorf("get account quota: %w", err)
+		}
+		eff := overrides.Effective(uc.cfg.DefaultQuotas)
+		if eff.MaxMessageSize != 0 && msg.TotalSize > eff.MaxMessageSize {
+			return fmt.Errorf("message size %d exceeds limit %d: %w",
+				msg.TotalSize, eff.MaxMessageSize, ErrMessageTooLarge)
+		}
+		ok, err := repos.Quota().TryAddUsage(ctx, accountID,
+			quota.UsageDelta{MessagesCount: 1, StorageBytes: uint64(msg.TotalSize)},
+			uc.cfg.DefaultQuotas)
+		if err != nil {
+			return fmt.Errorf("add quota usage: %w", err)
+		}
+		if !ok {
+			return fmt.Errorf("account message count or storage limit exceeded: %w", ErrQuotaExceeded)
+		}
+
+		// 3. NextUID
 		uids, err := repos.IMAPFolder().NextUID(ctx, targetFolder.ID, 1)
 		if err != nil {
 			return fmt.Errorf("nextuid: %w", err)
@@ -288,12 +311,12 @@ func (uc *Usecase) AddMessageToFolder(
 
 		entry := folder.NewEntry(targetFolder.ID, msg.ID, uids[0], msg.ModSeq, time.Now())
 
-		// 3. Message.Create
+		// 4. Message.Create
 		if err = repos.Message().Create(ctx, *msg); err != nil {
 			return err
 		}
 
-		// 4. CreateEntry
+		// 5. CreateEntry
 		if err := repos.Folder().CreateEntry(ctx, entry); err != nil {
 			return fmt.Errorf("create folder entry: %w", err)
 		}
