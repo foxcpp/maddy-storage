@@ -269,7 +269,7 @@ func TestConcurrentAppendImmediateFlagUpdateSeqnum(t *testing.T) {
 	flagMsg := func(uid uint32, flag string) {
 		imapUID := folder.Range{Values: []uint32{uid}}
 		_, err := s.Message.AddFlags(context.Background(), acct.ID, inbox.Folder.ID,
-			imapUID, []string{flag}, 0, false)
+			imapUID, []string{flag}, nil, false)
 		if err != nil {
 			t.Fatalf("add flag %s to UID %d: %v", flag, uid, err)
 		}
@@ -494,10 +494,10 @@ func TestConcurrentInvisibleAppendDeleteSeqnum(t *testing.T) {
 
 	updData, err := s.Message.AddFlags(
 		ctx, acct.ID, invisible.Entry.FolderID, folder.Range{Values: []uint32{1}},
-		[]string{string(imap.FlagSeen)}, 0, false,
+		[]string{string(imap.FlagSeen)}, nil, false,
 	)
 	require.NoError(t, err)
-	t.Logf("invisible add flags: at=%v", updData[0].At)
+	t.Logf("invisible add flags: at=%v", updData.Updated[0].At)
 
 	if got := assertNoSeqTooHigh(t, c, exists); got != 1 {
 		t.Fatalf("after invisible append/delete: EXISTS=%d, want 1", got)
@@ -511,10 +511,10 @@ func TestConcurrentInvisibleAppendDeleteSeqnum(t *testing.T) {
 	}
 	updData, err = s.Message.AddFlags(
 		ctx, acct.ID, visible.Entry.FolderID, folder.Range{Values: []uint32{visible.Entry.IMAPUID}},
-		[]string{string(imap.FlagFlagged)}, 0, false,
+		[]string{string(imap.FlagFlagged)}, nil, false,
 	)
 	require.NoError(t, err)
-	t.Logf("visible add flags: at=%v", updData[0].At)
+	t.Logf("visible add flags: at=%v", updData.Updated[0].At)
 
 	assertNoSeqTooHigh(t, c, 2)
 
@@ -675,7 +675,7 @@ func TestConcurrentFlagUpdateDeliveredOnce(t *testing.T) {
 	folderID := func() uuid.UUID { id, _ := msgIDsByUID(t, s, acct.ID, 1); return id }()
 	flag := func(f imap.Flag) {
 		t.Helper()
-		_, err := s.Message.AddFlags(ctx, acct.ID, folderID, folder.Range{Values: []uint32{1}}, []string{string(f)}, 0, false)
+		_, err := s.Message.AddFlags(ctx, acct.ID, folderID, folder.Range{Values: []uint32{1}}, []string{string(f)}, nil, false)
 		require.NoError(t, err)
 	}
 

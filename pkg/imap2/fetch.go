@@ -341,7 +341,7 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *
 	_, err = s.b.messages.AddFlags(ctx, s.accountID, s.mbox.FolderID, folder.Range{
 		Values: uidList,
 		At:     &s.mbox.At,
-	}, []string{string(imap.FlagSeen)}, folder.ModSeq(0), true)
+	}, []string{string(imap.FlagSeen)}, nil, true)
 	if err != nil {
 		return s.asIMAPError(err)
 	}

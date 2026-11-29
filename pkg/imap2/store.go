@@ -57,19 +57,24 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		modSeqLe = folder.ModSeq(*options.UnchangedSince)
 	}
 
+	var guard *folder.ModSeq
+	if modSeqLe != 0 {
+		guard = &modSeqLe
+	}
+
 	var (
-		upds []messageusecase.UpdatedMessage
+		upds messageusecase.FlagChangeResult
 	)
 	switch flags.Op {
 	case imap.StoreFlagsDel:
 		upds, err = s.b.messages.DeleteFlags(ctx, s.accountID, s.mbox.FolderID, numIDs,
-			flagsAsStringList(flags.Flags), modSeqLe, true)
+			flagsAsStringList(flags.Flags), guard, true)
 	case imap.StoreFlagsAdd:
 		upds, err = s.b.messages.AddFlags(ctx, s.accountID, s.mbox.FolderID, numIDs,
-			flagsAsStringList(flags.Flags), modSeqLe, true)
+			flagsAsStringList(flags.Flags), guard, true)
 	case imap.StoreFlagsSet:
 		upds, err = s.b.messages.SetFlags(ctx, s.accountID, s.mbox.FolderID, numIDs,
-			flagsAsStringList(flags.Flags), modSeqLe, true)
+			flagsAsStringList(flags.Flags), guard, true)
 	default:
 		panic("unknown STORE operation")
 	}
@@ -78,7 +83,7 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 	}
 
 	hasNewFlags := false
-	for _, upd := range upds {
+	for _, upd := range upds.Updated {
 		needUpdate := false
 		if upd.PreviousAt > s.mbox.At.CreatesAt {
 			// Message changed between last synchronization
