@@ -713,3 +713,120 @@ func TestCondStoreSilentStoreReportsConcurrentChange(t *testing.T) {
 	require.Contains(t, line, `\Seen`, "the concurrent change must be reported")
 	require.NotContains(t, line, "MODSEQ", "CONDSTORE is not enabled on this connection")
 }
+
+// The counter must never go backwards. Before this change HIGHESTMODSEQ came from
+// MAX(messages.modseq), which regresses when the newest-changed message is expunged.
+func TestCondStoreHighestModSeqSurvivesExpunge(t *testing.T) {
+	c := condStoreStoreConn(t, 2, true)
+	before := statusHighestModSeq(t, c)
+
+	// .SILENT suppresses FLAGS, not MODSEQ: RFC 7162 §3.1.3 still requires an
+	// untagged FETCH carrying the new modseq, so consume it before the tagged OK.
+	c.Writeln(". STORE 2 +FLAGS.SILENT (\\Deleted)")
+	c.ExpectPattern(`\* 2 FETCH (*MODSEQ*`)
+	c.ExpectOK()
+
+	// EXPUNGE takes no argument; only message 2 is \Deleted, so this expunges
+	// exactly the newest-changed message.
+	c.Writeln(". EXPUNGE")
+	c.ExpectPattern(`\* 2 EXPUNGE`)
+	c.ExpectOK()
+
+	after := statusHighestModSeq(t, c)
+	require.GreaterOrEqual(t, after, before,
+		"HIGHESTMODSEQ regressed from %d to %d after expunging the newest message", before, after)
+}
+
+// RFC 7162 §3.1.1: once CONDSTORE is enabled, EVERY untagged FETCH carries MODSEQ,
+// including ones caused by another session. This pins the poll.go WriteMessageFlags
+// modSeq argument, which silently degrades to "no MODSEQ" if it is passed 0.
+func TestCondStoreUnsolicitedFetchCarriesModSeq(t *testing.T) {
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+
+	cA := s.Conn()
+	defer cA.Close()
+	cA.ExpectPattern(`\* *`)
+	cA.Login(username, password)
+	appendMessages(t, cA, 1)
+	require.EqualValues(t, 1, selectInbox(t, cA, true))
+
+	cB := s.Conn()
+	defer cB.Close()
+	cB.ExpectPattern(`\* *`)
+	cB.Login(username, password)
+	cB.Writeln(". SELECT inbox")
+	drainUntilOK(cB)
+
+	cB.Writeln(". STORE 1 +FLAGS (\\Flagged)")
+	// The STORE is not silent, so cB gets its own untagged FETCH first.
+	cB.ExpectPattern(`\* 1 FETCH (*`)
+	cB.ExpectOK()
+
+	// A glob cannot express "this line contains MODSEQ", so assert on the line.
+	cA.Writeln(". NOOP")
+	var sawFetch bool
+	for {
+		line, err := cA.Readln()
+		require.NoError(t, err)
+		if strings.HasPrefix(line, ". ") {
+			break
+		}
+		if strings.Contains(line, "FETCH") {
+			sawFetch = true
+			require.Contains(t, line, "MODSEQ",
+				"unsolicited FETCH on a CONDSTORE connection must carry MODSEQ: %q", line)
+		}
+	}
+	require.True(t, sawFetch, "no untagged FETCH reported for the other session's STORE")
+}
+
+// Enabling CONDSTORE is per connection: a second connection that never enabled it
+// must see neither HIGHESTMODSEQ nor NOMODSEQ, and no MODSEQ in FETCH.
+func TestCondStoreEnablingIsPerConnection(t *testing.T) {
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+
+	cA := s.Conn()
+	defer cA.Close()
+	cA.ExpectPattern(`\* *`)
+	cA.Login(username, password)
+	appendMessages(t, cA, 1)
+	require.EqualValues(t, 1, selectInbox(t, cA, true))
+
+	cB := s.Conn()
+	defer cB.Close()
+	cB.ExpectPattern(`\* *`)
+	cB.Login(username, password)
+
+	// Consume the SELECT responses explicitly: ExpectSelectResults cannot be used
+	// here because the fork writes HIGHESTMODSEQ between PERMANENTFLAGS and LIST.
+	cB.Writeln(". SELECT inbox")
+	cB.ExpectPattern(`\* 1 EXISTS`)
+	// cA's SELECT already consumed the recent UID, so cB sees 0 RECENT; the
+	// count is irrelevant here, only that the line arrives.
+	cB.ExpectPattern(`\* * RECENT`)
+	cB.ExpectPattern(`\* OK \[UIDVALIDITY *\] *`)
+	cB.ExpectPattern(`\* OK \[UIDNEXT *\] *`)
+	cB.ExpectPattern(`\* FLAGS \(*\)`)
+	cB.ExpectPattern(`\* OK \[PERMANENTFLAGS \(*\)\] *`)
+	line, err := cB.Readln()
+	require.NoError(t, err)
+	require.NotContains(t, line, "HIGHESTMODSEQ", "plain connection must not get HIGHESTMODSEQ")
+	require.NotContains(t, line, "NOMODSEQ", "plain connection must not get NOMODSEQ either")
+	require.Equal(t, `* LIST () "/" INBOX`, line)
+	cB.ExpectOK()
+
+	cB.Writeln(". FETCH 1 FLAGS")
+	fetchLine, err := cB.Readln()
+	require.NoError(t, err)
+	require.Contains(t, fetchLine, "FLAGS")
+	require.NotContains(t, fetchLine, "MODSEQ", "plain connection must not get MODSEQ in FETCH")
+	cB.ExpectOK()
+}
