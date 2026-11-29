@@ -714,17 +714,29 @@ func TestCondStoreSilentStoreReportsConcurrentChange(t *testing.T) {
 	require.NotContains(t, line, "MODSEQ", "CONDSTORE is not enabled on this connection")
 }
 
-// The counter must never go backwards. Before this change HIGHESTMODSEQ came from
-// MAX(messages.modseq), which regresses when the newest-changed message is expunged.
+// An EXPUNGE must advance HIGHESTMODSEQ, and the counter must never be derived
+// from the surviving messages.
+//
+// The assertion is strictly greater rather than "did not decrease" because a
+// non-strict comparison cannot discriminate in this codebase: EXPUNGE only
+// soft-deletes folder_entries rows, and CleanDeleted hard-deletes messages rows
+// only for entries deleted more than an hour earlier, so within a test
+// MAX(messages.modseq) never regresses. A ">=" therefore holds for both the old
+// source (MAX over surviving messages, which stays put) and a constant — it pins
+// nothing. Strict growth is also the actual RFC 7162 §3.1.1 requirement: the
+// mailbox-wide counter is per-folder state that an expunge bumps, it is not a
+// projection of the messages that happen to remain.
 func TestCondStoreHighestModSeqSurvivesExpunge(t *testing.T) {
 	c := condStoreStoreConn(t, 2, true)
-	before := statusHighestModSeq(t, c)
 
 	// .SILENT suppresses FLAGS, not MODSEQ: RFC 7162 §3.1.3 still requires an
 	// untagged FETCH carrying the new modseq, so consume it before the tagged OK.
 	c.Writeln(". STORE 2 +FLAGS.SILENT (\\Deleted)")
 	c.ExpectPattern(`\* 2 FETCH (*MODSEQ*`)
 	c.ExpectOK()
+
+	// Sample AFTER the STORE so the EXPUNGE is the only operation between samples.
+	before := statusHighestModSeq(t, c)
 
 	// EXPUNGE takes no argument; only message 2 is \Deleted, so this expunges
 	// exactly the newest-changed message.
@@ -733,8 +745,8 @@ func TestCondStoreHighestModSeqSurvivesExpunge(t *testing.T) {
 	c.ExpectOK()
 
 	after := statusHighestModSeq(t, c)
-	require.GreaterOrEqual(t, after, before,
-		"HIGHESTMODSEQ regressed from %d to %d after expunging the newest message", before, after)
+	require.Greater(t, after, before,
+		"expunging the newest-changed message must advance HIGHESTMODSEQ, not leave it at %d (got %d)", before, after)
 }
 
 // RFC 7162 §3.1.1: once CONDSTORE is enabled, EVERY untagged FETCH carries MODSEQ,
