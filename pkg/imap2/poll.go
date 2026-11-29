@@ -212,7 +212,7 @@ func (s *session) applyFlagUpdates(ctx context.Context, w *imapserver.UpdateWrit
 		}
 
 		for _, msg := range fetched {
-			err := w.WriteMessageFlags(msg.Entry.SeqNum, imap.UID(msg.Entry.IMAPUID), stringListAsFlags(msg.Msg.Flags))
+			err := w.WriteMessageFlags(msg.Entry.SeqNum, imap.UID(msg.Entry.IMAPUID), stringListAsFlags(msg.Msg.Flags), uint64(msg.Msg.ModSeq))
 			if err != nil {
 				return fmt.Errorf("failed to write flags: %w", err)
 			}

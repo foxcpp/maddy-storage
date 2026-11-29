@@ -47,3 +47,5 @@ require (
 )
 
 tool github.com/go-jet/jet/v2/cmd/jet
+
+replace github.com/emersion/go-imap/v2 => /home/foxcpp/Projects/maddy-workspace/go-imap-v2-condstore

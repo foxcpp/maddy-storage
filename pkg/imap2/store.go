@@ -27,12 +27,12 @@ func stringListAsFlags(flags []string) []imap.Flag {
 	return res
 }
 
-func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *imap.StoreFlags, options *imap.StoreOptions) error {
+func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *imap.StoreFlags, options *imap.StoreOptions) (*imap.StoreData, error) {
 	ctx, task := trace.NewTask(s.ctx, "maddy-storage/imap2.Store")
 	defer task.End()
 
 	if s.mbox.ReadOnly {
-		return &imap.Error{
+		return nil, &imap.Error{
 			Type: imap.StatusResponseTypeNo,
 			Code: imap.ResponseCodeClientBug,
 			Text: "Cannot STORE in a read-only mailbox",
@@ -44,17 +44,17 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		zap.Stringer("imap_numset", numSet),
 		zap.Stringer("folder_id", s.mbox.FolderID)))
 
-	if options.UnchangedSince != 0 && !s.mbox.CondStoreActive {
+	if options.UnchangedSince != nil && !s.mbox.CondStoreActive {
 		s.mbox.CondStoreActive = true
 	}
 
 	numIDs, err := s.mbox.idsAsRange(numSet)
 	if err != nil {
-		return s.asIMAPError(err)
+		return nil, s.asIMAPError(err)
 	}
 	var modSeqLe folder.ModSeq
-	if options.UnchangedSince != 0 {
-		modSeqLe = folder.ModSeq(options.UnchangedSince)
+	if options.UnchangedSince != nil && *options.UnchangedSince != 0 {
+		modSeqLe = folder.ModSeq(*options.UnchangedSince)
 	}
 
 	var (
@@ -74,7 +74,7 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		panic("unknown STORE operation")
 	}
 	if err != nil {
-		return s.asIMAPError(err)
+		return nil, s.asIMAPError(err)
 	}
 
 	hasNewFlags := false
@@ -105,7 +105,7 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		msgW.WriteFlags(stringListAsFlags(upd.Flags))
 		// TODO: Write ModSeq
 		if err := msgW.Close(); err != nil {
-			return s.asIMAPError(err)
+			return nil, s.asIMAPError(err)
 		}
 
 		for _, flag := range upd.Flags {
@@ -121,5 +121,5 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		// TODO(go-imap): needs a way to write FLAGS update.
 	}
 
-	return nil
+	return nil, nil
 }
