@@ -457,6 +457,22 @@ func TestSearch_ModSeqGteFiltersMessages(t *testing.T) {
 	require.Equal(t, uint32(2), res.Count, "Count must agree with the filtered set")
 }
 
+// A modseq filter reads messages.modseq, so the aggregated query must join
+// messages even when no projection asks for a messages value. Without that join
+// the filter references a table the query does not have.
+func TestSearch_ModSeqGteCountOnlyJoinsMessages(t *testing.T) {
+	f := newFixture(t, searchersql.Cfg{})
+
+	f.add(f.inbox, 1, msgModSeq(5))
+	f.add(f.inbox, 2, msgModSeq(7))
+	f.add(f.inbox, 3, msgModSeq(9))
+
+	// Neither ReturnModSeq nor ReturnTotalSize: the condition alone needs the
+	// messages columns.
+	res := f.search(&searcher.Cond{ModSeqGte: 7}, searcher.Opts{ReturnCount: true})
+	require.Equal(t, uint32(2), res.Count, "the bound still filters without a modseq aggregate")
+}
+
 func TestSearch_ModSeqGteIsInclusive(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
@@ -483,12 +499,26 @@ func TestSearch_ModSeqGteKeepsMaxModSeqAggregate(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
 	f.add(f.inbox, 1, msgModSeq(5))
-	f.add(f.inbox, 2, msgModSeq(8))
+	f.add(f.inbox, 2, msgModSeq(8), flags(string(imap.FlagSeen)))
 	f.add(f.inbox, 3, msgModSeq(12))
 
-	res := f.search(&searcher.Cond{ModSeqGte: 8}, searcher.Opts{ReturnModSeq: true, ReturnCount: true})
-	require.Equal(t, uint32(2), res.Count)
-	require.Equal(t, folder.ModSeq(12), res.MaxModSeq, "max among matches, not the mailbox maximum")
+	// The top message holds the mailbox maximum, 12. Selecting on a flag only
+	// message 2 carries keeps it out of the matches, so a server that reported
+	// the mailbox maximum instead of the maximum among the matches would answer
+	// 12 and be caught: RFC 7162 §3.1.6 wants 8 here.
+	res := f.search(
+		&searcher.Cond{ModSeqGte: 8, Flag: []string{string(imap.FlagSeen)}},
+		searcher.Opts{ReturnModSeq: true, ReturnCount: true},
+	)
+	require.Equal(t, uint32(1), res.Count)
+	require.Equal(t, folder.ModSeq(8), res.MaxModSeq, "max among matches, not the mailbox maximum")
+
+	// The same mailbox with a term that admits the top message: this is where
+	// the mailbox maximum, 12, is the right answer, which is what makes the
+	// assertion above discriminating.
+	all := f.search(&searcher.Cond{ModSeqGte: 5}, searcher.Opts{ReturnModSeq: true, ReturnCount: true})
+	require.Equal(t, uint32(3), all.Count)
+	require.Equal(t, folder.ModSeq(12), all.MaxModSeq, "the mailbox maximum the filtered query must not report")
 }
 
 func TestSearch_Flags(t *testing.T) {

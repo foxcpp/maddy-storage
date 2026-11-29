@@ -425,6 +425,45 @@ func TestCondStoreSearchModSeqFiltersInclusively(t *testing.T) {
 	})
 }
 
+// The SELECT in the fixture consumes the HIGHESTMODSEQ line, so ask for it
+// again when a test needs the mailbox maximum.
+func statusHighestModSeq(t *testing.T, c *utils.Conn) uint64 {
+	t.Helper()
+
+	c.Writeln(". STATUS inbox (HIGHESTMODSEQ)")
+	line := c.ExpectPattern(`\* STATUS * \(HIGHESTMODSEQ *\)`)
+	c.ExpectOK()
+
+	_, after, ok := strings.Cut(line, "HIGHESTMODSEQ ")
+	require.True(t, ok, "no HIGHESTMODSEQ in %q", line)
+
+	var highest uint64
+	_, err := fmt.Sscanf(strings.TrimSuffix(after, ")"), "%d", &highest)
+	require.NoError(t, err, "unexpected STATUS line %q", line)
+
+	return highest
+}
+
+func TestCondStoreSearchTrailerIsMaxAmongMatches(t *testing.T) {
+	c, modSeqs := condStoreSearchFixture(t)
+
+	// Message 2 carries the mailbox's highest modseq and the only \Flagged
+	// flag. A term that excludes it keeps the mailbox maximum out of the
+	// matched set, so RFC 7162 §3.1.6's "highest modseq among the matched
+	// messages" and "the mailbox HIGHESTMODSEQ" give different answers here.
+	highest := statusHighestModSeq(t, c)
+	wantMax := max(modSeqs[1], modSeqs[3])
+	require.Greater(t, highest, wantMax,
+		"the mailbox maximum must belong to the message the term excludes")
+
+	c.Writeln(". SEARCH MODSEQ 1 UNFLAGGED")
+	line := c.ExpectPattern(`\* SEARCH *`)
+	require.Equal(t, fmt.Sprintf("* SEARCH 1 3 (MODSEQ %d)", wantMax), line,
+		"the trailer is the highest modseq among the matches, not HIGHESTMODSEQ")
+	require.NotContains(t, line, fmt.Sprintf("(MODSEQ %d)", highest))
+	c.ExpectOK()
+}
+
 func TestCondStoreSearchNoMatchNoTrailer(t *testing.T) {
 	c, _ := condStoreSearchFixture(t)
 
