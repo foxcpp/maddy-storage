@@ -149,6 +149,37 @@ func (r IMAPRepo) NextUID(ctx context.Context, folderID uuid.UUID, n int) ([]uin
 	return uids, nil
 }
 
+// BumpHighestModSeq raises the highest modseq of every folder in folderIDs to
+// at least modSeq. It never lowers a counter: MOVE legitimately applies one
+// modseq to two folders, and a stale allocation must not move a folder
+// backwards.
+//
+// It must run inside the transaction that commits the change being ordered,
+// otherwise a rolled-back change leaves a hole a client reads as "something
+// changed here". Callers that were handed a folder.Repo created with NewTx are
+// already inside one; the ones using the plain New(db) repo (CreateEntry,
+// TouchEntries, DeleteEntryByIDs) rely on their caller's transaction, as every
+// use case allocates the modseq in one and passes it down.
+//
+// See the design note in internal/domain/message/repository/sqlite for the
+// mirrored copy of this statement: messagesqlite cannot import this package.
+func BumpHighestModSeq(ctx context.Context, exec sqlcommon.Tx, folderIDs []uuid.UUID, modSeq folder.ModSeq) error {
+	if len(folderIDs) == 0 {
+		return nil
+	}
+
+	stmt := table.ImapFolders.UPDATE().
+		SET(table.ImapFolders.HighestModseq.SET(
+			j.IntExp(j.Func("max", table.ImapFolders.HighestModseq, j.Int(int64(modSeq)))),
+		)).
+		WHERE(table.ImapFolders.FolderID.IN(sqlite.ULIDList(folderIDs)...))
+	if _, err := exec.Exec(ctx, stmt); err != nil {
+		return storeerrors.InternalError{Reason: fmt.Errorf("bump highest modseq: %w", err)}
+	}
+
+	return nil
+}
+
 func (r IMAPRepo) LastModSeq(ctx context.Context, accountID uuid.UUID) (folder.ModSeq, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.LastModSeq").End()
 

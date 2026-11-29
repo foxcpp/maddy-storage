@@ -141,6 +141,40 @@ func (f *fixture) mkEntries(fld *folder.Folder, n int) []uuid.UUID {
 	return ids
 }
 
+// mkEntry stores a message and links it into fld with the given UID and modseq.
+// Unlike mkEntries, the modseq is not tied to the UID, so tests can check that
+// a lower modseq does not lower a counter.
+func (f *fixture) mkEntry(fld *folder.Folder, uid uint32, modSeq folder.ModSeq) folder.Entry {
+	f.t.Helper()
+
+	ent := folder.NewEntry(fld.ID, f.mkMessage(uint64(modSeq)), uid, modSeq, time.Now())
+	require.NoError(f.t, f.repo.CreateEntry(f.ctx, ent))
+
+	return ent
+}
+
+// mkIMAPFolder creates a folder together with its imap_folders row. mkFolder
+// alone does not create it; the folder use case does that as a separate step,
+// and the entry writers raise highest_modseq on it.
+func (f *fixture) mkIMAPFolder(name string) *folder.Folder {
+	f.t.Helper()
+
+	fld := f.mkFolder(f.acct, nil, name)
+	_, err := f.imap.CreateIMAPFolders(f.ctx, fld.ID)
+	require.NoError(f.t, err)
+
+	return fld
+}
+
+func (f *fixture) highestModSeq(fld *folder.Folder) folder.ModSeq {
+	f.t.Helper()
+
+	got, err := f.imap.GetIMAPFolder(f.ctx, fld.ID)
+	require.NoError(f.t, err)
+
+	return got.HighestModSeq
+}
+
 // allPaths lists paths of all folders of the default account, sorted.
 func (f *fixture) allPaths() []string {
 	f.t.Helper()
@@ -955,6 +989,164 @@ func TestEntry_TouchEntries(t *testing.T) {
 	empty, err := f.repo.TouchEntries(f.ctx, fld.ID, nil, 5)
 	require.NoError(t, err)
 	require.Empty(t, empty)
+}
+
+func TestEntry_HighestModSeqRaisedByCreateEntry(t *testing.T) {
+	f := newFixture(t)
+	fld := f.mkIMAPFolder(folder.FolderINBOX)
+
+	f.mkEntry(fld, 1, 4)
+
+	require.Equal(t, folder.ModSeq(4), f.highestModSeq(fld))
+}
+
+func TestEntry_HighestModSeqRaisedForEveryFolderOfABatch(t *testing.T) {
+	f := newFixture(t)
+	a := f.mkIMAPFolder(folder.FolderINBOX)
+	b := f.mkIMAPFolder("Archive")
+	c := f.mkIMAPFolder("Other")
+
+	ents := []folder.Entry{
+		folder.NewEntry(a.ID, f.mkMessage(3), 1, 3, time.Now()),
+		folder.NewEntry(b.ID, f.mkMessage(8), 1, 8, time.Now()),
+		folder.NewEntry(c.ID, f.mkMessage(10), 1, 10, time.Now()),
+	}
+	require.NoError(t, f.repo.CreateEntry(f.ctx, ents...))
+
+	// A batch is one operation under one allocated modseq in every real caller,
+	// so the writers use a single max for the whole batch. That is a sound upper
+	// bound: each folder must be at least its own entry's modseq, and the batch's
+	// highest modseq is the floor for all of them.
+	for i, fld := range []*folder.Folder{a, b, c} {
+		got := f.highestModSeq(fld)
+		require.GreaterOrEqual(t, got, ents[i].ModSeq, "folder %d must be at least its entry's modseq", i)
+		require.Equal(t, folder.ModSeq(10), got, "the batch max floors every folder")
+	}
+}
+
+func TestEntry_HighestModSeqNeverLowered(t *testing.T) {
+	f := newFixture(t)
+	fld := f.mkIMAPFolder(folder.FolderINBOX)
+
+	f.mkEntry(fld, 1, 9)
+	f.mkEntry(fld, 2, 5)
+
+	require.Equal(t, folder.ModSeq(9), f.highestModSeq(fld))
+}
+
+func TestEntry_HighestModSeqRaisedByExpunge(t *testing.T) {
+	f := newFixture(t)
+	fld := f.mkIMAPFolder(folder.FolderINBOX)
+	ent := f.mkEntry(fld, 1, 9)
+
+	_, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, []uuid.UUID{ent.MsgID}, 10)
+	require.NoError(t, err)
+
+	require.Equal(t, folder.ModSeq(10), f.highestModSeq(fld))
+}
+
+// An expunge that affects nothing must not advance HIGHESTMODSEQ: the client
+// would re-fetch and learn nothing.
+func TestEntry_HighestModSeqUnchangedByNoOpExpunge(t *testing.T) {
+	f := newFixture(t)
+	fld := f.mkIMAPFolder(folder.FolderINBOX)
+	ent := f.mkEntry(fld, 1, 9)
+
+	_, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, []uuid.UUID{ent.MsgID}, 10)
+	require.NoError(t, err)
+
+	got, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, []uuid.UUID{ent.MsgID, uuid.NewV7()}, 20)
+	require.NoError(t, err)
+	require.Empty(t, got)
+
+	require.Equal(t, folder.ModSeq(10), f.highestModSeq(fld))
+
+	t.Run("range", func(t *testing.T) {
+		got, err := f.repo.DeleteEntryByRange(f.ctx, fld.ID, folder.Range{Values: []uint32{1}}, false, 21)
+		require.NoError(t, err)
+		require.Empty(t, got)
+
+		got, err = f.repo.DeleteEntryByRange(f.ctx, fld.ID, folder.Range{Values: []uint32{99}}, false, 22)
+		require.NoError(t, err)
+		require.Empty(t, got)
+
+		require.Equal(t, folder.ModSeq(10), f.highestModSeq(fld))
+	})
+}
+
+func TestEntry_HighestModSeqRaisedByDeleteEntryByRange(t *testing.T) {
+	f := newFixture(t)
+	fld := f.mkIMAPFolder(folder.FolderINBOX)
+	f.mkEntry(fld, 1, 4)
+	f.mkEntry(fld, 2, 5)
+
+	got, err := f.repo.DeleteEntryByRange(f.ctx, fld.ID, folder.Range{Values: []uint32{1}}, false, 7)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+
+	require.Equal(t, folder.ModSeq(7), f.highestModSeq(fld))
+}
+
+func TestEntry_HighestModSeqRaisedByTouchEntries(t *testing.T) {
+	f := newFixture(t)
+	fld := f.mkIMAPFolder(folder.FolderINBOX)
+	ent := f.mkEntry(fld, 1, 4)
+
+	touched, err := f.repo.TouchEntries(f.ctx, fld.ID, []uuid.UUID{ent.MsgID}, 6)
+	require.NoError(t, err)
+	require.Equal(t, map[uuid.UUID]folder.ModSeq{ent.MsgID: 6}, touched)
+
+	require.Equal(t, folder.ModSeq(6), f.highestModSeq(fld))
+
+	t.Run("lower modseq does not lower", func(t *testing.T) {
+		_, err := f.repo.TouchEntries(f.ctx, fld.ID, []uuid.UUID{ent.MsgID}, 5)
+		require.NoError(t, err)
+
+		require.Equal(t, folder.ModSeq(6), f.highestModSeq(fld))
+	})
+}
+
+// ReplaceEntries is MOVE: the source folder's entries are tombstoned and the
+// target folder receives new ones under the same modseq, so both counters move.
+func TestEntry_HighestModSeqRaisedByReplaceEntries(t *testing.T) {
+	f := newFixture(t)
+	src := f.mkIMAPFolder("src")
+	dst := f.mkIMAPFolder("dst")
+	f.mkEntry(src, 1, 4)
+
+	old, err := f.repo.GetEntryByRange(f.ctx, src.ID, folder.Range{Values: []uint32{1}}, false)
+	require.NoError(t, err)
+	require.Len(t, old, 1)
+
+	moved := []folder.Entry{folder.NewEntry(dst.ID, old[0].MsgID, 1, 9, time.Now())}
+	require.NoError(t, f.repo.ReplaceEntries(f.ctx, old, moved, 9))
+
+	require.Equal(t, folder.ModSeq(9), f.highestModSeq(src))
+	require.Equal(t, folder.ModSeq(9), f.highestModSeq(dst))
+}
+
+// A replace whose old entries are already tombstoned (or which tombstones
+// nothing) must not advance the source counter; only the insert matters.
+func TestEntry_HighestModSeqUnchangedByNoOpTombstone(t *testing.T) {
+	f := newFixture(t)
+	src := f.mkIMAPFolder("src")
+	dst := f.mkIMAPFolder("dst")
+	f.mkEntry(src, 1, 4)
+
+	old, err := f.repo.GetEntryByRange(f.ctx, src.ID, folder.Range{Values: []uint32{1}}, false)
+	require.NoError(t, err)
+	require.Len(t, old, 1)
+
+	require.NoError(t, f.repo.ReplaceEntries(f.ctx, old, nil, 6))
+	require.Equal(t, folder.ModSeq(6), f.highestModSeq(src))
+
+	// old[0] is already tombstoned from the call above, so this replace affects
+	// no row in src; only dst gets a new entry.
+	again := []folder.Entry{folder.NewEntry(dst.ID, old[0].MsgID, 1, 8, time.Now())}
+	require.NoError(t, f.repo.ReplaceEntries(f.ctx, old, again, 8))
+
+	require.Equal(t, folder.ModSeq(6), f.highestModSeq(src))
+	require.Equal(t, folder.ModSeq(8), f.highestModSeq(dst))
 }
 
 func TestEntry_DeletedEntries(t *testing.T) {

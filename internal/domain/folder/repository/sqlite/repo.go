@@ -661,6 +661,21 @@ func (r repo) CreateEntry(ctx context.Context, entry ...folder.Entry) error {
 		return storeerrors.InternalError{Reason: err}
 	}
 
+	// One statement covers the whole batch, which may span folders (MOVE's
+	// target, or an append to several folders). The allocated modseq is carried
+	// by the entries themselves; CreateEntry has no modSeq parameter.
+	folderIDs := make([]uuid.UUID, 0, len(entry))
+	maxModSeq := folder.ModSeq(0)
+	for i := range entry {
+		if entry[i].ModSeq > maxModSeq {
+			maxModSeq = entry[i].ModSeq
+		}
+		folderIDs = append(folderIDs, entry[i].FolderID)
+	}
+	if err := BumpHighestModSeq(ctx, r.executor, folderIDs, maxModSeq); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -668,6 +683,7 @@ func (r repo) ReplaceEntries(ctx context.Context, old []folder.Entry, new []fold
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.ReplaceEntries").End()
 
 	return r.inTx(ctx, false, func(tx repo) error {
+		var tombstoned []uuid.UUID
 		for _, ent := range old {
 			stmt := table.FolderEntries.UPDATE().
 				SET(
@@ -677,9 +693,20 @@ func (r repo) ReplaceEntries(ctx context.Context, old []folder.Entry, new []fold
 				WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(ent.FolderID)).
 					AND(table.FolderEntries.MessageID.EQ(sqlite.ULID(ent.MsgID))).
 					AND(table.FolderEntries.DeletedAt.IS_NULL()))
-			if _, err := tx.executor.Exec(ctx, stmt); err != nil {
+			res, err := tx.executor.Exec(ctx, stmt)
+			if err != nil {
 				return err
 			}
+			if n, err := res.RowsAffected(); err == nil && n > 0 {
+				tombstoned = append(tombstoned, ent.FolderID)
+			}
+		}
+
+		// A tombstoned entry is a visible change in its source folder, so MOVE
+		// raises both the source and the target counter. CreateEntry below bumps
+		// the target folders.
+		if err := BumpHighestModSeq(ctx, tx.executor, tombstoned, modSeq); err != nil {
+			return err
 		}
 
 		return tx.CreateEntry(ctx, new...)
@@ -762,6 +789,15 @@ func (r repo) DeleteEntryByIDs(ctx context.Context, folderID uuid.UUID, ids []uu
 		return nil, err
 	}
 
+	// Only a delete that actually affected rows is a change: an idempotent
+	// delete must not inflate HIGHESTMODSEQ, or the client re-fetches and learns
+	// nothing.
+	if len(rows) > 0 {
+		if err := BumpHighestModSeq(ctx, r.executor, []uuid.UUID{folderID}, modSeq); err != nil {
+			return nil, err
+		}
+	}
+
 	return entriesAsModels(rows)
 }
 
@@ -798,6 +834,14 @@ func (r repo) DeleteEntryByRange(ctx context.Context, folderID uuid.UUID, ranges
 			RETURNING(table.FolderEntries.UID)
 		if err := tx.executor.Query(ctx, stmt, &rows); err != nil {
 			return err
+		}
+
+		// Guarded like DeleteEntryByIDs: a range that matched nothing (or only
+		// already-deleted entries) is not a change.
+		if len(rows) > 0 {
+			if err := BumpHighestModSeq(ctx, tx.executor, []uuid.UUID{folderID}, modSeq); err != nil {
+				return err
+			}
 		}
 
 		updated := make(map[uint32]struct{}, len(rows))
@@ -905,6 +949,10 @@ func (r repo) TouchEntries(ctx context.Context, folderID uuid.UUID, ids []uuid.U
 		RETURNING(table.FolderEntries.MessageID, table.FolderEntries.Modseq)
 	if err := r.executor.Query(ctx, stmt, &rows); err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
+	}
+
+	if err := BumpHighestModSeq(ctx, r.executor, []uuid.UUID{folderID}, modSeq); err != nil {
+		return nil, err
 	}
 
 	for _, row := range rows {
