@@ -38,6 +38,7 @@ func (c *Container) CLI() (storagecli.App, error) {
 		Accounts: c.accounts,
 		Folders:  c.folders,
 		Message:  c.message,
+		Quota:    c.quota,
 
 		DB: c.db,
 	}, nil

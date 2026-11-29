@@ -6,6 +6,7 @@ import (
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
+	quotausecase "github.com/foxcpp/maddy-storage/internal/domain/quota/usecase"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 )
 
@@ -15,6 +16,7 @@ type App struct {
 	Accounts accountusecase.Account
 	Folders  folderusecase.Folder
 	Message  messageusecase.Usecase
+	Quota    *quotausecase.Usecase
 
 	DB sqlcommon.DB
 }
@@ -114,6 +116,33 @@ func BuildCommands(provider AppProvider) cli.Commands {
 						},
 					},
 					Action: provider.deleteFolder,
+				},
+			},
+		},
+		{
+			Name:  "quotas",
+			Usage: "Account quota management",
+			Subcommands: []*cli.Command{
+				{
+					Name:      "show",
+					Usage:     "Show effective limits and current usage",
+					Args:      true,
+					ArgsUsage: "<account name>",
+					Action:    provider.showQuota,
+				},
+				{
+					Name:      "set-max-messages",
+					Usage:     "Set the account's message count limit",
+					Args:      true,
+					ArgsUsage: "<account name> <count|default>",
+					Action:    provider.setQuotaMaxMessages,
+				},
+				{
+					Name:      "set-max-total-size",
+					Usage:     "Set the account's total storage limit in bytes",
+					Args:      true,
+					ArgsUsage: "<account name> <bytes|default>",
+					Action:    provider.setQuotaMaxTotalSize,
 				},
 			},
 		},
