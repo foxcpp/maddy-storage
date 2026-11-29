@@ -1487,3 +1487,89 @@ func TestWatcher_Sync_ExpungeSeqNums_PerFolder(t *testing.T) {
 	require.Equal(t, map[uint32]uint32{2: 2, 4: 4}, seqs[small.ID], "ranked within its own folder")
 	require.Equal(t, map[uint32]uint32{7: 7}, seqs[big.ID], "ranked within its own folder")
 }
+
+// mkMessageSized creates a message with a known total_size (bytes).
+func (f *fixture) mkMessageSized(modSeq uint64, totalSize int64) uuid.UUID {
+	f.t.Helper()
+
+	id := uuid.NewV7()
+	now := time.Now()
+	stmt := table.Messages.INSERT(table.Messages.AllColumns).MODEL(model.Messages{
+		ID:              id[:],
+		Date:            now,
+		ReceivedAt:      now,
+		Modseq:          int64(modSeq),
+		CreatedAtModseq: int64(modSeq),
+		TotalSize:       totalSize,
+		CreatedAt:       now.UnixMilli(),
+		UpdatedAt:       now.UnixMilli(),
+		Meta:            []byte("{}"),
+		Content:         []byte("{}"),
+	})
+	_, err := f.db.Exec(f.ctx, stmt)
+	require.NoError(f.t, err)
+
+	return id
+}
+
+func TestEntryTotals(t *testing.T) {
+	f := newFixture(t)
+
+	inbox := f.mkFolder(f.acct, nil, "INBOX")
+	other := f.mkFolder(f.acct, nil, "Other")
+
+	t.Run("empty folders total zero", func(t *testing.T) {
+		count, size, err := f.repo.EntryTotals(f.ctx, []uuid.UUID{inbox.ID})
+		require.NoError(t, err)
+		require.Equal(t, uint32(0), count)
+		require.Equal(t, uint64(0), size)
+	})
+
+	t.Run("no folder ids total zero", func(t *testing.T) {
+		count, size, err := f.repo.EntryTotals(f.ctx, nil)
+		require.NoError(t, err)
+		require.Equal(t, uint32(0), count)
+		require.Equal(t, uint64(0), size)
+	})
+
+	// Two messages in INBOX (100 + 250) and one in Other (400).
+	msgs := []uuid.UUID{
+		f.mkMessageSized(1, 100),
+		f.mkMessageSized(2, 250),
+		f.mkMessageSized(3, 400),
+	}
+	require.NoError(t, f.repo.CreateEntry(f.ctx,
+		folder.NewEntry(inbox.ID, msgs[0], 1, 1, time.Now()),
+		folder.NewEntry(inbox.ID, msgs[1], 2, 2, time.Now()),
+		folder.NewEntry(other.ID, msgs[2], 1, 3, time.Now()),
+	))
+
+	t.Run("counts live entries and sums sizes", func(t *testing.T) {
+		count, size, err := f.repo.EntryTotals(f.ctx, []uuid.UUID{inbox.ID})
+		require.NoError(t, err)
+		require.Equal(t, uint32(2), count)
+		require.Equal(t, uint64(350), size)
+
+		count, size, err = f.repo.EntryTotals(f.ctx, []uuid.UUID{inbox.ID, other.ID})
+		require.NoError(t, err)
+		require.Equal(t, uint32(3), count)
+		require.Equal(t, uint64(750), size)
+	})
+
+	t.Run("soft-deleted entries are excluded", func(t *testing.T) {
+		_, err := f.repo.DeleteEntryByIDs(f.ctx, inbox.ID, []uuid.UUID{msgs[1]}, 10)
+		require.NoError(t, err)
+
+		count, size, err := f.repo.EntryTotals(f.ctx, []uuid.UUID{inbox.ID})
+		require.NoError(t, err)
+		require.Equal(t, uint32(1), count)
+		require.Equal(t, uint64(100), size, "the deleted message's size is no longer counted")
+	})
+
+	t.Run("unknown folder id is zero, not an error", func(t *testing.T) {
+		count, size, err := f.repo.EntryTotals(f.ctx, []uuid.UUID{uuid.NewV7()})
+		require.NoError(t, err)
+		require.Equal(t, uint32(0), count)
+		require.Equal(t, uint64(0), size)
+	})
+}

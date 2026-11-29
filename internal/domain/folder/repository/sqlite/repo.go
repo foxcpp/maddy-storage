@@ -994,6 +994,34 @@ func (r repo) CurrentModSeq(ctx context.Context, folderID uuid.UUID) (folder.Mod
 	}, nil
 }
 
+func (r repo) EntryTotals(ctx context.Context, folderIDs []uuid.UUID) (uint32, uint64, error) {
+	if len(folderIDs) == 0 {
+		return 0, 0, nil
+	}
+
+	var row struct {
+		Count int64 `alias:"totals.count"`
+		Size  int64 `alias:"totals.size"`
+	}
+
+	stmt := j.SELECT(
+		j.COUNT(j.STAR).AS("totals.count"),
+		j.COALESCE(j.SUM(table.Messages.TotalSize), j.Int(0)).AS("totals.size"),
+	).
+		FROM(table.FolderEntries.INNER_JOIN(table.Messages, table.Messages.ID.EQ(table.FolderEntries.MessageID))).
+		WHERE(table.FolderEntries.FolderID.IN(sqlite.ULIDList(folderIDs)...).
+			AND(table.FolderEntries.DeletedAt.IS_NULL()))
+	if err := r.executor.Query(ctx, stmt, &row); err != nil {
+		return 0, 0, storeerrors.InternalError{Reason: fmt.Errorf("failed to count entries for folders: %w", err)}
+	}
+
+	if row.Count < 0 || row.Size < 0 {
+		return 0, 0, storeerrors.InternalError{Reason: fmt.Errorf("negative entry totals: count %d, size %d", row.Count, row.Size)}
+	}
+
+	return uint32(row.Count), uint64(row.Size), nil
+}
+
 func (r repo) Tx(ctx context.Context, readOnly bool, f func(r folder.Repo) error) error {
 	return r.inTx(ctx, readOnly, func(tx repo) error {
 		return f(tx)

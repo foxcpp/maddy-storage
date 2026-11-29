@@ -226,6 +226,12 @@ type Repo interface {
 	DeleteEntryByRange(ctx context.Context, folderID uuid.UUID, ranges Range, returnSeq bool, modSeq ModSeq) ([]Entry, error)
 	TouchEntries(ctx context.Context, folderID uuid.UUID, ids []uuid.UUID, modSeq ModSeq) (map[uuid.UUID]ModSeq, error)
 	CurrentModSeq(ctx context.Context, folderID uuid.UUID) (ModSeqState, error)
+
+	// EntryTotals returns the number of live (not soft-deleted) entries in the
+	// given folders and the sum of their messages' total_size. It runs on the
+	// receiver's transaction, so it can join a caller's write transaction.
+	EntryTotals(ctx context.Context, folderIDs []uuid.UUID) (count uint32, size uint64, err error)
+
 	DeletedEntries(ctx context.Context, folderID uuid.UUID, deletedLt time.Time, limit int) ([]Entry, error)
 
 	// PurgeDeletedEntries permanently removes the tombstones of the given UIDs
