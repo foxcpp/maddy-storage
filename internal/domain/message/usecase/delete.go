@@ -13,6 +13,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	"go.uber.org/zap"
@@ -135,6 +136,42 @@ type DeletedMsg struct {
 	PreviouslyDeleted bool
 }
 
+// releaseUsage subtracts the entries that were just soft-deleted from the
+// account usage counters. It must run inside the transaction that deleted
+// them, and it must only be called with entries that were live until that
+// transaction: releasing an already-released entry would understate usage.
+//
+// The message sizes are read through PartialMsgMinimal, which stays on the
+// messages_metadata_cover index and avoids parsing the metadata columns.
+func (uc *Usecase) releaseUsage(
+	ctx context.Context, repos repos.Repos, accountID uuid.UUID, ent []folder.Entry,
+) error {
+	if len(ent) == 0 {
+		return nil
+	}
+
+	msgIDs := make([]uuid.UUID, len(ent))
+	for i := range ent {
+		msgIDs[i] = ent[i].MsgID
+	}
+
+	msgs, err := repos.Message().GetByIDs(ctx, 0, message.PartialMsgMinimal, msgIDs...)
+	if err != nil {
+		return fmt.Errorf("get deleted message sizes: %w", err)
+	}
+
+	delta := quota.UsageDelta{MessagesCount: uint32(len(ent))}
+	for i := range msgs {
+		delta.StorageBytes += uint64(msgs[i].TotalSize)
+	}
+
+	if err := repos.Quota().RemoveUsage(ctx, accountID, delta); err != nil {
+		return fmt.Errorf("release quota usage: %w", err)
+	}
+
+	return nil
+}
+
 func (uc *Usecase) DeleteByIDs(
 	ctx context.Context, accountID, folderID uuid.UUID,
 	msgIDs []uuid.UUID,
@@ -151,6 +188,15 @@ func (uc *Usecase) DeleteByIDs(
 		if err != nil {
 			return fmt.Errorf("failed to delete %d entries from folder %v: %w", len(msgIDs), folderID, err)
 		}
+
+		// Quota. DeleteEntryByIDs returns only the rows it actually
+		// soft-deleted, so its length is the exact number of entries that
+		// stopped counting. The release must share this transaction, or the
+		// usage counter drifts from the entries it describes.
+		if err := uc.releaseUsage(ctx, repos, accountID, deletedEnts); err != nil {
+			return err
+		}
+
 		for _, ent := range deletedEnts {
 			deleted = append(deleted, DeletedMsg{
 				MsgID:             ent.MsgID,
@@ -365,7 +411,9 @@ func (uc *Usecase) claimAndDeleteBlob(ctx context.Context, id string) (err error
 
 // CleanDanglingMessages removes messages that no folder entry references and
 // reclaims their blobs. The delete is conditional, so a message that gained an
-// entry between the selection and the deletion survives.
+// entry between the selection and the deletion survives. Like CleanDeleted it
+// must not adjust quota usage: the entries were released when they were
+// soft-deleted, before they became dangling.
 func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {
 	msgIDs, err := uc.repos.Message().DanglingMsgIDs(ctx, 1000)
 	if err != nil {
@@ -391,7 +439,9 @@ func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {
 
 // CleanDeleted permanently removes expired soft-deleted entries of one folder
 // and the messages nothing references anymore, then reclaims the blobs of the
-// deleted messages.
+// deleted messages. It must not adjust quota usage: every entry it removes was
+// already released when it was soft-deleted, so adjusting again would
+// double-count.
 func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID uuid.UUID) error {
 	// Entry removal and the message delete share one write transaction on purpose: a
 	// moved message is referenced by both the moved-from and the destination entry,

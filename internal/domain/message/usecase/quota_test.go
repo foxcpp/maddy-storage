@@ -20,6 +20,9 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
+	j "github.com/go-jet/jet/v2/sqlite"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -41,6 +44,7 @@ type quotaFixture struct {
 	uc       messageusecase.Usecase
 	blobs    *storememory.Store
 	acct     *account.Account
+	db       sqlite.DB
 	repos    repos.Container
 	searcher searcher.Searcher
 }
@@ -72,6 +76,7 @@ func newQuotaFixture(t *testing.T, cfg messageusecase.Config) *quotaFixture {
 		uc:       msgUC,
 		blobs:    blobs,
 		acct:     acct,
+		db:       db,
 		repos:    rs,
 		searcher: srch,
 	}
@@ -100,6 +105,37 @@ func (f *quotaFixture) usage() *quota.Usage {
 	usage, err := f.repos.Quota().GetUsage(f.ctx, f.acct.ID)
 	require.NoError(f.t, err)
 	return usage
+}
+
+// inboxID resolves the INBOX folder of the fixture account.
+func (f *quotaFixture) inboxID() uuid.UUID {
+	f.t.Helper()
+
+	inbox, err := f.repos.Folder().GetByPath(f.ctx, f.acct.ID, "INBOX")
+	require.NoError(f.t, err)
+	return inbox.ID
+}
+
+// entryUID reports the IMAP UID the message has in INBOX.
+func (f *quotaFixture) entryUID(msgID uuid.UUID) uint32 {
+	f.t.Helper()
+
+	ents, err := f.repos.Folder().GetEntryByIDs(f.ctx, f.inboxID(), []uuid.UUID{msgID})
+	require.NoError(f.t, err)
+	require.Len(f.t, ents, 1)
+	return ents[0].IMAPUID
+}
+
+// setEntryDeletedAt pretends the entry was soft-deleted long enough ago for
+// CleanDeleted to pick it up.
+func (f *quotaFixture) setEntryDeletedAt(msgID uuid.UUID, at time.Time) {
+	f.t.Helper()
+
+	stmt := table.FolderEntries.UPDATE(table.FolderEntries.DeletedAt).
+		SET(table.FolderEntries.DeletedAt.SET(j.Int64(at.UnixMilli()))).
+		WHERE(table.FolderEntries.MessageID.EQ(sqlite.ULID(msgID)))
+	_, err := f.db.Exec(f.ctx, stmt)
+	require.NoError(f.t, err)
 }
 
 // inboxTotals reports what the folder actually contains, independently of the
