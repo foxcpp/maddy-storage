@@ -47,6 +47,31 @@ func sourceDirname() (string, error) {
 }
 
 func TestImaptestScripted(t *testing.T) {
+	scriptsDir := *imaptestDir
+	if scriptsDir == "" {
+		sourceDir, err := sourceDirname()
+		if err != nil {
+			t.Skip("No imaptest scripted tests dir specified and default dir is unavailable")
+		}
+		scriptsDir = filepath.Join(sourceDir, "imaptest", "tests")
+		_, err = os.Stat(scriptsDir)
+		if err != nil {
+			t.Skip("No imaptest scripted tests dir specified and default dir is unavailable")
+		}
+		t.Log("using default dir:", scriptsDir)
+	}
+	runScriptedDir(t, scriptsDir)
+}
+
+// runScriptedDir runs every scripted imaptest case found in scriptsDir.
+//
+// The imaptest process runs with its working directory set to the per-test
+// directory, which is where it writes its logs. Setting Cmd.Dir rather than
+// calling os.Chdir keeps the parent process's CWD intact, so subtests can
+// stay parallel.
+func runScriptedDir(t *testing.T, scriptsDir string) {
+	t.Helper()
+
 	if *imaptestBinary == "" {
 		imaptestGlobal, err := exec.LookPath("imaptest")
 		if err != nil || imaptestGlobal == "" {
@@ -54,27 +79,14 @@ func TestImaptestScripted(t *testing.T) {
 		}
 		*imaptestBinary = imaptestGlobal
 	}
-	if *imaptestDir == "" {
-		sourceDir, err := sourceDirname()
-		if err != nil {
-			t.Skip("No imaptest scripted tests dir specified and default dir is unavailable")
-		}
-		defaultPath := filepath.Join(sourceDir, "imaptest", "tests")
-		_, err = os.Stat(defaultPath)
-		if err != nil {
-			t.Skip("No imaptest scripted tests dir specified and default dir is unavailable")
-		}
-		t.Log("using default dir:", defaultPath)
-		*imaptestDir = defaultPath
-	}
 
 	var err error
-	*imaptestDir, err = filepath.Abs(*imaptestDir)
+	scriptsDir, err = filepath.Abs(scriptsDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	scriptedFiles, err := os.ReadDir(*imaptestDir)
+	scriptedFiles, err := os.ReadDir(scriptsDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,11 +101,11 @@ func TestImaptestScripted(t *testing.T) {
 			continue
 		}
 
-		mboxPath := filepath.Join(*imaptestDir, file.Name()+".mbox")
+		mboxPath := filepath.Join(scriptsDir, file.Name()+".mbox")
 		_, err := os.Stat(mboxPath)
 		if err != nil {
 			if os.IsNotExist(err) {
-				mboxPath = filepath.Join(*imaptestDir, "default.mbox")
+				mboxPath = filepath.Join(scriptsDir, "default.mbox")
 			} else {
 				t.Fatal(err)
 			}
@@ -101,7 +113,7 @@ func TestImaptestScripted(t *testing.T) {
 
 		tests[file.Name()] = &scriptedTest{
 			Name:     file.Name(),
-			TestFile: filepath.Join(*imaptestDir, file.Name()),
+			TestFile: filepath.Join(scriptsDir, file.Name()),
 			MboxFile: mboxPath,
 		}
 	}
@@ -116,7 +128,7 @@ func TestImaptestScripted(t *testing.T) {
 			if !ok {
 				continue
 			}
-			test.MboxFile = filepath.Join(*imaptestDir, file.Name())
+			test.MboxFile = filepath.Join(scriptsDir, file.Name())
 		}
 	}
 
@@ -134,9 +146,6 @@ func TestImaptestScripted(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := os.Symlink(test.MboxFile, filepath.Join(dir, "test", test.Name+".mbox")); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chdir(dir); err != nil {
 				t.Fatal(err)
 			}
 
@@ -158,6 +167,11 @@ func TestImaptestScripted(t *testing.T) {
 
 			var imaptestOut bytes.Buffer
 			cmd := exec.Command(*imaptestBinary, args...)
+			// imaptest writes its rawlog files into its working directory.
+			// Scope that to the child process instead of calling os.Chdir,
+			// which would change the CWD of the whole test process and race
+			// with the other parallel subtests.
+			cmd.Dir = dir
 			cmd.Stdout = &imaptestOut
 			cmd.Stderr = utils.TestLogWriter(t, "imaptest")
 			t.Log("running", cmd.Path, cmd.Args)
