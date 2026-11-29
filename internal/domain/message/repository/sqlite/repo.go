@@ -285,28 +285,36 @@ func (r repo) DeleteUnreferencedByIDs(ctx context.Context, ids ...uuid.UUID) ([]
 	return deleted, nil
 }
 
-// lockMsgs sets newModSeq for messages having modseq <= modSeqLe and returns
-// their previous modseqs. Messages that did not pass the check are not present
-// in the result.
-func (r repo) lockMsgs(ctx context.Context, ids []uuid.UUID, modSeqLe, newModSeq folder.ModSeq) (map[uuid.UUID]folder.ModSeq, error) {
+// lockMsgs sets newModSeq for messages passing the guard and returns their
+// previous modseqs, plus the ids the guard rejected in input order.
+//
+// A nil modSeqLe means there is no guard: every message is accepted and
+// nothing is rejected.
+func (r repo) lockMsgs(ctx context.Context, ids []uuid.UUID, modSeqLe *folder.ModSeq, newModSeq folder.ModSeq) (map[uuid.UUID]folder.ModSeq, []uuid.UUID, error) {
 	prev := make(map[uuid.UUID]folder.ModSeq, len(ids))
 	if len(ids) == 0 {
-		return prev, nil
+		return prev, nil, nil
+	}
+
+	// A nil guard must not add any modseq condition: a guessed value would
+	// silently lock or reject messages that should not be touched.
+	where := table.Messages.ID.IN(sqlite.ULIDList(ids)...)
+	if modSeqLe != nil {
+		where = where.AND(table.Messages.Modseq.LT_EQ(j.Int(int64(*modSeqLe))))
 	}
 
 	var dtos []model.Messages
 	sel := j.SELECT(table.Messages.ID, table.Messages.Modseq).
 		FROM(table.Messages).
-		WHERE(table.Messages.ID.IN(sqlite.ULIDList(ids)...).
-			AND(table.Messages.Modseq.LT_EQ(j.Int(int64(modSeqLe)))))
+		WHERE(where)
 	if err := r.executor.Query(ctx, sel, &dtos); err != nil {
-		return nil, storeerrors.InternalError{Reason: err}
+		return nil, nil, storeerrors.InternalError{Reason: err}
 	}
 	prevAll := make(map[uuid.UUID]folder.ModSeq, len(dtos))
 	for _, d := range dtos {
 		id, err := sqlite.UUIDFromBlob(d.ID)
 		if err != nil {
-			return nil, storeerrors.InternalError{Reason: err}
+			return nil, nil, storeerrors.InternalError{Reason: err}
 		}
 		prevAll[id] = folder.ModSeq(d.Modseq)
 	}
@@ -317,35 +325,58 @@ func (r repo) lockMsgs(ctx context.Context, ids []uuid.UUID, modSeqLe, newModSeq
 			table.Messages.Modseq.SET(j.Int(int64(newModSeq))),
 			table.Messages.UpdatedAt.SET(j.Int64(time.Now().UnixMilli())),
 		).
-		WHERE(table.Messages.ID.IN(sqlite.ULIDList(ids)...).
-			AND(table.Messages.Modseq.LT_EQ(j.Int(int64(modSeqLe))))).
+		WHERE(where).
 		RETURNING(table.Messages.ID)
 	if err := r.executor.Query(ctx, upd, &dtos); err != nil {
-		return nil, storeerrors.InternalError{Reason: fmt.Errorf("update modseq: %w", err)}
+		return nil, nil, storeerrors.InternalError{Reason: fmt.Errorf("update modseq: %w", err)}
 	}
 	for _, d := range dtos {
 		id, err := sqlite.UUIDFromBlob(d.ID)
 		if err != nil {
-			return nil, storeerrors.InternalError{Reason: err}
+			return nil, nil, storeerrors.InternalError{Reason: err}
 		}
 		prev[id] = prevAll[id]
 	}
 
-	return prev, nil
+	// Ids the guard kept out of prev. Walking the input slice (not the map)
+	// makes MODIFIED stable and predictable for the caller.
+	var rejected []uuid.UUID
+	if modSeqLe != nil {
+		seen := make(map[uuid.UUID]struct{}, len(ids))
+		for _, id := range ids {
+			if _, ok := prev[id]; ok {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			rejected = append(rejected, id)
+		}
+	}
+
+	return prev, rejected, nil
 }
 
-func (r repo) AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[uuid.UUID]message.MsgFlags, error) {
+func (r repo) AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe *folder.ModSeq, newModSeq folder.ModSeq) (message.FlagResult, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.AddFlags").End()
 
-	changed := make(map[uuid.UUID]message.MsgFlags, len(ids))
-	if len(ids) == 0 || len(flags) == 0 {
-		return changed, nil
+	res := message.FlagResult{Changed: make(map[uuid.UUID]message.MsgFlags, len(ids))}
+	if len(ids) == 0 {
+		return res, nil
 	}
 
 	err := r.inTx(ctx, func(tx repo) error {
-		locked, err := tx.lockMsgs(ctx, ids, modSeqLe, newModSeq)
+		locked, rejected, err := tx.lockMsgs(ctx, ids, modSeqLe, newModSeq)
 		if err != nil {
 			return err
+		}
+		res.Rejected = rejected
+
+		// An empty flag list changes no flags, but the guard still had to be
+		// evaluated: the caller needs the rejected ids for MODIFIED.
+		if len(flags) == 0 {
+			return nil
 		}
 
 		var changedIDs []uuid.UUID
@@ -364,7 +395,7 @@ func (r repo) AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, mod
 			return storeerrors.InternalError{Reason: fmt.Errorf("select flags: %w", err)}
 		}
 		for _, id := range changedIDs {
-			changed[id] = message.MsgFlags{
+			res.Changed[id] = message.MsgFlags{
 				ID:             id,
 				Flags:          allFlags[id],
 				ModSeq:         newModSeq,
@@ -374,25 +405,26 @@ func (r repo) AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, mod
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return message.FlagResult{}, err
 	}
 
-	return changed, nil
+	return res, nil
 }
 
-func (r repo) ReplaceFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[uuid.UUID]message.MsgFlags, error) {
+func (r repo) ReplaceFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe *folder.ModSeq, newModSeq folder.ModSeq) (message.FlagResult, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.ReplaceFlags").End()
 
-	changed := make(map[uuid.UUID]message.MsgFlags, len(ids))
+	res := message.FlagResult{Changed: make(map[uuid.UUID]message.MsgFlags, len(ids))}
 	if len(ids) == 0 {
-		return changed, nil
+		return res, nil
 	}
 
 	err := r.inTx(ctx, func(tx repo) error {
-		locked, err := tx.lockMsgs(ctx, ids, modSeqLe, newModSeq)
+		locked, rejected, err := tx.lockMsgs(ctx, ids, modSeqLe, newModSeq)
 		if err != nil {
 			return err
 		}
+		res.Rejected = rejected
 		if len(locked) == 0 {
 			return nil
 		}
@@ -413,7 +445,7 @@ func (r repo) ReplaceFlags(ctx context.Context, ids []uuid.UUID, flags []string,
 				return storeerrors.InternalError{Reason: fmt.Errorf("create flags: %w", err)}
 			}
 
-			changed[id] = message.MsgFlags{
+			res.Changed[id] = message.MsgFlags{
 				ID:             id,
 				Flags:          flags,
 				ModSeq:         newModSeq,
@@ -423,26 +455,30 @@ func (r repo) ReplaceFlags(ctx context.Context, ids []uuid.UUID, flags []string,
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return message.FlagResult{}, err
 	}
 
-	return changed, nil
+	return res, nil
 }
 
-func (r repo) DeleteFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[uuid.UUID]message.MsgFlags, error) {
+func (r repo) DeleteFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe *folder.ModSeq, newModSeq folder.ModSeq) (message.FlagResult, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.DeleteFlags").End()
 
-	changed := make(map[uuid.UUID]message.MsgFlags, len(ids))
-	if len(ids) == 0 || len(flags) == 0 {
-		return changed, nil
+	res := message.FlagResult{Changed: make(map[uuid.UUID]message.MsgFlags, len(ids))}
+	if len(ids) == 0 {
+		return res, nil
 	}
 
 	err := r.inTx(ctx, func(tx repo) error {
-		locked, err := tx.lockMsgs(ctx, ids, modSeqLe, newModSeq)
+		locked, rejected, err := tx.lockMsgs(ctx, ids, modSeqLe, newModSeq)
 		if err != nil {
 			return err
 		}
-		if len(locked) == 0 {
+		res.Rejected = rejected
+
+		// An empty flag list deletes nothing, but the guard still had to be
+		// evaluated: the caller needs the rejected ids for MODIFIED.
+		if len(locked) == 0 || len(flags) == 0 {
 			return nil
 		}
 
@@ -479,7 +515,7 @@ func (r repo) DeleteFlags(ctx context.Context, ids []uuid.UUID, flags []string, 
 			return storeerrors.InternalError{Reason: fmt.Errorf("select flags: %w", err)}
 		}
 		for _, id := range changedIDs {
-			changed[id] = message.MsgFlags{
+			res.Changed[id] = message.MsgFlags{
 				ID:             id,
 				Flags:          allFlags[id],
 				ModSeq:         newModSeq,
@@ -489,10 +525,10 @@ func (r repo) DeleteFlags(ctx context.Context, ids []uuid.UUID, flags []string, 
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return message.FlagResult{}, err
 	}
 
-	return changed, nil
+	return res, nil
 }
 
 func (r repo) TouchMsgs(ctx context.Context, ids []uuid.UUID, newModSeq folder.ModSeq) error {

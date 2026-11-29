@@ -355,9 +355,11 @@ func TestMessage_AddFlags(t *testing.T) {
 	// pad out updated_at that is restricted to milliseconds
 	time.Sleep(2 * time.Millisecond)
 
-	changed, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{string(imap.FlagFlagged), string(imap.FlagSeen)}, 3, 7)
+	guard := folder.ModSeq(3)
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{string(imap.FlagFlagged), string(imap.FlagSeen)}, &guard, 7)
 	require.NoError(t, err)
 
+	changed := res.Changed
 	require.Len(t, changed, 1)
 	require.Equal(t, message.MsgFlags{
 		ID:             m.ID,
@@ -378,9 +380,10 @@ func TestMessage_AddFlagsAlreadyPresentIsNoChange(t *testing.T) {
 
 	m := f.store(withFlags(string(imap.FlagSeen)))
 
-	changed, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{string(imap.FlagSeen)}, 1, 2)
+	guard := folder.ModSeq(1)
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{string(imap.FlagSeen)}, &guard, 2)
 	require.NoError(t, err)
-	require.Empty(t, changed)
+	require.Empty(t, res.Changed)
 }
 
 func TestMessage_AddFlagsModSeqGuard(t *testing.T) {
@@ -389,9 +392,11 @@ func TestMessage_AddFlagsModSeqGuard(t *testing.T) {
 	old := f.store(withModSeq(2))
 	fresh := f.store(withModSeq(9))
 
-	changed, err := f.repo.AddFlags(f.ctx, []uuid.UUID{old.ID, fresh.ID}, []string{"x"}, 5, 10)
+	guard := folder.ModSeq(5)
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{old.ID, fresh.ID}, []string{"x"}, &guard, 10)
 	require.NoError(t, err)
 
+	changed := res.Changed
 	require.Len(t, changed, 1)
 	require.Contains(t, changed, old.ID)
 	require.Equal(t, []string{"x"}, f.flagsOf(old.ID))
@@ -405,9 +410,11 @@ func TestMessage_ReplaceFlags(t *testing.T) {
 	m := f.store(withModSeq(3), withFlags("a", "b"))
 	guarded := f.store(withModSeq(9), withFlags("keep"))
 
-	changed, err := f.repo.ReplaceFlags(f.ctx, []uuid.UUID{m.ID, guarded.ID}, []string{"b", "c"}, 5, 10)
+	guard := folder.ModSeq(5)
+	res, err := f.repo.ReplaceFlags(f.ctx, []uuid.UUID{m.ID, guarded.ID}, []string{"b", "c"}, &guard, 10)
 	require.NoError(t, err)
 
+	changed := res.Changed
 	require.Len(t, changed, 1)
 	require.Equal(t, message.MsgFlags{
 		ID:             m.ID,
@@ -427,9 +434,11 @@ func TestMessage_DeleteFlags(t *testing.T) {
 
 	m := f.store(withModSeq(3), withFlags("a", "b", "c"))
 
-	changed, err := f.repo.DeleteFlags(f.ctx, []uuid.UUID{m.ID}, []string{"a", "c", "nonexistent"}, 3, 8)
+	guard := folder.ModSeq(3)
+	res, err := f.repo.DeleteFlags(f.ctx, []uuid.UUID{m.ID}, []string{"a", "c", "nonexistent"}, &guard, 8)
 	require.NoError(t, err)
 
+	changed := res.Changed
 	require.Len(t, changed, 1)
 	require.Equal(t, []string{"b"}, changed[m.ID].Flags)
 	require.Equal(t, folder.ModSeq(8), changed[m.ID].ModSeq)
@@ -444,9 +453,10 @@ func TestMessage_DeleteFlagsNothingToDeleteIsNoChange(t *testing.T) {
 
 	m := f.store(withFlags("a"))
 
-	changed, err := f.repo.DeleteFlags(f.ctx, []uuid.UUID{m.ID}, []string{"zzz"}, 1, 2)
+	guard := folder.ModSeq(1)
+	res, err := f.repo.DeleteFlags(f.ctx, []uuid.UUID{m.ID}, []string{"zzz"}, &guard, 2)
 	require.NoError(t, err)
-	require.Empty(t, changed)
+	require.Empty(t, res.Changed)
 }
 
 func TestMessage_DeleteFlagsModSeqGuard(t *testing.T) {
@@ -454,10 +464,11 @@ func TestMessage_DeleteFlagsModSeqGuard(t *testing.T) {
 
 	guarded := f.store(withModSeq(9), withFlags("a", "b"))
 
-	changed, err := f.repo.DeleteFlags(f.ctx, []uuid.UUID{guarded.ID}, []string{"a"}, 5, 10)
+	guard := folder.ModSeq(5)
+	res, err := f.repo.DeleteFlags(f.ctx, []uuid.UUID{guarded.ID}, []string{"a"}, &guard, 10)
 	require.NoError(t, err)
 
-	require.Empty(t, changed)
+	require.Empty(t, res.Changed)
 	require.Equal(t, []string{"a", "b"}, f.flagsOf(guarded.ID), "flags of a message that failed the modseq check must stay")
 	require.Equal(t, folder.ModSeq(9), f.get(guarded.ID).ModSeq)
 }
@@ -837,13 +848,14 @@ func TestMessage_FlagOpsWithEmptyFlagListAreNoop(t *testing.T) {
 
 	m := f.store(withFlags("a"))
 
-	changed, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, nil, 1, 2)
+	guard := folder.ModSeq(1)
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, nil, &guard, 2)
 	require.NoError(t, err)
-	require.Empty(t, changed)
+	require.Empty(t, res.Changed)
 
-	changed, err = f.repo.DeleteFlags(f.ctx, []uuid.UUID{m.ID}, nil, 1, 2)
+	res, err = f.repo.DeleteFlags(f.ctx, []uuid.UUID{m.ID}, nil, &guard, 2)
 	require.NoError(t, err)
-	require.Empty(t, changed)
+	require.Empty(t, res.Changed)
 
 	require.Equal(t, []string{"a"}, f.flagsOf(m.ID))
 }
@@ -853,8 +865,65 @@ func TestMessage_ReplaceFlagsWithEmptyListClearsFlags(t *testing.T) {
 
 	m := f.store(withFlags("a"))
 
-	_, err := f.repo.ReplaceFlags(f.ctx, []uuid.UUID{m.ID}, nil, 1, 2)
+	guard := folder.ModSeq(1)
+	_, err := f.repo.ReplaceFlags(f.ctx, []uuid.UUID{m.ID}, nil, &guard, 2)
 	require.NoError(t, err)
 
 	require.Empty(t, f.flagsOf(m.ID))
+}
+
+func TestMessage_AddFlagsReportsRejected(t *testing.T) {
+	f := newFixture(t)
+
+	old := f.store(withModSeq(2))
+	fresh := f.store(withModSeq(9))
+
+	guard := folder.ModSeq(5)
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{old.ID, fresh.ID}, []string{"x"}, &guard, 10)
+	require.NoError(t, err)
+
+	require.Contains(t, res.Changed, old.ID)
+	require.Equal(t, []uuid.UUID{fresh.ID}, res.Rejected)
+	require.Equal(t, folder.ModSeq(9), f.get(fresh.ID).ModSeq, "rejected message must keep its modseq")
+	require.Empty(t, f.flagsOf(fresh.ID))
+}
+
+func TestMessage_ZeroGuardRejectsExisting(t *testing.T) {
+	f := newFixture(t)
+
+	m := f.store(withModSeq(1))
+
+	guard := folder.ModSeq(0)
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{"x"}, &guard, 5)
+	require.NoError(t, err)
+
+	require.Empty(t, res.Changed)
+	require.Equal(t, []uuid.UUID{m.ID}, res.Rejected)
+	require.Equal(t, folder.ModSeq(1), f.get(m.ID).ModSeq)
+	require.Empty(t, f.flagsOf(m.ID))
+}
+
+func TestMessage_NilGuardAppliesChange(t *testing.T) {
+	f := newFixture(t)
+
+	m := f.store(withModSeq(9))
+
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{"x"}, nil, 10)
+	require.NoError(t, err)
+
+	require.Contains(t, res.Changed, m.ID)
+	require.Empty(t, res.Rejected)
+}
+
+func TestMessage_EmptyFlagListStillReportsRejected(t *testing.T) {
+	f := newFixture(t)
+
+	fresh := f.store(withModSeq(9))
+
+	guard := folder.ModSeq(5)
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{fresh.ID}, nil, &guard, 10)
+	require.NoError(t, err)
+
+	require.Empty(t, res.Changed)
+	require.Equal(t, []uuid.UUID{fresh.ID}, res.Rejected)
 }

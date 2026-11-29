@@ -29,7 +29,7 @@ type UpdatedMessage struct {
 //
 // It has the shape of a method expression on message.Repo (e.g.
 // message.Repo.AddFlags) with the receiver as the first parameter.
-type flagRepoFunc func(message.Repo, context.Context, []uuid.UUID, []string, folder.ModSeq, folder.ModSeq) (map[uuid.UUID]message.MsgFlags, error)
+type flagRepoFunc func(message.Repo, context.Context, []uuid.UUID, []string, *folder.ModSeq, folder.ModSeq) (message.FlagResult, error)
 
 // modSeqTx runs f in a transaction, so that the modseq returned by NextModSeq
 // commits together with the write it orders.
@@ -55,7 +55,7 @@ func (uc *Usecase) AddFlagsByIDs(
 	flags []string,
 ) error {
 	return uc.modSeqTx(ctx, accountID, func(ctx context.Context, r repos.Repos, modSeq folder.ModSeq) error {
-		_, err := r.Message().AddFlags(ctx, ids, flags, modSeq, modSeq)
+		_, err := r.Message().AddFlags(ctx, ids, flags, &modSeq, modSeq)
 		return err
 	})
 }
@@ -65,7 +65,7 @@ func (uc *Usecase) SetFlagsByIDs(
 	flags []string,
 ) error {
 	return uc.modSeqTx(ctx, accountID, func(ctx context.Context, r repos.Repos, modSeq folder.ModSeq) error {
-		_, err := r.Message().ReplaceFlags(ctx, ids, flags, modSeq, modSeq)
+		_, err := r.Message().ReplaceFlags(ctx, ids, flags, &modSeq, modSeq)
 		return err
 	})
 }
@@ -75,7 +75,7 @@ func (uc *Usecase) DeleteFlagsByIDs(
 	flags []string,
 ) error {
 	return uc.modSeqTx(ctx, accountID, func(ctx context.Context, r repos.Repos, modSeq folder.ModSeq) error {
-		_, err := r.Message().DeleteFlags(ctx, ids, flags, modSeq, modSeq)
+		_, err := r.Message().DeleteFlags(ctx, ids, flags, &modSeq, modSeq)
 		return err
 	})
 }
@@ -142,13 +142,13 @@ func (uc *Usecase) flagOp(
 			entByID[ent.MsgID] = &ent
 		}
 
-		updatesMap, err := repoFunc(r.Message(), ctx, ids, flags, modSeqLe, modSeq)
+		updatesMap, err := repoFunc(r.Message(), ctx, ids, flags, &modSeqLe, modSeq)
 		if err != nil {
 			return err
 		}
 
-		updates = make([]UpdatedMessage, 0, len(updatesMap))
-		for msgID, flags := range updatesMap {
+		updates = make([]UpdatedMessage, 0, len(updatesMap.Changed))
+		for msgID, flags := range updatesMap.Changed {
 			log.Debug("updated flags",
 				zap.Stringer("msg_id", msgID),
 				zap.Uint64("modseq", uint64(modSeq)),

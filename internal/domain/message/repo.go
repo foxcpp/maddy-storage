@@ -18,6 +18,16 @@ type MsgFlags struct {
 	PreviousModSeq folder.ModSeq
 }
 
+// FlagResult reports the outcome of a flag change.
+//
+// Changed contains the messages that were actually modified. Rejected lists
+// the ids that did not pass the UNCHANGEDSINCE guard, in input order, so that
+// the caller can report them in a MODIFIED response (RFC 7162 §3.1.3).
+type FlagResult struct {
+	Changed  map[uuid.UUID]MsgFlags
+	Rejected []uuid.UUID
+}
+
 type Repo interface {
 	GetByID(ctx context.Context, partial PartialMsgMask, id uuid.UUID) (*Msg, error)
 	GetByIDs(ctx context.Context, modSeqGt folder.ModSeq, partial PartialMsgMask, ids ...uuid.UUID) ([]Msg, error)
@@ -33,9 +43,9 @@ type Repo interface {
 	// a live folder entry destroys data for every other folder referencing it.
 	DeleteUnreferencedByIDs(ctx context.Context, ids ...uuid.UUID) ([]uuid.UUID, error)
 
-	AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[uuid.UUID]MsgFlags, error)
-	ReplaceFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[uuid.UUID]MsgFlags, error)
-	DeleteFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[uuid.UUID]MsgFlags, error)
+	AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe *folder.ModSeq, newModSeq folder.ModSeq) (FlagResult, error)
+	ReplaceFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe *folder.ModSeq, newModSeq folder.ModSeq) (FlagResult, error)
+	DeleteFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe *folder.ModSeq, newModSeq folder.ModSeq) (FlagResult, error)
 
 	TouchMsgs(ctx context.Context, ids []uuid.UUID, newModSeq folder.ModSeq) error
 
