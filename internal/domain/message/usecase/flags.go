@@ -23,6 +23,16 @@ type UpdatedMessage struct {
 	HadParallelChanges bool
 }
 
+// FlagChangeResult reports the outcome of a flag change.
+//
+// Rejected lists the messages the UNCHANGEDSINCE guard kept out, with both the
+// UID and the seqnum populated: a sequence STORE reports the seqnums in
+// MODIFIED, a UID STORE reports the UIDs (RFC 7162 §3.1.3).
+type FlagChangeResult struct {
+	Updated  []UpdatedMessage
+	Rejected []UpdatedMessage
+}
+
 // flagRepoFunc applies a flag change to the messages. It receives the
 // transaction-scoped repository so that the modseq allocated for the change
 // commits together with the change itself.
@@ -55,7 +65,7 @@ func (uc *Usecase) AddFlagsByIDs(
 	flags []string,
 ) error {
 	return uc.modSeqTx(ctx, accountID, func(ctx context.Context, r repos.Repos, modSeq folder.ModSeq) error {
-		_, err := r.Message().AddFlags(ctx, ids, flags, &modSeq, modSeq)
+		_, err := r.Message().AddFlags(ctx, ids, flags, nil, modSeq)
 		return err
 	})
 }
@@ -65,7 +75,7 @@ func (uc *Usecase) SetFlagsByIDs(
 	flags []string,
 ) error {
 	return uc.modSeqTx(ctx, accountID, func(ctx context.Context, r repos.Repos, modSeq folder.ModSeq) error {
-		_, err := r.Message().ReplaceFlags(ctx, ids, flags, &modSeq, modSeq)
+		_, err := r.Message().ReplaceFlags(ctx, ids, flags, nil, modSeq)
 		return err
 	})
 }
@@ -75,15 +85,15 @@ func (uc *Usecase) DeleteFlagsByIDs(
 	flags []string,
 ) error {
 	return uc.modSeqTx(ctx, accountID, func(ctx context.Context, r repos.Repos, modSeq folder.ModSeq) error {
-		_, err := r.Message().DeleteFlags(ctx, ids, flags, &modSeq, modSeq)
+		_, err := r.Message().DeleteFlags(ctx, ids, flags, nil, modSeq)
 		return err
 	})
 }
 
 func (uc *Usecase) AddFlags(
 	ctx context.Context, accountID, folderID uuid.UUID, numIDs folder.Range,
-	flags []string, modSeqLe folder.ModSeq, returnSeq bool,
-) ([]UpdatedMessage, error) {
+	flags []string, modSeqLe *folder.ModSeq, returnSeq bool,
+) (FlagChangeResult, error) {
 	return uc.flagOp(
 		ctx, accountID, folderID, numIDs,
 		flags, modSeqLe, returnSeq,
@@ -93,8 +103,8 @@ func (uc *Usecase) AddFlags(
 
 func (uc *Usecase) SetFlags(
 	ctx context.Context, accountID, folderID uuid.UUID, numIDs folder.Range,
-	flags []string, modSeqLe folder.ModSeq, returnSeq bool,
-) ([]UpdatedMessage, error) {
+	flags []string, modSeqLe *folder.ModSeq, returnSeq bool,
+) (FlagChangeResult, error) {
 	return uc.flagOp(
 		ctx, accountID, folderID, numIDs,
 		flags, modSeqLe, returnSeq,
@@ -104,8 +114,8 @@ func (uc *Usecase) SetFlags(
 
 func (uc *Usecase) DeleteFlags(
 	ctx context.Context, accountID, folderID uuid.UUID, numIDs folder.Range,
-	flags []string, modSeqLe folder.ModSeq, returnSeq bool,
-) ([]UpdatedMessage, error) {
+	flags []string, modSeqLe *folder.ModSeq, returnSeq bool,
+) (FlagChangeResult, error) {
 	return uc.flagOp(
 		ctx, accountID, folderID, numIDs,
 		flags, modSeqLe, returnSeq,
@@ -115,21 +125,17 @@ func (uc *Usecase) DeleteFlags(
 
 func (uc *Usecase) flagOp(
 	ctx context.Context, accountID, folderID uuid.UUID, numIDs folder.Range,
-	flags []string, modSeqLe folder.ModSeq, returnSeq bool,
+	flags []string, modSeqLe *folder.ModSeq, returnSeq bool,
 	repoFunc flagRepoFunc,
-) ([]UpdatedMessage, error) {
+) (FlagChangeResult, error) {
 	log := contextlib.Logger(ctx)
 
-	var updates []UpdatedMessage
+	var res FlagChangeResult
 
 	// The entries are resolved inside the transaction as well: their seqnums
 	// must be consistent with the modseq and with the flag change that are
 	// being committed together.
 	err := uc.modSeqTx(ctx, accountID, func(ctx context.Context, r repos.Repos, modSeq folder.ModSeq) error {
-		if modSeqLe == 0 {
-			modSeqLe = modSeq
-		}
-
 		entries, err := r.Folder().GetEntryByRange(ctx, folderID, numIDs, returnSeq)
 		if err != nil {
 			return err
@@ -142,18 +148,18 @@ func (uc *Usecase) flagOp(
 			entByID[ent.MsgID] = &ent
 		}
 
-		updatesMap, err := repoFunc(r.Message(), ctx, ids, flags, &modSeqLe, modSeq)
+		updatesMap, err := repoFunc(r.Message(), ctx, ids, flags, modSeqLe, modSeq)
 		if err != nil {
 			return err
 		}
 
-		updates = make([]UpdatedMessage, 0, len(updatesMap.Changed))
+		res.Updated = make([]UpdatedMessage, 0, len(updatesMap.Changed))
 		for msgID, flags := range updatesMap.Changed {
 			log.Debug("updated flags",
 				zap.Stringer("msg_id", msgID),
 				zap.Uint64("modseq", uint64(modSeq)),
 				zap.Strings("flags", flags.Flags))
-			updates = append(updates, UpdatedMessage{
+			res.Updated = append(res.Updated, UpdatedMessage{
 				MsgID: msgID,
 				UID:   entByID[msgID].IMAPUID,
 				Seq:   entByID[msgID].SeqNum,
@@ -162,11 +168,27 @@ func (uc *Usecase) flagOp(
 			})
 		}
 
+		// A rejected message outside the resolved range cannot be named to the
+		// client, so it is left out: naming it would need a sequence number the
+		// range never produced.
+		res.Rejected = make([]UpdatedMessage, 0, len(updatesMap.Rejected))
+		for _, msgID := range updatesMap.Rejected {
+			ent := entByID[msgID]
+			if ent == nil {
+				continue
+			}
+			res.Rejected = append(res.Rejected, UpdatedMessage{
+				MsgID: msgID,
+				UID:   ent.IMAPUID,
+				Seq:   ent.SeqNum,
+			})
+		}
+
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return FlagChangeResult{}, err
 	}
 
-	return updates, nil
+	return res, nil
 }
