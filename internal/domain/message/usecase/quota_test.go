@@ -13,6 +13,7 @@ import (
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	searchersqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
@@ -35,12 +36,13 @@ func quotaBody(n int) string {
 }
 
 type quotaFixture struct {
-	t     *testing.T
-	ctx   context.Context
-	uc    messageusecase.Usecase
-	blobs *storememory.Store
-	acct  *account.Account
-	repos repos.Container
+	t        *testing.T
+	ctx      context.Context
+	uc       messageusecase.Usecase
+	blobs    *storememory.Store
+	acct     *account.Account
+	repos    repos.Container
+	searcher searcher.Searcher
 }
 
 func newQuotaFixture(t *testing.T, cfg messageusecase.Config) *quotaFixture {
@@ -49,6 +51,7 @@ func newQuotaFixture(t *testing.T, cfg messageusecase.Config) *quotaFixture {
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	blobs := storememory.New()
 	db, rs := testrepos.Sqlite(t)
+	srch := searchersqlite.New(db, searchersqlite.Cfg{})
 
 	acctUC := accountusecase.NewAccount(accountusecase.Cfg{}, rs, accountusecase.StubAuth{})
 	acct, err := acctUC.Create(ctx, "quota-test")
@@ -64,12 +67,13 @@ func newQuotaFixture(t *testing.T, cfg messageusecase.Config) *quotaFixture {
 	require.NoError(t, err)
 
 	return &quotaFixture{
-		t:     t,
-		ctx:   ctx,
-		uc:    msgUC,
-		blobs: blobs,
-		acct:  acct,
-		repos: rs,
+		t:        t,
+		ctx:      ctx,
+		uc:       msgUC,
+		blobs:    blobs,
+		acct:     acct,
+		repos:    rs,
+		searcher: srch,
 	}
 }
 

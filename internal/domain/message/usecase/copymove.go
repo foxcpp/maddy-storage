@@ -9,6 +9,7 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	"go.uber.org/zap"
@@ -113,12 +114,53 @@ func (uc *Usecase) Copy(ctx context.Context, accountID uuid.UUID, ids folder.Ran
 
 		log.Debug("created target entries", zap.Stringers("entries", targetEntries))
 
-		// 3. Message.Create
+		// 3. Quota. Only the messages that actually survived the consistency
+		// check are copied, so only they may be charged. The reservation and
+		// the insert must share this transaction, or a failure leaves usage
+		// charged for a copy that never happened.
+		overrides, err := repos.Quota().GetAccountQuota(ctx, accountID)
+		if err != nil {
+			return fmt.Errorf("get account quota: %w", err)
+		}
+		eff := overrides.Effective(uc.cfg.DefaultQuotas)
+
+		copied := make(map[uuid.UUID]struct{}, len(targetEntries))
+		for _, e := range targetEntries {
+			copied[e.MsgID] = struct{}{}
+		}
+
+		var delta quota.UsageDelta
+		for i := range msgs {
+			if _, ok := copied[msgs[i].ID]; !ok {
+				continue
+			}
+			if eff.MaxMessageSize != 0 && msgs[i].TotalSize > eff.MaxMessageSize {
+				return fmt.Errorf("message size %d exceeds limit %d: %w",
+					msgs[i].TotalSize, eff.MaxMessageSize, ErrMessageTooLarge)
+			}
+			delta.MessagesCount++
+			delta.StorageBytes += uint64(msgs[i].TotalSize)
+		}
+
+		if delta.MessagesCount != 0 {
+			ok, err := repos.Quota().TryAddUsage(ctx, accountID, delta, uc.cfg.DefaultQuotas)
+			if err != nil {
+				return fmt.Errorf("add quota usage: %w", err)
+			}
+			if !ok {
+				return fmt.Errorf("copy would exceed account quota: %w", ErrQuotaExceeded)
+			}
+		}
+
+		// CONSISTENCY: Might create dangling messages if next operation fails, will be GC'ed later.
+		// TODO: Might create messages that include missing external parts. Need to figure out
+		// a way to defend against it.
+		// 4. Message.Create
 		if err := repos.Message().Create(ctx, msgs...); err != nil {
 			return err
 		}
 
-		// 4. CreateEntry
+		// 5. CreateEntry
 		if err := repos.Folder().CreateEntry(ctx, targetEntries...); err != nil {
 			return err
 		}
