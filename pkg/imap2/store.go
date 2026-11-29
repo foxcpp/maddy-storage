@@ -48,14 +48,10 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 	if err != nil {
 		return nil, s.asIMAPError(err)
 	}
-	var modSeqLe folder.ModSeq
-	if options.UnchangedSince != nil && *options.UnchangedSince != 0 {
-		modSeqLe = folder.ModSeq(*options.UnchangedSince)
-	}
-
 	var guard *folder.ModSeq
-	if modSeqLe != 0 {
-		guard = &modSeqLe
+	if options.UnchangedSince != nil {
+		le := folder.ModSeq(*options.UnchangedSince)
+		guard = &le
 	}
 
 	var (
@@ -80,31 +76,35 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 
 	hasNewFlags := false
 	for _, upd := range upds.Updated {
-		needUpdate := false
-		if upd.PreviousAt > s.mbox.At.CreatesAt {
-			// Message changed between last synchronization
-			// produce update anyway.
-			needUpdate = true
-		} else {
-			needUpdate = !flags.Silent
-		}
-
-		if !needUpdate {
-			continue
-		}
-
+		// Record the skip for every changed message, not only for the ones
+		// answered here: a .SILENT store must not be re-reported by the Poll
+		// that follows the command, and that Poll cannot tell an answered
+		// update from a suppressed one.
+		//
 		// Prevent Poll, Idle from duplicating our update
 		// TODO: Consider just always sending UID and relying on
 		// Poll to generate updates. This will reduce duplicated code
 		// including flag update handling.
 		s.mbox.SkipFlagUpdateUntil[upd.UID] = upd.At
 
+		needUpdate := !flags.Silent ||
+			s.condStoreEnabled() ||
+			upd.PreviousAt > s.mbox.At.CreatesAt
+
+		if !needUpdate {
+			continue
+		}
+
 		msgW := w.CreateMessage(upd.Seq)
 		if !numIDs.SeqNum {
 			msgW.WriteUID(imap.UID(upd.UID))
 		}
-		msgW.WriteFlags(stringListAsFlags(upd.Flags))
-		// TODO: Write ModSeq
+		if s.condStoreEnabled() {
+			msgW.WriteModSeq(uint64(upd.At))
+		}
+		if !flags.Silent || !s.condStoreEnabled() {
+			msgW.WriteFlags(stringListAsFlags(upd.Flags))
+		}
 		if err := msgW.Close(); err != nil {
 			return nil, s.asIMAPError(err)
 		}
@@ -122,5 +122,34 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		// TODO(go-imap): needs a way to write FLAGS update.
 	}
 
-	return nil, nil
+	// STORE $ resolves to the saved SEARCHRES set; the rejection set must be
+	// reported in the same kind the client used, so resolve it here too.
+	effNumSet := numSet
+	if imap.IsSearchRes(effNumSet) {
+		effNumSet = s.mbox.SavedSearchResult
+	}
+
+	var modified imap.NumSet
+	if len(upds.Rejected) > 0 {
+		switch effNumSet.(type) {
+		case imap.SeqSet:
+			set := imap.SeqSet{}
+			for _, r := range upds.Rejected {
+				if r.Seq != 0 {
+					set.AddNum(r.Seq)
+				}
+			}
+			modified = set
+		case imap.UIDSet:
+			set := imap.UIDSet{}
+			for _, r := range upds.Rejected {
+				if r.UID != 0 {
+					set.AddNum(imap.UID(r.UID))
+				}
+			}
+			modified = set
+		}
+	}
+
+	return &imap.StoreData{Modified: modified}, nil
 }

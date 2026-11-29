@@ -485,3 +485,207 @@ func TestCondStoreSearchPlainHasNoTrailer(t *testing.T) {
 	require.NotContains(t, line, "MODSEQ")
 	c.ExpectOK()
 }
+
+const condStoreStoreMsg = `From: user@domain.org
+Date: Sat, 24 Mar 2007 23:00:00 +0200
+Message-Id: <1@domain.org>
+Mime-Version: 1.0
+Content-Type: text/plain
+
+Body.
+`
+
+// appendMessages appends msgs copies of the fixture message to INBOX on c.
+func appendMessages(t *testing.T, c *utils.Conn, msgs int) {
+	t.Helper()
+
+	msg := utils.CRLF(condStoreStoreMsg)
+	for i := 0; i < msgs; i++ {
+		c.Writeln(fmt.Sprintf(`. APPEND "INBOX" "22-Feb-2008 17:06:23 +0300" {%d+}`, len(msg)))
+		c.Writeln(msg)
+		c.ExpectOK()
+	}
+}
+
+// selectInbox selects INBOX on c, consuming the responses up to and including
+// the tagged OK, and returns the reported EXISTS count. CONDSTORE is enabled
+// for the session when condStore is set.
+func selectInbox(t *testing.T, c *utils.Conn, condStore bool) uint32 {
+	t.Helper()
+
+	cmd := ". SELECT inbox"
+	if condStore {
+		cmd += " (CONDSTORE)"
+	}
+	c.Writeln(cmd)
+
+	exists, _, _ := drainUntilOK(c)
+	return exists
+}
+
+// condStoreStoreConn starts a server with msgs INBOX messages and returns a
+// connection that has the mailbox selected.
+func condStoreStoreConn(t *testing.T, msgs int, condStore bool) *utils.Conn {
+	t.Helper()
+
+	s := utils.TestServer(t)
+	s.Run()
+
+	username, password := s.Account()
+
+	c := s.Conn()
+	c.ExpectPattern(`\* *`)
+	c.Login(username, password)
+	appendMessages(t, c, msgs)
+	require.EqualValues(t, msgs, selectInbox(t, c, condStore))
+
+	return c
+}
+
+// fetchModSeqOf reads message seq's modseq with FETCH.
+func fetchModSeqOf(t *testing.T, c *utils.Conn, seq int) uint64 {
+	t.Helper()
+
+	c.Writeln(fmt.Sprintf(". FETCH %d MODSEQ", seq))
+	line := c.ExpectPattern(`\* * FETCH (MODSEQ (*))`)
+	c.ExpectOK()
+
+	var gotSeq int
+	var modSeq uint64
+	_, err := fmt.Sscanf(line, "* %d FETCH (MODSEQ (%d))", &gotSeq, &modSeq)
+	require.NoError(t, err, "unexpected FETCH line %q", line)
+	require.Equal(t, seq, gotSeq)
+
+	return modSeq
+}
+
+func TestCondStoreStoreUnchangedSinceZeroRejects(t *testing.T) {
+	c := condStoreStoreConn(t, 1, true)
+
+	before := fetchModSeqOf(t, c, 1)
+
+	c.Writeln(". STORE 1 (UNCHANGEDSINCE 0) +FLAGS (\\Seen)")
+	c.ExpectPattern(`\. OK \[MODIFIED 1\] *`)
+
+	// The rejected change must leave both the flags and the modseq alone.
+	c.Writeln(". FETCH 1 (FLAGS MODSEQ)")
+	line := c.ExpectPattern(`\* 1 FETCH (*`)
+	c.ExpectOK()
+	require.NotContains(t, line, `\Seen`, "the rejected flag must not be applied")
+	require.Contains(t, line, fmt.Sprintf("MODSEQ (%d)", before),
+		"a rejected change must not advance the modseq")
+}
+
+func TestCondStoreStoreStaleGuardAfterChange(t *testing.T) {
+	c := condStoreStoreConn(t, 1, true)
+
+	stale := fetchModSeqOf(t, c, 1)
+
+	// Advance the message past the captured modseq, so reusing it as the guard
+	// rejects the change.
+	c.Writeln(". STORE 1 +FLAGS.SILENT (\\Flagged)")
+	c.ExpectPattern(`\* 1 FETCH (*MODSEQ*`)
+	c.ExpectOK()
+
+	c.Writeln(fmt.Sprintf(". STORE 1 (UNCHANGEDSINCE %d) +FLAGS (\\Draft)", stale))
+	c.ExpectPattern(`\. OK \[MODIFIED 1\] *`)
+}
+
+func TestCondStoreStoreSilentGuardedStillReportsModSeq(t *testing.T) {
+	c := condStoreStoreConn(t, 1, true)
+
+	c.Writeln(". STORE 1 (UNCHANGEDSINCE 0) +FLAGS.SILENT (\\Seen)") // rejected: no fetch
+	c.ExpectPattern(`\. OK \[MODIFIED 1\] *`)
+
+	c.Writeln(". STORE 1 (UNCHANGEDSINCE 1) +FLAGS.SILENT (\\Seen)") // accepted
+	line := c.ExpectPattern(`\* 1 FETCH (*`)
+	require.Contains(t, line, "MODSEQ")
+	require.NotContains(t, line, "FLAGS")
+	c.ExpectOK()
+}
+
+func TestCondStoreStoreUidModifiedListsUIDs(t *testing.T) {
+	c := condStoreStoreConn(t, 3, true)
+
+	// UID STORE reports the rejected messages by UID, not by seqnum.
+	c.Writeln(". UID STORE 1:3 (UNCHANGEDSINCE 0) +FLAGS.SILENT (\\Answered)")
+	c.ExpectPattern(`\. OK \[MODIFIED 1:3\] *`)
+}
+
+func TestCondStoreStorePartialRejection(t *testing.T) {
+	c := condStoreStoreConn(t, 3, true)
+
+	// APPEND assigned the modseqs 1, 2, 3. Each of these stores advances the
+	// message it names and emits an untagged FETCH because CONDSTORE is
+	// enabled, so consume them before the assertions below.
+	c.Writeln(". STORE 1 +FLAGS.SILENT (\\Flagged)")
+	c.ExpectPattern(`\* 1 FETCH (*MODSEQ*`)
+	c.ExpectOK()
+
+	c.Writeln(". STORE 3 +FLAGS.SILENT (\\Flagged)")
+	c.ExpectPattern(`\* 3 FETCH (*MODSEQ*`)
+	c.ExpectOK()
+
+	// Messages 1 and 3 are now stale, message 2 is still at modseq 3.
+	c.Writeln(". STORE 1:3 (UNCHANGEDSINCE 3) +FLAGS.SILENT (\\Draft)")
+	line := c.ExpectPattern(`\* 2 FETCH (*`)
+	require.Contains(t, line, "MODSEQ")
+	require.NotContains(t, line, "FLAGS")
+	// MODIFIED names the two stale messages, by seqnum.
+	c.ExpectPattern(`\. OK \[MODIFIED 1,3\] *`)
+}
+
+func TestCondStorePlainStoreNoModSeq(t *testing.T) {
+	c := condStoreStoreConn(t, 1, false)
+
+	c.Writeln(". STORE 1 +FLAGS (\\Seen)")
+	line := c.ExpectPattern(`\* 1 FETCH (FLAGS (*))`)
+	require.NotContains(t, line, "MODSEQ")
+	c.ExpectOK()
+}
+
+func TestCondStoreSilentStoreIsSilent(t *testing.T) {
+	c := condStoreStoreConn(t, 1, false)
+
+	c.Writeln(". STORE 1 +FLAGS.SILENT (\\Seen)")
+	// No untagged FETCH at all: the very next line must be the tagged OK.
+	c.ExpectPattern(`\. OK *`)
+}
+
+// TestCondStoreSilentStoreReportsConcurrentChange covers the exception to
+// .SILENT: a message that changed under the client's feet since the snapshot
+// must still be reported. On a non-CONDSTORE connection the response carries
+// FLAGS and no MODSEQ.
+func TestCondStoreSilentStoreReportsConcurrentChange(t *testing.T) {
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+
+	// A selects first, so its snapshot predates B's change.
+	cA := s.Conn()
+	defer cA.Close()
+	cA.ExpectPattern(`\* *`)
+	cA.Login(username, password)
+	appendMessages(t, cA, 1)
+	require.EqualValues(t, 1, selectInbox(t, cA, false))
+
+	cB := s.Conn()
+	defer cB.Close()
+	cB.ExpectPattern(`\* *`)
+	cB.Login(username, password)
+	require.EqualValues(t, 1, selectInbox(t, cB, false))
+
+	cB.Writeln(". STORE 1 +FLAGS (\\Seen)")
+	cB.ExpectPattern(`\* 1 FETCH (*`)
+	cB.ExpectOK()
+
+	// A's silent store must still report the message, with B's change visible.
+	cA.Writeln(". STORE 1 +FLAGS.SILENT (\\Flagged)")
+	line := cA.ExpectPattern(`\* 1 FETCH (*`)
+	cA.ExpectOK()
+	require.Contains(t, line, "FLAGS")
+	require.Contains(t, line, `\Seen`, "the concurrent change must be reported")
+	require.NotContains(t, line, "MODSEQ", "CONDSTORE is not enabled on this connection")
+}

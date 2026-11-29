@@ -165,6 +165,10 @@ func (uc *Usecase) flagOp(
 				Seq:   entByID[msgID].SeqNum,
 				Flags: flags.Flags,
 				At:    flags.ModSeq,
+				// PreviousAt is the modseq the message carried before this
+				// change. The adapter compares it with the session's snapshot
+				// to detect a message that changed under the client's feet.
+				PreviousAt: flags.PreviousModSeq,
 			})
 		}
 

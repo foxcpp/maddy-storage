@@ -73,6 +73,36 @@ body
 	require.Empty(t, flagsOf(t, &uc, ctx, acct.ID, created), "flags must be untouched")
 }
 
+func TestFlags_UpdatedMessageReportsPreviousModSeq(t *testing.T) {
+	uc, blobs, acct := initMessageTestUsecase(t)
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+
+	created := createTestMessage(t, &uc, blobs, ctx, acct.ID, `From: a@b
+Subject: s
+
+body
+`, nil)
+
+	// First change: the message starts at the creation modseq and picks up a
+	// new one here.
+	first, err := uc.AddFlags(ctx, acct.ID, created.Folder.ID, rangeOf(t, &uc, ctx, created), []string{"$one"}, nil, true)
+	require.NoError(t, err)
+	require.Len(t, first.Updated, 1)
+	firstModSeq := first.Updated[0].At
+	require.NotZero(t, firstModSeq)
+
+	// Second change must report the modseq the message carried BEFORE it,
+	// which is what the adapter compares with the session snapshot to notice
+	// a message that changed under the client's feet.
+	second, err := uc.AddFlags(ctx, acct.ID, created.Folder.ID, rangeOf(t, &uc, ctx, created), []string{"$two"}, nil, true)
+	require.NoError(t, err)
+	require.Len(t, second.Updated, 1)
+	require.Equal(t, firstModSeq, second.Updated[0].PreviousAt,
+		"PreviousAt must be the modseq from before this change, not zero")
+	require.NotEqual(t, second.Updated[0].At, second.Updated[0].PreviousAt,
+		"a real change must advance the modseq")
+}
+
 func TestFlags_NilGuardAppliesChange(t *testing.T) {
 	uc, blobs, acct := initMessageTestUsecase(t)
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
