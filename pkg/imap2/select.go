@@ -97,7 +97,7 @@ func (s *session) Select(mailbox string, options *imap.SelectOptions) (*imap.Sel
 
 	// TODO: Use read-only flag for optimizations.
 
-	return &imap.SelectData{
+	data := &imap.SelectData{
 		Flags:          stringListAsFlags(folderFlags),
 		PermanentFlags: stringListAsFlags(append(folderFlags, `\*`)),
 		NumMessages:    info.Msgs,
@@ -109,7 +109,14 @@ func (s *session) Select(mailbox string, options *imap.SelectOptions) (*imap.Sel
 			Delim:   rune(folder.PathSeparator[0]),
 			Mailbox: info.Folder.Path,
 		},
-	}, nil
+	}
+
+	// NoModSeq is deliberately left false: this storage always has modseq data.
+	if s.condStoreEnabled() && info.IMAP != nil {
+		data.HighestModSeq = uint64(info.IMAP.HighestModSeq)
+	}
+
+	return data, nil
 }
 
 func (s *session) Unselect() error {

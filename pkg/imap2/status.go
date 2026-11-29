@@ -64,8 +64,8 @@ func (s *session) Status(mailbox string, options *imap.StatusOptions) (*imap.Sta
 	if options.Size {
 		data.Size = &info.Size
 	}
-	if options.HighestModSeq {
-		data.HighestModSeq = uint64(info.ModSeq.CreatesAt)
+	if options.HighestModSeq && info.IMAP != nil {
+		data.HighestModSeq = uint64(info.IMAP.HighestModSeq)
 	}
 
 	return data, nil
