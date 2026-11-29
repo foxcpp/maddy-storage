@@ -87,9 +87,15 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		// including flag update handling.
 		s.mbox.SkipFlagUpdateUntil[upd.UID] = upd.At
 
+		// A message is reported even under .SILENT when it changed concurrently,
+		// i.e. when its pre-change modseq is newer than the last flag-change
+		// snapshot this session took. At.CreatesAt is the message-creation cursor
+		// and never moves on a flag change, so it cannot express this;
+		// At.UpdatesAt (the MAX(messages.modseq) flag-change cursor) is the right
+		// one.
 		needUpdate := !flags.Silent ||
 			s.condStoreEnabled() ||
-			upd.PreviousAt > s.mbox.At.CreatesAt
+			upd.PreviousAt > s.mbox.At.UpdatesAt
 
 		if !needUpdate {
 			continue

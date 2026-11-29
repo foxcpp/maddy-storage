@@ -702,6 +702,32 @@ func TestCondStoreSilentStoreIsSilent(t *testing.T) {
 	c.ExpectPattern(`\. OK *`)
 }
 
+// TestCondStoreSilentStoreIsSilentOnPlainConnection covers the second .SILENT in
+// a row: a message that was already flag-changed by this session must not be
+// re-reported. Regression guard for comparing the concurrent-change cursor
+// against the message-creation cursor, which never advances on a flag change
+// and so made every previously-changed message look concurrently changed.
+func TestCondStoreSilentStoreIsSilentOnPlainConnection(t *testing.T) {
+	c := condStoreStoreConn(t, 2, false)
+
+	// The non-silent store must change a flag, otherwise the message's modseq
+	// stays at its creation value and the bug does not reproduce.
+	c.Writeln(". STORE 1 +FLAGS (\\Flagged)")
+	first, err := c.Readln()
+	require.NoError(t, err)
+	require.Contains(t, first, "FETCH")
+	require.Contains(t, first, `\Flagged`)
+	c.ExpectOK()
+
+	c.Writeln(". STORE 1 +FLAGS.SILENT (\\Seen)")
+	line, err := c.Readln()
+	require.NoError(t, err)
+	require.NotContains(t, line, "FETCH", "a plain .SILENT store must not leak an untagged FETCH: %q", line)
+	// The next line is the tagged completion, so there was no untagged FETCH
+	// in between to consume.
+	require.Contains(t, line, ". OK")
+}
+
 // TestCondStoreSilentStoreReportsConcurrentChange covers the exception to
 // .SILENT: a message that changed under the client's feet since the snapshot
 // must still be reported. On a non-CONDSTORE connection the response carries
