@@ -300,6 +300,10 @@ func joinConds(ctx context.Context, filter *searcher.Cond, seqNumColumn j.Column
 	if filter.SizeLt != 0 {
 		res = append(res, table.Messages.TotalSize.LT(j.Int(int64(filter.SizeLt))))
 	}
+	if filter.ModSeqGte != 0 {
+		res = append(res, j.IntExp(j.Func("max", table.FolderEntries.Modseq, table.Messages.Modseq)).
+			GT_EQ(j.Int(int64(filter.ModSeqGte))))
+	}
 
 	if filter.Flag != nil {
 		hasRecent, otherFlags := recent.FilterRecentFlag(filter.Flag)
@@ -376,7 +380,8 @@ func condNeedsMessages(cond *searcher.Cond) bool {
 	if !cond.SentAfter.IsZero() || !cond.SentBefore.IsZero() ||
 		!cond.ReceivedAfter.IsZero() || !cond.ReceivedBefore.IsZero() ||
 		!cond.UpdatedGt.IsZero() || !cond.UpdatedLt.IsZero() ||
-		cond.SizeGt != 0 || cond.SizeLt != 0 {
+		cond.SizeGt != 0 || cond.SizeLt != 0 ||
+		cond.ModSeqGte != 0 {
 		return true
 	}
 

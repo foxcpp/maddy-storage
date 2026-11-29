@@ -103,7 +103,7 @@ func Match(ctx context.Context, ent *FoundMsg, m *message.Msg, openPart FuncOpen
 	if !timeInRange(m.UpdatedAt, cond.UpdatedGt, cond.UpdatedLt, false) {
 		return false, nil
 	}
-	if !valInRange(ent.ModSeq, cond.ModSeqGt, cond.ModSeqLt) {
+	if cond.ModSeqGte != 0 && ent.ModSeq < cond.ModSeqGte {
 		return false, nil
 	}
 	if !valInRange(m.TotalSize, cond.SizeGt, cond.SizeLt) {

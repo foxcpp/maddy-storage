@@ -24,8 +24,7 @@ type Cond struct {
 	ReceivedDateOnly bool // ignore timezone and time
 	UpdatedGt        time.Time
 	UpdatedLt        time.Time
-	ModSeqGt         folder.ModSeq
-	ModSeqLt         folder.ModSeq
+	ModSeqGte        folder.ModSeq
 
 	Header       []HeaderField // Matches root part header.
 	InHeaderBody []string      // Matches any part.

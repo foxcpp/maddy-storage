@@ -107,7 +107,7 @@ func (s *session) criteriaAsSearcherCond(criteria *imap.SearchCriteria) (cond *s
 	}
 
 	if modSeq := criteria.ModSeq; modSeq != nil {
-		cond.ModSeqGt = folder.ModSeq(modSeq.ModSeq)
+		cond.ModSeqGte = folder.ModSeq(modSeq.ModSeq)
 	}
 
 	return cond, hasModSeq || criteria.ModSeq != nil, nil
@@ -176,6 +176,13 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 			}
 			data.All = set
 		}
+	}
+
+	// RFC 7162 §3.1.6: the trailer is reported only for a SEARCH that carried a
+	// MODSEQ key, and only when something matched (the fork omits it for a zero
+	// result, so no extra check is needed here).
+	if hasModSeq {
+		data.ModSeq = uint64(result.MaxModSeq)
 	}
 
 	if options.ReturnSave {

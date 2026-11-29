@@ -120,7 +120,7 @@ func TestCriteriaAsSearcherCondScalarFields(t *testing.T) {
 
 	require.Equal(t, uint32(100), cond.SizeGt)
 	require.Equal(t, uint32(200), cond.SizeLt)
-	require.Equal(t, folder.ModSeq(42), cond.ModSeqGt)
+	require.Equal(t, folder.ModSeq(42), cond.ModSeqGte)
 }
 
 func TestCriteriaAsSearcherCondNumericIDs(t *testing.T) {

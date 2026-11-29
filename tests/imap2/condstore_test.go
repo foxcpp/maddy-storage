@@ -2,6 +2,7 @@ package imap2
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -272,6 +273,176 @@ Body.
 	line, err := c.Readln()
 	require.NoError(t, err)
 	require.Contains(t, line, "FLAGS")
+	require.NotContains(t, line, "MODSEQ")
+	c.ExpectOK()
+}
+
+// condStoreSearchFixture starts a server with three INBOX messages and makes
+// their modseqs distinguishable with explicit STOREs (APPEND alone assigns no
+// value a test can predict). Only message 2 ends up \Flagged, so a FLAGGED
+// filter narrows the expectation to one message independently of MODSEQ.
+// Returned map is keyed by sequence number.
+func condStoreSearchFixture(t *testing.T) (*utils.Conn, map[uint32]uint64) {
+	t.Helper()
+
+	s := utils.TestServer(t)
+	s.Run()
+
+	username, password := s.Account()
+
+	c := s.Conn()
+	c.ExpectPattern(`\* *`)
+	c.Login(username, password)
+
+	msg := utils.CRLF(`From: user@domain.org
+Date: Sat, 24 Mar 2007 23:00:00 +0200
+Message-Id: <1@domain.org>
+Mime-Version: 1.0
+Content-Type: text/plain
+
+Body.
+`)
+	for i := 0; i < 3; i++ {
+		c.Writeln(fmt.Sprintf(`. APPEND "INBOX" "22-Feb-2008 17:06:23 +0300" {%d+}`, len(msg)))
+		c.Writeln(msg)
+		c.ExpectOK()
+	}
+
+	// CONDSTORE SELECT: consume the lines explicitly. ExpectSelectResults
+	// reads LIST where the server writes HIGHESTMODSEQ.
+	c.Writeln(". SELECT inbox (CONDSTORE)")
+	c.ExpectPattern(`\* 3 EXISTS`)
+	c.ExpectPattern(`\* * RECENT`)
+	c.ExpectPattern(`\* OK \[UIDVALIDITY *\] *`)
+	c.ExpectPattern(`\* OK \[UIDNEXT *\] *`)
+	c.ExpectPattern(`\* FLAGS \(*\)`)
+	c.ExpectPattern(`\* OK \[PERMANENTFLAGS \(*\)\] *`)
+	c.ExpectPattern(`\* OK \[HIGHESTMODSEQ *\] *`)
+	c.ExpectPattern(`\* LIST () "/" INBOX`)
+	c.ExpectOK()
+
+	// A flag change bumps the modseq of exactly the message it names, giving
+	// each message a higher modseq than its APPEND assigned. Consume the
+	// unsolicited FETCH so it cannot be mistaken for a later response.
+	store := func(seq int) {
+		c.Writeln(fmt.Sprintf(". STORE %d +FLAGS (\\Seen)", seq))
+		for {
+			line, err := c.Readln()
+			require.NoError(t, err)
+			if strings.HasPrefix(line, ". ") {
+				break
+			}
+		}
+	}
+	store(1)
+	store(3)
+	store(2)
+
+	c.Writeln(". STORE 2 +FLAGS (\\Flagged)")
+	c.ExpectPattern(`\* 2 FETCH (*`)
+	c.ExpectOK()
+
+	return c, fetchModSeqs(t, c, "1:*")
+}
+
+// fetchModSeqs reads * n FETCH (MODSEQ (m)) lines and returns them keyed by
+// sequence number.
+func fetchModSeqs(t *testing.T, c *utils.Conn, numSet string) map[uint32]uint64 {
+	t.Helper()
+
+	c.Writeln(". FETCH " + numSet + " MODSEQ")
+	modSeqs := map[uint32]uint64{}
+	for {
+		line, err := c.Readln()
+		require.NoError(t, err)
+		if strings.HasPrefix(line, ". ") {
+			require.Contains(t, line, "OK")
+			break
+		}
+
+		var seq uint32
+		var modSeq uint64
+		_, err = fmt.Sscanf(line, "* %d FETCH (MODSEQ (%d))", &seq, &modSeq)
+		require.NoError(t, err, "unexpected FETCH line %q", line)
+		modSeqs[seq] = modSeq
+	}
+
+	require.Len(t, modSeqs, 3)
+	return modSeqs
+}
+
+func TestCondStoreSearchModSeqFiltersInclusively(t *testing.T) {
+	c, modSeqs := condStoreSearchFixture(t)
+
+	// The three messages carry distinct modseqs, so the bound alone can select
+	// a subset: message 2 is the highest and message 1 the lowest.
+	m1, m2 := modSeqs[1], modSeqs[2]
+	require.Less(t, m1, m2, "fixture must make the modseqs distinguishable")
+
+	t.Run("OnlyTheFlaggedMessageMatches", func(t *testing.T) {
+		c.Writeln(fmt.Sprintf(". SEARCH MODSEQ %d FLAGGED", m1))
+		line := c.ExpectPattern(`\* SEARCH *`)
+		require.Equal(t, fmt.Sprintf("* SEARCH 2 (MODSEQ %d)", m2), line,
+			"one match and the highest modseq among the matches as the trailer")
+		c.ExpectOK()
+	})
+
+	t.Run("BoundIsInclusive", func(t *testing.T) {
+		// Message 2's own modseq must still admit it: RFC 7162 §3.1.5 says
+		// "equal to or greater than", not strictly greater.
+		c.Writeln(fmt.Sprintf(". SEARCH MODSEQ %d FLAGGED", m2))
+		line := c.ExpectPattern(`\* SEARCH *`)
+		require.Equal(t, fmt.Sprintf("* SEARCH 2 (MODSEQ %d)", m2), line)
+		c.ExpectOK()
+	})
+
+	t.Run("BoundAboveEveryMatchIsExcluded", func(t *testing.T) {
+		c.Writeln(fmt.Sprintf(". SEARCH MODSEQ %d FLAGGED", m2+1))
+		// An empty result carries no trailer.
+		c.ExpectPattern(`\* SEARCH`)
+		c.ExpectOK()
+	})
+
+	t.Run("FilterIsIndependentOfFlags", func(t *testing.T) {
+		// Without FLAGGED the bound selects by modseq alone. Use the middle
+		// modseq so the expected set is a real subset of more than one message.
+		bound := modSeqs[3]
+		var want []uint32
+		var wantMax uint64
+		for seq, ms := range modSeqs {
+			if ms >= bound {
+				want = append(want, seq)
+				wantMax = max(wantMax, ms)
+			}
+		}
+		slices.Sort(want)
+		require.Len(t, want, 2, "bound must split the three messages")
+
+		c.Writeln(fmt.Sprintf(". SEARCH MODSEQ %d", bound))
+		line := c.ExpectPattern(`\* SEARCH *`)
+		require.Equal(t, fmt.Sprintf("* SEARCH %d %d (MODSEQ %d)", want[0], want[1], wantMax), line)
+		c.ExpectOK()
+	})
+}
+
+func TestCondStoreSearchNoMatchNoTrailer(t *testing.T) {
+	c, _ := condStoreSearchFixture(t)
+
+	c.Writeln(". SEARCH MODSEQ 999999999 FLAGGED")
+	c.ExpectPattern(`\* SEARCH`)
+	c.ExpectOK()
+}
+
+func TestCondStoreSearchPlainHasNoTrailer(t *testing.T) {
+	c, _ := condStoreSearchFixture(t)
+
+	// A SEARCH without a MODSEQ key must produce no (MODSEQ ...) trailer even
+	// though matches exist.
+	c.Writeln(". SEARCH FLAGGED")
+	line, err := c.Readln()
+	require.NoError(t, err)
+	require.Contains(t, line, `* SEARCH`)
+	require.Contains(t, line, " 2", "the FLAGGED message must match")
 	require.NotContains(t, line, "MODSEQ")
 	c.ExpectOK()
 }

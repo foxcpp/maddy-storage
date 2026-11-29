@@ -441,6 +441,56 @@ func TestSearch_SizeConds(t *testing.T) {
 	require.Equal(t, []uint32{2}, f.inboxUIDs(searcher.Cond{SizeGt: 10, SizeLt: 30}))
 }
 
+func TestSearch_ModSeqGteFiltersMessages(t *testing.T) {
+	f := newFixture(t, searchersql.Cfg{})
+
+	// Effective modseq is max(messages.modseq, folder_entries.modseq).
+	id5 := f.add(f.inbox, 1, msgModSeq(5), entModSeq(1))
+	id7 := f.add(f.inbox, 2, msgModSeq(7), entModSeq(1))
+	id9 := f.add(f.inbox, 3, msgModSeq(9), entModSeq(1))
+
+	res := f.search(&searcher.Cond{ModSeqGte: 7}, searcher.Opts{ReturnAll: true, ReturnCount: true})
+	require.Len(t, res.All, 2, "only messages at or above 7")
+	require.Equal(t, id7, res.All[0].MessageID)
+	require.Equal(t, id9, res.All[1].MessageID)
+	require.NotContains(t, []uuid.UUID{res.All[0].MessageID, res.All[1].MessageID}, id5)
+	require.Equal(t, uint32(2), res.Count, "Count must agree with the filtered set")
+}
+
+func TestSearch_ModSeqGteIsInclusive(t *testing.T) {
+	f := newFixture(t, searchersql.Cfg{})
+
+	id7 := f.add(f.inbox, 1, msgModSeq(7))
+
+	res := f.search(&searcher.Cond{ModSeqGte: 7}, searcher.Opts{ReturnAll: true})
+	require.Len(t, res.All, 1, "a message exactly on the bound must match")
+	require.Equal(t, id7, res.All[0].MessageID)
+}
+
+func TestSearch_ModSeqGteUsesMaxOfBothColumns(t *testing.T) {
+	f := newFixture(t, searchersql.Cfg{})
+
+	// The entry carries the higher modseq: a flag change bumps folder_entries
+	// while messages.modseq stays lower. The filter must use the max.
+	idEnt := f.add(f.inbox, 1, msgModSeq(2), entModSeq(9))
+
+	res := f.search(&searcher.Cond{ModSeqGte: 5}, searcher.Opts{ReturnAll: true})
+	require.Len(t, res.All, 1, "entry modseq 9 dominates message modseq 2")
+	require.Equal(t, idEnt, res.All[0].MessageID)
+}
+
+func TestSearch_ModSeqGteKeepsMaxModSeqAggregate(t *testing.T) {
+	f := newFixture(t, searchersql.Cfg{})
+
+	f.add(f.inbox, 1, msgModSeq(5))
+	f.add(f.inbox, 2, msgModSeq(8))
+	f.add(f.inbox, 3, msgModSeq(12))
+
+	res := f.search(&searcher.Cond{ModSeqGte: 8}, searcher.Opts{ReturnModSeq: true, ReturnCount: true})
+	require.Equal(t, uint32(2), res.Count)
+	require.Equal(t, folder.ModSeq(12), res.MaxModSeq, "max among matches, not the mailbox maximum")
+}
+
 func TestSearch_Flags(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
