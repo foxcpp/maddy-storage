@@ -12,6 +12,8 @@ import (
 	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	messagesqlite "github.com/foxcpp/maddy-storage/internal/domain/message/repository/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/domain/quota"
+	quotasqlite "github.com/foxcpp/maddy-storage/internal/domain/quota/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
@@ -25,6 +27,7 @@ type sqliteRepos struct {
 	imapFolders folder.IMAPRepo
 	message     message.Repo
 	changeLog   changelog.Repo
+	quota       quota.Repo
 }
 
 type sqliteTx struct {
@@ -67,6 +70,13 @@ func (s sqliteTx) ChangeLog() changelog.Repo {
 	return s.changeLog
 }
 
+func (s sqliteTx) Quota() quota.Repo {
+	if s.quota == nil {
+		s.quota = quotasqlite.NewTx(s.tx)
+	}
+	return s.quota
+}
+
 type Container struct {
 	sqliteRepos
 
@@ -93,6 +103,8 @@ func (s Container) ChangeLog() changelog.Repo {
 	return s.changeLog
 }
 
+func (s Container) Quota() quota.Repo { return s.quota }
+
 func (s Container) Tx(ctx context.Context, opts *repos.TxOptions, f func(context.Context, repos.Repos) error) error {
 	isolation := sql.LevelReadCommitted
 	if opts != nil && opts.Isolation != 0 {
@@ -113,6 +125,7 @@ func New(_ ReposConfig, db sqlite.DB) repos.Container {
 			imapFolders: foldersqlite.NewIMAP(db),
 			message:     messagesqlite.New(db),
 			changeLog:   changelogsqlite.New(db),
+			quota:       quotasqlite.New(db),
 		},
 		DB: db,
 	}
@@ -125,6 +138,7 @@ func NewDirect(
 	imapFolders folder.IMAPRepo,
 	message message.Repo,
 	changeLog changelog.Repo,
+	quota quota.Repo,
 ) repos.Container {
 	return &Container{
 		sqliteRepos: sqliteRepos{
@@ -133,6 +147,7 @@ func NewDirect(
 			imapFolders: imapFolders,
 			message:     message,
 			changeLog:   changeLog,
+			quota:       quota,
 		},
 		DB: db,
 	}
