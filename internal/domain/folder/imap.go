@@ -13,9 +13,10 @@ func (m ModSeq) String() string {
 }
 
 type IMAPFolder struct {
-	ID          uuid.UUID
-	UIDNext     uint32
-	UIDValidity uint32
+	ID            uuid.UUID
+	UIDNext       uint32
+	UIDValidity   uint32
+	HighestModSeq ModSeq
 }
 
 type IMAPRepo interface {

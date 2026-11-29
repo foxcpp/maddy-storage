@@ -8,7 +8,8 @@
 package model
 
 type ImapFolders struct {
-	FolderID    []byte `sql:"primary_key"`
-	UIDValidity int64
-	UIDNext     int64
+	FolderID      []byte `sql:"primary_key"`
+	UIDValidity   int64
+	UIDNext       int64
+	HighestModseq int64
 }

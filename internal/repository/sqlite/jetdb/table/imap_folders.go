@@ -17,9 +17,10 @@ type imapFoldersTable struct {
 	sqlite.Table
 
 	// Columns
-	FolderID    sqlite.ColumnBlob
-	UIDValidity sqlite.ColumnInteger
-	UIDNext     sqlite.ColumnInteger
+	FolderID      sqlite.ColumnBlob
+	UIDValidity   sqlite.ColumnInteger
+	UIDNext       sqlite.ColumnInteger
+	HighestModseq sqlite.ColumnInteger
 
 	AllColumns     sqlite.ColumnList
 	MutableColumns sqlite.ColumnList
@@ -61,21 +62,23 @@ func newImapFoldersTable(schemaName, tableName, alias string) *ImapFoldersTable 
 
 func newImapFoldersTableImpl(schemaName, tableName, alias string) imapFoldersTable {
 	var (
-		FolderIDColumn    = sqlite.BlobColumn("folder_id")
-		UIDValidityColumn = sqlite.IntegerColumn("uid_validity")
-		UIDNextColumn     = sqlite.IntegerColumn("uid_next")
-		allColumns        = sqlite.ColumnList{FolderIDColumn, UIDValidityColumn, UIDNextColumn}
-		mutableColumns    = sqlite.ColumnList{UIDValidityColumn, UIDNextColumn}
-		defaultColumns    = sqlite.ColumnList{UIDValidityColumn, UIDNextColumn}
+		FolderIDColumn      = sqlite.BlobColumn("folder_id")
+		UIDValidityColumn   = sqlite.IntegerColumn("uid_validity")
+		UIDNextColumn       = sqlite.IntegerColumn("uid_next")
+		HighestModseqColumn = sqlite.IntegerColumn("highest_modseq")
+		allColumns          = sqlite.ColumnList{FolderIDColumn, UIDValidityColumn, UIDNextColumn, HighestModseqColumn}
+		mutableColumns      = sqlite.ColumnList{UIDValidityColumn, UIDNextColumn, HighestModseqColumn}
+		defaultColumns      = sqlite.ColumnList{UIDValidityColumn, UIDNextColumn, HighestModseqColumn}
 	)
 
 	return imapFoldersTable{
 		Table: sqlite.NewTable(schemaName, tableName, alias, allColumns...),
 
 		//Columns
-		FolderID:    FolderIDColumn,
-		UIDValidity: UIDValidityColumn,
-		UIDNext:     UIDNextColumn,
+		FolderID:      FolderIDColumn,
+		UIDValidity:   UIDValidityColumn,
+		UIDNext:       UIDNextColumn,
+		HighestModseq: HighestModseqColumn,
 
 		AllColumns:     allColumns,
 		MutableColumns: mutableColumns,

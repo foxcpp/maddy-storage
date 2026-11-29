@@ -25,9 +25,10 @@ func imapFolderAsModel(dto *model.ImapFolders) (folder.IMAPFolder, error) {
 	}
 
 	return folder.IMAPFolder{
-		ID:          id,
-		UIDNext:     uint32(dto.UIDNext),
-		UIDValidity: uint32(dto.UIDValidity),
+		ID:            id,
+		UIDNext:       uint32(dto.UIDNext),
+		UIDValidity:   uint32(dto.UIDValidity),
+		HighestModSeq: folder.ModSeq(dto.HighestModseq),
 	}, nil
 }
 
@@ -48,14 +49,16 @@ func (r IMAPRepo) CreateIMAPFolders(ctx context.Context, ids ...uuid.UUID) ([]fo
 	models := make([]folder.IMAPFolder, len(ids))
 	for i, id := range ids {
 		dtos[i] = model.ImapFolders{
-			FolderID:    id[:],
-			UIDNext:     1,
-			UIDValidity: int64(rand.Uint32()),
+			FolderID:      id[:],
+			UIDNext:       1,
+			UIDValidity:   int64(rand.Uint32()),
+			HighestModseq: 1,
 		}
 		models[i] = folder.IMAPFolder{
-			ID:          id,
-			UIDNext:     1,
-			UIDValidity: uint32(dtos[i].UIDValidity),
+			ID:            id,
+			UIDNext:       1,
+			UIDValidity:   uint32(dtos[i].UIDValidity),
+			HighestModSeq: 1,
 		}
 	}
 

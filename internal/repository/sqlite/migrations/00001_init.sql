@@ -42,10 +42,12 @@ CREATE TABLE imap_folders(
         REFERENCES folders(id)
             ON UPDATE CASCADE ON DELETE CASCADE,
     uid_validity INTEGER NOT NULL DEFAULT (abs(random())),
-    uid_next INTEGER NOT NULL DEFAULT 1
+    uid_next INTEGER NOT NULL DEFAULT 1,
+    highest_modseq INTEGER NOT NULL DEFAULT 1
 
     CHECK(uid_next > 0),
-    CHECK(uid_validity > 0)
+    CHECK(uid_validity > 0),
+    CHECK(highest_modseq >= 1)
 ) WITHOUT ROWID;
 
 CREATE TABLE messages (
