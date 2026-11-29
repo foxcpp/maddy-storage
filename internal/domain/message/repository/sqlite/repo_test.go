@@ -843,6 +843,133 @@ func insertEntry(t *testing.T, f *fixture, fldID, msgID uuid.UUID, uid int64) {
 	require.NoError(t, err)
 }
 
+func insertIMAPFolder(t *testing.T, f *fixture, fldID uuid.UUID) {
+	t.Helper()
+
+	_, err := f.db.Exec(f.ctx, table.ImapFolders.INSERT(table.ImapFolders.AllColumns).MODEL(model.ImapFolders{
+		FolderID: fldID[:], UIDValidity: 1, UIDNext: 1, HighestModseq: 1,
+	}))
+	require.NoError(t, err)
+}
+
+func TestMessage_GuardedNoopDoesNotBumpModSeq(t *testing.T) {
+	f := newFixture(t)
+
+	m := f.store(withModSeq(3), withFlags("x"))
+
+	guard := folder.ModSeq(5)
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{"x"}, &guard, 9)
+	require.NoError(t, err)
+
+	require.Empty(t, res.Changed)
+	require.Empty(t, res.Rejected, "the guard accepted it, so it is not MODIFIED")
+	require.Equal(t, folder.ModSeq(3), f.get(m.ID).ModSeq, "a no-op must not advance modseq")
+}
+
+func TestMessage_AddFlagsAdvancesEntryModSeq(t *testing.T) {
+	f := newFixture(t)
+
+	fldID := insertFolder(t, f)
+	m := f.store(withModSeq(3))
+	insertEntry(t, f, fldID, m.ID, 1)
+
+	_, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{"x"}, nil, 7)
+	require.NoError(t, err)
+
+	var rows []model.FolderEntries
+	require.NoError(t, f.db.Query(f.ctx,
+		table.FolderEntries.SELECT(table.FolderEntries.Modseq, table.FolderEntries.CreatedAtModseq).
+			WHERE(table.FolderEntries.MessageID.EQ(sqlite.ULID(m.ID))),
+		&rows))
+	require.Len(t, rows, 1)
+	require.EqualValues(t, 7, rows[0].Modseq)
+	require.EqualValues(t, 1, rows[0].CreatedAtModseq, "created_at_modseq must not move")
+}
+
+func TestMessage_AddFlagsRaisesFolderCounter(t *testing.T) {
+	f := newFixture(t)
+
+	fldID := insertFolder(t, f)
+	insertIMAPFolder(t, f, fldID)
+	m := f.store(withModSeq(3))
+	insertEntry(t, f, fldID, m.ID, 1)
+
+	_, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{"x"}, nil, 7)
+	require.NoError(t, err)
+
+	var rows []model.ImapFolders
+	require.NoError(t, f.db.Query(f.ctx,
+		table.ImapFolders.SELECT(table.ImapFolders.HighestModseq).
+			WHERE(table.ImapFolders.FolderID.EQ(sqlite.ULID(fldID))),
+		&rows))
+	require.Len(t, rows, 1)
+	require.EqualValues(t, 7, rows[0].HighestModseq)
+}
+
+func TestMessage_EmptyFlagListDoesNotBumpModSeq(t *testing.T) {
+	f := newFixture(t)
+
+	fldID := insertFolder(t, f)
+	insertIMAPFolder(t, f, fldID)
+	m := f.store(withModSeq(3))
+	insertEntry(t, f, fldID, m.ID, 1)
+
+	guard := folder.ModSeq(5)
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, nil, &guard, 9)
+	require.NoError(t, err)
+
+	require.Empty(t, res.Changed)
+	require.Empty(t, res.Rejected, "the guard accepted it, so it is not MODIFIED")
+	require.Equal(t, folder.ModSeq(3), f.get(m.ID).ModSeq, "an empty flag list changes nothing")
+
+	var entryRows []model.FolderEntries
+	require.NoError(t, f.db.Query(f.ctx,
+		table.FolderEntries.SELECT(table.FolderEntries.Modseq).
+			WHERE(table.FolderEntries.MessageID.EQ(sqlite.ULID(m.ID))),
+		&entryRows))
+	require.Len(t, entryRows, 1)
+	require.EqualValues(t, 1, entryRows[0].Modseq, "no real change, so the entry must not move")
+
+	var imapRows []model.ImapFolders
+	require.NoError(t, f.db.Query(f.ctx,
+		table.ImapFolders.SELECT(table.ImapFolders.HighestModseq).
+			WHERE(table.ImapFolders.FolderID.EQ(sqlite.ULID(fldID))),
+		&imapRows))
+	require.Len(t, imapRows, 1)
+	require.EqualValues(t, 1, imapRows[0].HighestModseq, "no real change, so the counter must not move")
+}
+
+func TestMessage_RejectedDoesNotFanOut(t *testing.T) {
+	f := newFixture(t)
+
+	fldID := insertFolder(t, f)
+	insertIMAPFolder(t, f, fldID)
+	m := f.store(withModSeq(9))
+	insertEntry(t, f, fldID, m.ID, 1)
+
+	guard := folder.ModSeq(5)
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{"x"}, &guard, 10)
+	require.NoError(t, err)
+
+	require.Equal(t, []uuid.UUID{m.ID}, res.Rejected)
+
+	var entryRows []model.FolderEntries
+	require.NoError(t, f.db.Query(f.ctx,
+		table.FolderEntries.SELECT(table.FolderEntries.Modseq).
+			WHERE(table.FolderEntries.MessageID.EQ(sqlite.ULID(m.ID))),
+		&entryRows))
+	require.Len(t, entryRows, 1)
+	require.EqualValues(t, 1, entryRows[0].Modseq, "a rejected message must not move its entry")
+
+	var imapRows []model.ImapFolders
+	require.NoError(t, f.db.Query(f.ctx,
+		table.ImapFolders.SELECT(table.ImapFolders.HighestModseq).
+			WHERE(table.ImapFolders.FolderID.EQ(sqlite.ULID(fldID))),
+		&imapRows))
+	require.Len(t, imapRows, 1)
+	require.EqualValues(t, 1, imapRows[0].HighestModseq, "a rejected message must not move the counter")
+}
+
 func TestMessage_FlagOpsWithEmptyFlagListAreNoop(t *testing.T) {
 	f := newFixture(t)
 

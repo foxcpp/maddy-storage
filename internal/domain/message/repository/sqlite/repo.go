@@ -285,12 +285,14 @@ func (r repo) DeleteUnreferencedByIDs(ctx context.Context, ids ...uuid.UUID) ([]
 	return deleted, nil
 }
 
-// lockMsgs sets newModSeq for messages passing the guard and returns their
-// previous modseqs, plus the ids the guard rejected in input order.
+// acceptGuarded returns the modseq each message had when it passed the guard,
+// plus the ids the guard rejected in input order. It only reads: the modseq is
+// advanced separately, and only for messages that actually change, so a
+// guard-accepted no-op is distinguishable from a real change.
 //
 // A nil modSeqLe means there is no guard: every message is accepted and
 // nothing is rejected.
-func (r repo) lockMsgs(ctx context.Context, ids []uuid.UUID, modSeqLe *folder.ModSeq, newModSeq folder.ModSeq) (map[uuid.UUID]folder.ModSeq, []uuid.UUID, error) {
+func (r repo) acceptGuarded(ctx context.Context, ids []uuid.UUID, modSeqLe *folder.ModSeq) (map[uuid.UUID]folder.ModSeq, []uuid.UUID, error) {
 	prev := make(map[uuid.UUID]folder.ModSeq, len(ids))
 	if len(ids) == 0 {
 		return prev, nil, nil
@@ -310,32 +312,12 @@ func (r repo) lockMsgs(ctx context.Context, ids []uuid.UUID, modSeqLe *folder.Mo
 	if err := r.executor.Query(ctx, sel, &dtos); err != nil {
 		return nil, nil, storeerrors.InternalError{Reason: err}
 	}
-	prevAll := make(map[uuid.UUID]folder.ModSeq, len(dtos))
 	for _, d := range dtos {
 		id, err := sqlite.UUIDFromBlob(d.ID)
 		if err != nil {
 			return nil, nil, storeerrors.InternalError{Reason: err}
 		}
-		prevAll[id] = folder.ModSeq(d.Modseq)
-	}
-
-	dtos = nil
-	upd := table.Messages.UPDATE().
-		SET(
-			table.Messages.Modseq.SET(j.Int(int64(newModSeq))),
-			table.Messages.UpdatedAt.SET(j.Int64(time.Now().UnixMilli())),
-		).
-		WHERE(where).
-		RETURNING(table.Messages.ID)
-	if err := r.executor.Query(ctx, upd, &dtos); err != nil {
-		return nil, nil, storeerrors.InternalError{Reason: fmt.Errorf("update modseq: %w", err)}
-	}
-	for _, d := range dtos {
-		id, err := sqlite.UUIDFromBlob(d.ID)
-		if err != nil {
-			return nil, nil, storeerrors.InternalError{Reason: err}
-		}
-		prev[id] = prevAll[id]
+		prev[id] = folder.ModSeq(d.Modseq)
 	}
 
 	// Ids the guard kept out of prev. Walking the input slice (not the map)
@@ -358,6 +340,85 @@ func (r repo) lockMsgs(ctx context.Context, ids []uuid.UUID, modSeqLe *folder.Mo
 	return prev, rejected, nil
 }
 
+// bumpMsgModSeq advances the modseq of ids to newModSeq. The modseq < newModSeq
+// clause keeps a concurrent writer that already took a higher value from being
+// moved backwards.
+func (r repo) bumpMsgModSeq(ctx context.Context, ids []uuid.UUID, newModSeq folder.ModSeq) error {
+	if len(ids) == 0 {
+		return nil
+	}
+
+	stmt := table.Messages.UPDATE().
+		SET(
+			table.Messages.Modseq.SET(j.Int(int64(newModSeq))),
+			table.Messages.UpdatedAt.SET(j.Int64(time.Now().UnixMilli())),
+		).
+		WHERE(table.Messages.ID.IN(sqlite.ULIDList(ids)...).
+			AND(table.Messages.Modseq.LT(j.Int(int64(newModSeq)))))
+	if _, err := r.executor.Exec(ctx, stmt); err != nil {
+		return storeerrors.InternalError{Reason: fmt.Errorf("update modseq: %w", err)}
+	}
+
+	return nil
+}
+
+// fanOutFlagChange carries a flag change from messages to the folder entries
+// that reference them and to the folders owning those entries, so that
+// FETCH CHANGEDSINCE and the mailbox HIGHESTMODSEQ both observe it.
+//
+// created_at_modseq is left alone: it records when the entry appeared and must
+// not move on a flag change.
+func (r repo) fanOutFlagChange(ctx context.Context, changedIDs []uuid.UUID, newModSeq folder.ModSeq) error {
+	if len(changedIDs) == 0 {
+		return nil
+	}
+
+	upd := table.FolderEntries.UPDATE().
+		SET(table.FolderEntries.Modseq.SET(
+			j.IntExp(j.Func("max", table.FolderEntries.Modseq, j.Int(int64(newModSeq)))),
+		)).
+		WHERE(table.FolderEntries.MessageID.IN(sqlite.ULIDList(changedIDs)...))
+	if _, err := r.executor.Exec(ctx, upd); err != nil {
+		return storeerrors.InternalError{Reason: fmt.Errorf("touch entries: %w", err)}
+	}
+
+	// The folder id is a BLOB, so it is scanned into the generated model and
+	// converted rather than into a []uuid.UUID. DISTINCT() is a method on the
+	// select, not a wrapper around the column.
+	var folderRows []model.FolderEntries
+	sel := j.SELECT(table.FolderEntries.FolderID).DISTINCT().
+		FROM(table.FolderEntries).
+		WHERE(table.FolderEntries.MessageID.IN(sqlite.ULIDList(changedIDs)...))
+	if err := r.executor.Query(ctx, sel, &folderRows); err != nil {
+		return storeerrors.InternalError{Reason: fmt.Errorf("select folders: %w", err)}
+	}
+	folderIDs := make([]uuid.UUID, 0, len(folderRows))
+	for _, row := range folderRows {
+		id, err := sqlite.UUIDFromBlob(row.FolderID)
+		if err != nil {
+			return storeerrors.InternalError{Reason: err}
+		}
+		folderIDs = append(folderIDs, id)
+	}
+	if len(folderIDs) == 0 {
+		return nil
+	}
+
+	// The counter bump is duplicated from foldersqlite.BumpHighestModSeq
+	// rather than shared: a repository package must not import another
+	// repository package. Keep the two statements identical.
+	bump := table.ImapFolders.UPDATE().
+		SET(table.ImapFolders.HighestModseq.SET(
+			j.IntExp(j.Func("max", table.ImapFolders.HighestModseq, j.Int(int64(newModSeq)))),
+		)).
+		WHERE(table.ImapFolders.FolderID.IN(sqlite.ULIDList(folderIDs)...))
+	if _, err := r.executor.Exec(ctx, bump); err != nil {
+		return storeerrors.InternalError{Reason: fmt.Errorf("bump highest modseq: %w", err)}
+	}
+
+	return nil
+}
+
 func (r repo) AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe *folder.ModSeq, newModSeq folder.ModSeq) (message.FlagResult, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.AddFlags").End()
 
@@ -367,7 +428,7 @@ func (r repo) AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, mod
 	}
 
 	err := r.inTx(ctx, func(tx repo) error {
-		locked, rejected, err := tx.lockMsgs(ctx, ids, modSeqLe, newModSeq)
+		accepted, rejected, err := tx.acceptGuarded(ctx, ids, modSeqLe)
 		if err != nil {
 			return err
 		}
@@ -380,7 +441,7 @@ func (r repo) AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, mod
 		}
 
 		var changedIDs []uuid.UUID
-		for id := range locked {
+		for id := range accepted {
 			added, err := tx.addFlags(ctx, flagsAsDTO(id, flags))
 			if err != nil {
 				return storeerrors.InternalError{Reason: fmt.Errorf("create flags: %w", err)}
@@ -388,6 +449,13 @@ func (r repo) AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, mod
 			if added {
 				changedIDs = append(changedIDs, id)
 			}
+		}
+
+		if err := tx.bumpMsgModSeq(ctx, changedIDs, newModSeq); err != nil {
+			return err
+		}
+		if err := tx.fanOutFlagChange(ctx, changedIDs, newModSeq); err != nil {
+			return err
 		}
 
 		allFlags, err := tx.flagsOf(ctx, changedIDs)
@@ -399,7 +467,7 @@ func (r repo) AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, mod
 				ID:             id,
 				Flags:          allFlags[id],
 				ModSeq:         newModSeq,
-				PreviousModSeq: locked[id],
+				PreviousModSeq: accepted[id],
 			}
 		}
 		return nil
@@ -420,36 +488,47 @@ func (r repo) ReplaceFlags(ctx context.Context, ids []uuid.UUID, flags []string,
 	}
 
 	err := r.inTx(ctx, func(tx repo) error {
-		locked, rejected, err := tx.lockMsgs(ctx, ids, modSeqLe, newModSeq)
+		accepted, rejected, err := tx.acceptGuarded(ctx, ids, modSeqLe)
 		if err != nil {
 			return err
 		}
 		res.Rejected = rejected
-		if len(locked) == 0 {
+		if len(accepted) == 0 {
 			return nil
 		}
 
-		lockedIDs := make([]uuid.UUID, 0, len(locked))
-		for id := range locked {
-			lockedIDs = append(lockedIDs, id)
+		acceptedIDs := make([]uuid.UUID, 0, len(accepted))
+		for id := range accepted {
+			acceptedIDs = append(acceptedIDs, id)
 		}
 
 		stmt := table.MessageFlags.DELETE().
-			WHERE(table.MessageFlags.MessageID.IN(sqlite.ULIDList(lockedIDs)...))
+			WHERE(table.MessageFlags.MessageID.IN(sqlite.ULIDList(acceptedIDs)...))
 		if _, err := tx.executor.Exec(ctx, stmt); err != nil {
 			return storeerrors.InternalError{Reason: fmt.Errorf("delete flags: %w", err)}
 		}
 
-		for _, id := range lockedIDs {
+		for _, id := range acceptedIDs {
 			if _, err := tx.addFlags(ctx, flagsAsDTO(id, flags)); err != nil {
 				return storeerrors.InternalError{Reason: fmt.Errorf("create flags: %w", err)}
 			}
+		}
 
+		// Replace unconditionally rewrites the flag set, so every guarded id
+		// counts as changed and gets the new modseq.
+		if err := tx.bumpMsgModSeq(ctx, acceptedIDs, newModSeq); err != nil {
+			return err
+		}
+		if err := tx.fanOutFlagChange(ctx, acceptedIDs, newModSeq); err != nil {
+			return err
+		}
+
+		for _, id := range acceptedIDs {
 			res.Changed[id] = message.MsgFlags{
 				ID:             id,
 				Flags:          flags,
 				ModSeq:         newModSeq,
-				PreviousModSeq: locked[id],
+				PreviousModSeq: accepted[id],
 			}
 		}
 		return nil
@@ -470,7 +549,7 @@ func (r repo) DeleteFlags(ctx context.Context, ids []uuid.UUID, flags []string, 
 	}
 
 	err := r.inTx(ctx, func(tx repo) error {
-		locked, rejected, err := tx.lockMsgs(ctx, ids, modSeqLe, newModSeq)
+		accepted, rejected, err := tx.acceptGuarded(ctx, ids, modSeqLe)
 		if err != nil {
 			return err
 		}
@@ -478,18 +557,18 @@ func (r repo) DeleteFlags(ctx context.Context, ids []uuid.UUID, flags []string, 
 
 		// An empty flag list deletes nothing, but the guard still had to be
 		// evaluated: the caller needs the rejected ids for MODIFIED.
-		if len(locked) == 0 || len(flags) == 0 {
+		if len(accepted) == 0 || len(flags) == 0 {
 			return nil
 		}
 
-		lockedIDs := make([]uuid.UUID, 0, len(locked))
-		for id := range locked {
-			lockedIDs = append(lockedIDs, id)
+		acceptedIDs := make([]uuid.UUID, 0, len(accepted))
+		for id := range accepted {
+			acceptedIDs = append(acceptedIDs, id)
 		}
 
 		var deleted []model.MessageFlags
 		stmt := table.MessageFlags.DELETE().
-			WHERE(table.MessageFlags.MessageID.IN(sqlite.ULIDList(lockedIDs)...).
+			WHERE(table.MessageFlags.MessageID.IN(sqlite.ULIDList(acceptedIDs)...).
 				AND(table.MessageFlags.Flag.IN(sqlite.StringValues(flags)...))).
 			RETURNING(table.MessageFlags.MessageID)
 		if err := tx.executor.Query(ctx, stmt, &deleted); err != nil {
@@ -510,6 +589,13 @@ func (r repo) DeleteFlags(ctx context.Context, ids []uuid.UUID, flags []string, 
 			changedIDs = append(changedIDs, id)
 		}
 
+		if err := tx.bumpMsgModSeq(ctx, changedIDs, newModSeq); err != nil {
+			return err
+		}
+		if err := tx.fanOutFlagChange(ctx, changedIDs, newModSeq); err != nil {
+			return err
+		}
+
 		allFlags, err := tx.flagsOf(ctx, changedIDs)
 		if err != nil {
 			return storeerrors.InternalError{Reason: fmt.Errorf("select flags: %w", err)}
@@ -519,7 +605,7 @@ func (r repo) DeleteFlags(ctx context.Context, ids []uuid.UUID, flags []string, 
 				ID:             id,
 				Flags:          allFlags[id],
 				ModSeq:         newModSeq,
-				PreviousModSeq: locked[id],
+				PreviousModSeq: accepted[id],
 			}
 		}
 		return nil
