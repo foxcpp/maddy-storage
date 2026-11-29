@@ -151,6 +151,32 @@ func TestCondStoreStatusHighestModSeq(t *testing.T) {
 	c.ExpectOK()
 }
 
+// TestCondStoreListStatusHighestModSeq pins that LIST-STATUS agrees with
+// STATUS for the same mailbox. Every account is created with an INBOX whose
+// modseq counter is at least 1, so no fixture message is needed.
+func TestCondStoreListStatusHighestModSeq(t *testing.T) {
+	s := utils.TestServer(t)
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+
+	c := s.Conn()
+	defer c.Close()
+	c.ExpectPattern(`\* *`)
+	c.Login(username, password)
+
+	// A glob cannot pin the value, so assert on the returned line. The STATUS
+	// part of a LIST-STATUS response arrives as a separate untagged STATUS line,
+	// after the LIST line for the same (only) mailbox.
+	c.Writeln(`. LIST "" "*" RETURN (STATUS (HIGHESTMODSEQ))`)
+	c.ExpectPattern(`\* LIST (*) "/*" INBOX`)
+	line := c.ExpectPattern(`\* STATUS * \(HIGHESTMODSEQ *\)`)
+	require.Contains(t, line, "HIGHESTMODSEQ")
+	require.NotContains(t, line, "HIGHESTMODSEQ 0")
+	c.ExpectOK()
+}
+
 func TestCondStoreFetchModSeq(t *testing.T) {
 	s := utils.TestServer(t)
 	s.Run()

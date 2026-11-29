@@ -127,7 +127,7 @@ func (s *session) List(w *imapserver.ListWriter, ref string, patterns []string, 
 	}
 	if options.ReturnStatus != nil {
 		status := options.ReturnStatus
-		opts.ReturnIMAPMeta = status.UIDNext || status.UIDValidity
+		opts.ReturnIMAPMeta = status.UIDNext || status.UIDValidity || status.HighestModSeq
 		opts.CountDeleted = status.NumDeleted || status.DeletedStorage
 		opts.CountMsgs = status.NumMessages
 		opts.ReturnMaxModSeq = status.HighestModSeq
@@ -175,6 +175,9 @@ func (s *session) List(w *imapserver.ListWriter, ref string, patterns []string, 
 			}
 			if options.ReturnStatus.UIDNext {
 				data.Status.UIDNext = imap.UID(f.IMAP.UIDNext)
+			}
+			if options.ReturnStatus.HighestModSeq {
+				data.Status.HighestModSeq = uint64(f.IMAP.HighestModSeq)
 			}
 			if options.ReturnStatus.NumUnseen {
 				data.Status.NumUnseen = &f.UnseenMsgs
