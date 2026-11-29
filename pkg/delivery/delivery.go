@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"runtime/trace"
+	"strings"
 	"time"
 	"uuid"
 
@@ -20,7 +21,17 @@ import (
 	"go.uber.org/zap"
 )
 
-var ErrUnknownRecipient = errors.New("no such recipient")
+var (
+	ErrUnknownRecipient = errors.New("no such recipient")
+
+	// ErrQuotaExceeded means the recipient's account has no room for the
+	// message. Delivery is retryable: the mail should be queued, not bounced.
+	ErrQuotaExceeded = errors.New("recipient quota exceeded")
+
+	// ErrMessageTooLarge means the message exceeds the recipient's maximum
+	// message size. Retrying cannot help, so the message must be bounced.
+	ErrMessageTooLarge = errors.New("message exceeds recipient message size limit")
+)
 
 type ExternalBuffer = messageusecase.Buffer
 
@@ -281,6 +292,11 @@ func (d *Delivery) Commit(ctx context.Context) error {
 	originalPart0Content := d.msg.Message.Parts[0].Content
 	originalPart0Blob := d.msg.Message.Parts[0].InlineBlob
 
+	var (
+		failed   []string
+		sawQuota bool
+	)
+
 	for i, rcpt := range d.rcpts {
 		msg := d.msg.Message
 
@@ -308,9 +324,35 @@ func (d *Delivery) Commit(ctx context.Context) error {
 			msg, rcpt.folder,
 		)
 		if err != nil {
-			return errors.Join(fmt.Errorf("AddMessageToFolder %v: %w", rcpt.folder.ID, err), d.Close(ctx))
+			// A quota failure concerns one recipient only: the message is
+			// valid and other recipients may still accept it. Every other
+			// error aborts the whole delivery.
+			switch {
+			case errors.Is(err, messageusecase.ErrQuotaExceeded):
+				sawQuota = true
+			case errors.Is(err, messageusecase.ErrMessageTooLarge):
+			default:
+				return errors.Join(fmt.Errorf("AddMessageToFolder %v: %w", rcpt.folder.ID, err), d.Close(ctx))
+			}
+			failed = append(failed, rcpt.acct.Name)
+			continue
 		}
+		// From this point on the prepared parts are referenced by a stored
+		// message, so Close must never delete them, even if a later
+		// recipient fails.
 		d.anyCommitted = true
+	}
+
+	if len(failed) != 0 {
+		// A full account may have room again later, so when both kinds of
+		// failure occur the retryable one describes the delivery best.
+		var err error
+		if sawQuota {
+			err = fmt.Errorf("%w: %s", ErrQuotaExceeded, strings.Join(failed, ", "))
+		} else {
+			err = fmt.Errorf("%w: %s", ErrMessageTooLarge, strings.Join(failed, ", "))
+		}
+		return errors.Join(err, d.Close(ctx))
 	}
 
 	d.committed = true

@@ -40,6 +40,18 @@ body4444
 `)
 
 func initTestContainer(t *testing.T) (*Container, *storememory.Store) {
+	t.Helper()
+
+	c, blobs, _ := initTestContainerCfg(t, messageusecase.Config{})
+	return c, blobs
+}
+
+// initTestContainerCfg builds a container with the given message use case
+// configuration, so tests can install tight quota defaults, and returns the
+// repository container for setting per-account overrides.
+func initTestContainerCfg(
+	t *testing.T, cfg messageusecase.Config,
+) (*Container, *storememory.Store, repos.Container) {
 	blobStore := storememory.New()
 	db, repos := testrepos.Sqlite(t)
 
@@ -52,7 +64,7 @@ func initTestContainer(t *testing.T) (*Container, *storememory.Store) {
 	searcher := searchersqlcommon.New(db, searchersqlcommon.Cfg{})
 
 	msgUC, err := messageusecase.New(
-		messageusecase.Config{},
+		cfg,
 		repos,
 		searcher,
 		blobStore, blobStore,
@@ -74,7 +86,7 @@ func initTestContainer(t *testing.T) (*Container, *storememory.Store) {
 		msgUC,
 	)
 
-	return c, blobStore
+	return c, blobStore, repos
 }
 
 var errTestUnlock = errors.New("test lock release failed")
