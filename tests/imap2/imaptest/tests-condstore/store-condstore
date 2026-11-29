@@ -1,0 +1,70 @@
+capabilities: CONDSTORE
+messages: 3
+state: appended
+
+select $mailbox (condstore)
+* ok [highestmodseq $]
+ok [read-write]
+
+fetch 1:3 (uid modseq)
+* 1 fetch (uid 1 modseq ($))
+* 2 fetch (uid 2 modseq ($))
+* 3 fetch (uid 3 modseq ($))
+ok
+
+fetch 3 modseq
+* 3 fetch (modseq ($modseq1))
+ok
+
+# A current UNCHANGEDSINCE value permits the STORE and .SILENT still
+# returns the new MODSEQ.
+store 3 (unchangedsince $modseq1) +flags.silent (\seen)
+* 3 fetch (modseq ($modseq2))
+ok
+
+# Reusing the old value while removing the same flag fails: the message is
+# not modified and is reported in the MODIFIED response code.
+store 3 (unchangedsince $modseq1) -flags.silent (\seen)
+ok [modified 3]
+
+# The rejected update did not change flags or the MODSEQ.
+fetch 3 (flags modseq)
+* 3 fetch (flags (\seen) modseq ($modseq2))
+ok
+
+# UNCHANGEDSINCE 0 always fails for an existing metadata item, even when the
+# request would not change anything (RFC 7162 section 3.1.3, example 7).
+store 1 (unchangedsince 0) +flags.silent (\seen)
+ok [modified 1]
+
+# Partial failure: only message 2 is stale, so messages 1 and 3 are modified
+# and return their new MODSEQ while MODIFIED names just message 2
+# (RFC 7162 section 3.1.3, example 6).
+store 2 +flags.silent (\flagged)
+* 2 fetch (modseq ($modseq3))
+ok
+
+store 1:3 (unchangedsince $modseq2) +flags.silent (\draft)
+* 1 fetch (modseq ($modseq4))
+* 3 fetch (modseq ($modseq4))
+! 2 fetch $
+ok [modified 2]
+
+# Make sequence numbers and UIDs diverge, so that the MODIFIED set below
+# tells the two apart: after expunging message 1, sequence number 1 holds
+# UID 2 and sequence number 2 holds UID 3.
+store 1 +flags.silent (\deleted)
+* 1 fetch (modseq ($modseq5))
+ok
+expunge
+* 1 expunge
+ok
+
+fetch 1:* (uid)
+* 1 fetch (uid 2)
+* 2 fetch (uid 3)
+ok
+
+# UID STORE reports UIDs rather than sequence numbers in MODIFIED.
+uid store 1:3 (unchangedsince 0) +flags.silent (\answered)
+ok [modified 2:3]

@@ -1,0 +1,41 @@
+capabilities: CONDSTORE
+messages: 3
+state: appended
+
+select $mailbox (condstore)
+* ok [highestmodseq $]
+ok [read-write]
+
+fetch 1:3 modseq
+* 1 fetch (modseq ($))
+* 2 fetch (modseq ($))
+* 3 fetch (modseq ($))
+ok
+
+# Three messages get four distinct mod-sequences; message 3 ends up holding
+# the mailbox HIGHESTMODSEQ (its last change is the newest one).
+store 1 +flags (\seen)
+* 1 fetch (flags (\seen) modseq ($modseq1))
+ok
+store 2 +flags (\flagged)
+* 2 fetch (flags (\flagged) modseq ($modseq2))
+ok
+store 3 +flags (\seen)
+* 3 fetch (flags (\seen) modseq ($modseq3))
+ok
+store 3 +flags (\answered)
+* 3 fetch (flags (\answered \seen) modseq ($modseq4))
+ok
+
+# A threshold of 1 matches all three messages; the FLAGGED term keeps only
+# message 2. The reported mod-sequence must therefore be message 2's, not the
+# mailbox HIGHESTMODSEQ held by message 3.
+search modseq 1 flagged
+* search 2 (modseq $modseq2)
+ok
+
+# An inclusive threshold matching two messages: message 2 at equality is
+# included, and the reported mod-sequence is the highest among the matches.
+search modseq $modseq2
+* search 2 3 (modseq $modseq4)
+ok

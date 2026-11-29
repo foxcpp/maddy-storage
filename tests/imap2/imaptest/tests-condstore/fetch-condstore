@@ -1,0 +1,41 @@
+capabilities: CONDSTORE
+messages: 3
+state: appended
+
+select $mailbox (condstore)
+* ok [highestmodseq $modseq1]
+ok [read-write]
+
+fetch 1:3 modseq
+* 1 fetch (modseq ($))
+* 2 fetch (modseq ($))
+* 3 fetch (modseq ($modseq1))
+ok
+
+store 2 +flags (\seen)
+* 2 fetch (flags (\seen) modseq ($modseq2))
+ok
+
+# CHANGEDSINCE is exclusive: only messages changed strictly after the
+# baseline are returned. The negative assertions need a trailing wildcard,
+# otherwise imaptest matches the reply only partially and silently accepts a
+# server that ignores CHANGEDSINCE.
+fetch 1:3 (flags) (changedsince $modseq1)
+* 2 fetch (flags (\seen) modseq ($modseq2))
+! 1 fetch $
+! 3 fetch $
+ok
+
+# Baseline equal to message 2's mod-sequence excludes every message.
+fetch 1:3 (flags) (changedsince $modseq2)
+! 1 fetch $
+! 2 fetch $
+! 3 fetch $
+ok
+
+# Baseline above the mailbox HIGHESTMODSEQ: no untagged FETCH at all.
+fetch 1:3 (flags) (changedsince 999999999)
+! 1 fetch $
+! 2 fetch $
+! 3 fetch $
+ok

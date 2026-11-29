@@ -1,0 +1,22 @@
+capabilities: CONDSTORE
+messages: 3
+connections: 2
+state: appended
+
+# A CONDSTORE enabling command turns on mod-sequence reporting for the
+# connection and for the mailbox. Proving that the (CONDSTORE) parameter is
+# what produces HIGHESTMODSEQ therefore needs each command to be the first
+# enabling command of its connection and to target a mailbox that has not
+# been enabled yet - hence a second connection and a fresh mailbox here.
+
+1 select $mailbox (condstore)
+* ok [highestmodseq $modseq1]
+1 ok [read-write]
+
+2 ok create imaptest-condstore-examine
+2 examine imaptest-condstore-examine (condstore)
+* ok [highestmodseq $]
+2 ok [read-only]
+
+2 ok close
+2 ok delete imaptest-condstore-examine
