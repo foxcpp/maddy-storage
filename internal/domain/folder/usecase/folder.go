@@ -10,23 +10,27 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"go.uber.org/zap"
 )
 
-type repos interface {
+type repoProvider interface {
 	Folder() folder.Repo
 	IMAPFolder() folder.IMAPRepo
 	ChangeLog() changelog.Repo
+	Quota() quota.Repo
+	repos.HasTx
 }
 
 type Folder struct {
-	repos    repos
+	repos    repoProvider
 	searcher searcher.Searcher
 }
 
-func New(repos repos, searcher searcher.Searcher) Folder {
+func New(repos repoProvider, searcher searcher.Searcher) Folder {
 	return Folder{
 		repos:    repos,
 		searcher: searcher,
@@ -382,23 +386,93 @@ func (f Folder) Rename(ctx context.Context, accountID uuid.UUID, oldPath, newPat
 }
 
 func (f Folder) Delete(ctx context.Context, accountID uuid.UUID, recursive bool, path string) ([]folder.DeletedFolder, error) {
-	if !recursive {
-		deleted, err := f.repos.Folder().GetByPath(ctx, accountID, path)
+	var deleted []folder.DeletedFolder
+
+	// The release must measure the entries before the delete and subtract them
+	// in the same transaction. Measuring afterwards is impossible (the rows are
+	// gone) and recomputing the account total is not an option (it would lose
+	// updates from concurrent writers).
+	err := f.repos.Tx(ctx, nil, func(ctx context.Context, r repos.Repos) error {
+		ids, err := f.subtreeIDs(ctx, r.Folder(), accountID, path, recursive)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if err := f.repos.Folder().Delete(ctx, deleted.ID); err != nil {
-			return nil, err
+
+		count, size, err := r.Folder().EntryTotals(ctx, ids)
+		if err != nil {
+			return fmt.Errorf("measure folder entries: %w", err)
 		}
-		contextlib.Logger(ctx).Info("deleted folder", zap.Stringer("id", deleted.ID), zap.String("path", deleted.Path))
-		return []folder.DeletedFolder{
-			{
-				ID:   deleted.ID,
-				Path: deleted.Path,
-			},
-		}, nil
+
+		if recursive {
+			deleted, err = r.Folder().DeleteTree(ctx, accountID, path)
+		} else {
+			var single *folder.Folder
+			single, err = r.Folder().GetByPath(ctx, accountID, path)
+			if err == nil {
+				deleted = []folder.DeletedFolder{{ID: single.ID, Path: single.Path}}
+				err = r.Folder().Delete(ctx, single.ID)
+			}
+		}
+		if err != nil {
+			return err
+		}
+
+		if err := r.Quota().RemoveUsage(ctx, accountID, quota.UsageDelta{
+			MessagesCount: count,
+			StorageBytes:  size,
+		}); err != nil {
+			return fmt.Errorf("release quota usage: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return f.repos.Folder().DeleteTree(ctx, accountID, path)
+
+	for _, folder := range deleted {
+		contextlib.Logger(ctx).Info("deleted folder", zap.Stringer("id", folder.ID), zap.String("path", folder.Path))
+	}
+
+	return deleted, nil
+}
+
+// subtreeIDs resolves the folders that Delete will remove: the folder itself
+// for a non-recursive delete, plus all descendants for a recursive one.
+func (f Folder) subtreeIDs(
+	ctx context.Context, repo folder.Repo, accountID uuid.UUID, path string, recursive bool,
+) ([]uuid.UUID, error) {
+	root, err := repo.GetByPath(ctx, accountID, path)
+	if err != nil {
+		return nil, err
+	}
+
+	ids := []uuid.UUID{root.ID}
+	if !recursive {
+		// The parent_id constraint is DEFERRABLE INITIALLY DEFERRED, so a
+		// delete that violates it only fails at COMMIT, where the error is no
+		// longer attributable to this call and no longer maps to
+		// ErrHasChildren. Check for children here instead.
+		children, err := repo.GetByAccount(ctx, accountID, folder.Filter{ParentID: &root.ID}, folder.OrderBySortOrder)
+		if err != nil {
+			return nil, fmt.Errorf("list children of %q: %w", path, err)
+		}
+		if len(children) != 0 {
+			return nil, folder.ErrHasChildren
+		}
+		return ids, nil
+	}
+
+	descendants, err := repo.GetByAccount(ctx, accountID, folder.Filter{ParentPath: &path}, folder.OrderBySortOrder)
+	if err != nil {
+		return nil, fmt.Errorf("list descendants of %q: %w", path, err)
+	}
+
+	for _, desc := range descendants {
+		ids = append(ids, desc.ID)
+	}
+
+	return ids, nil
 }
 
 func (f Folder) Subscribe(ctx context.Context, accountID uuid.UUID, path string) error {
