@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/trace"
 	"time"
 	"uuid"
 
@@ -16,11 +17,80 @@ import (
 	"go.uber.org/zap"
 )
 
-func (uc *Usecase) deleteNewPart(ctx context.Context, p *message.NewPart) error {
-	if p.ExternalID != "" {
-		return uc.blobStore.Delete(ctx, p.ExternalID)
+// releaseBlob disposes of a blob written by an operation that is now failing or
+// being rolled back. A generated name is private to the write, so deleting it
+// outright is safe. A deduplicated name may belong to somebody else: only the
+// writer that published it may release it, and only as a tombstone, because a
+// concurrent writer may already have adopted it.
+func (uc *Usecase) releaseBlob(ctx context.Context, id string, deduped, created bool) error {
+	if id == "" {
+		return nil
+	}
+	if !deduped {
+		return uc.blobStore.Delete(ctx, id)
+	}
+	if !created {
+		return nil
+	}
+	if err := uc.repos.Message().RegisterOrphanBlob(ctx, id); err != nil {
+		return fmt.Errorf("register orphan blob %s: %w", id, err)
 	}
 	return nil
+}
+
+// reclaimBatchSize bounds one sweep so it cannot hold the write lock for long.
+const reclaimBatchSize = 1000
+
+// ReclaimOrphanBlobs removes deduplicated blobs published by writes that never
+// produced a part row. Selecting and claiming share one write transaction, so a
+// concurrent adoption either happens before the claim (and saves the blob) or
+// waits for it. Files are removed only after that transaction commits.
+//
+// gracePeriod is how long a tombstone must have existed before it is eligible; it
+// matches the retention CleanDeleted already uses.
+func (uc *Usecase) ReclaimOrphanBlobs(ctx context.Context, gracePeriod time.Duration) error {
+	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.ReclaimOrphanBlobs").End()
+
+	log := contextlib.Logger(ctx)
+
+	var claimed []string
+	err := uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
+		ids, err := repos.Message().OrphanExternalIDs(ctx,
+			time.Now().Add(-gracePeriod), reclaimBatchSize)
+		if err != nil {
+			return fmt.Errorf("fetch orphan blobs: %w", err)
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		claimed, err = repos.Message().ClaimUnreferencedExternalIDs(ctx, ids)
+		if err != nil {
+			return fmt.Errorf("claim orphan blobs: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(claimed) == 0 {
+		return nil
+	}
+
+	removed := 0
+	for _, id := range claimed {
+		if err := uc.blobStore.Delete(ctx, id); err != nil && !blob.IsNotFound(err) {
+			log.Error("failed to delete orphan blob", zap.String("external_id", id), zap.Error(err))
+			continue
+		}
+		removed++
+	}
+
+	log.Info("reclaimed orphan blobs", zap.Int("claimed", len(claimed)), zap.Int("removed", removed))
+	return nil
+}
+
+func (uc *Usecase) deleteNewPart(ctx context.Context, p *message.NewPart) error {
+	return uc.releaseBlob(ctx, p.ExternalID, p.Deduped, p.Created)
 }
 
 type DeletedMsg struct {

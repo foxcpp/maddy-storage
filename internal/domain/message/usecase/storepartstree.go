@@ -81,11 +81,8 @@ func (uc *Usecase) storeLeafPart(
 	}
 	defer func() {
 		if err != nil {
-			if blob.ExternalID != "" {
-				log.Debug("deleting part blob", zap.String("external_id", blob.ExternalID))
-				if derr := uc.blobStore.Delete(ctx, blob.ExternalID); derr != nil {
-					log.Error("failed to delete part blob", zap.Error(derr))
-				}
+			if derr := uc.releaseBlob(ctx, blob.ExternalID, blob.Deduped, blob.Created); derr != nil {
+				log.Error("failed to release part blob", zap.Error(derr), zap.String("external_id", blob.ExternalID))
 			}
 		}
 	}()
@@ -172,11 +169,8 @@ func (uc *Usecase) storeMultipart(
 	// failure in storeMultipartSubparts would otherwise leak it.
 	defer func() {
 		if err != nil {
-			if blob.ExternalID != "" {
-				log.Debug("deleting part blob", zap.String("external_id", blob.ExternalID))
-				if derr := uc.blobStore.Delete(ctx, blob.ExternalID); derr != nil {
-					log.Error("failed to delete part blob", zap.Error(derr))
-				}
+			if derr := uc.releaseBlob(ctx, blob.ExternalID, blob.Deduped, blob.Created); derr != nil {
+				log.Error("failed to release part blob", zap.Error(derr), zap.String("external_id", blob.ExternalID))
 			}
 		}
 	}()
@@ -255,7 +249,10 @@ func (uc *Usecase) storeMultipartSubparts(
 			true, isDigest,
 		)
 		if err != nil {
-			return 0, nil, fmt.Errorf("store multipart part %v (%v): %w", partPath, part.Header.Get("Content-Type"), err)
+			// Return the siblings stored so far so the deferred cleanup above can
+			// release them: they are part of the same failed message and nothing
+			// else will ever reference them.
+			return 0, parts, fmt.Errorf("store multipart part %v (%v): %w", partPath, part.Header.Get("Content-Type"), err)
 		}
 		parts = append(parts, childPart...)
 		partsCount++
@@ -342,11 +339,8 @@ func (uc *Usecase) storeRFC822InMIME(
 	}
 	defer func() {
 		if err != nil {
-			if blob.ExternalID != "" {
-				log.Debug("deleting part blob", zap.String("external_id", blob.ExternalID))
-				if derr := uc.blobStore.Delete(ctx, blob.ExternalID); derr != nil {
-					log.Error("failed to delete part blob", zap.Error(derr))
-				}
+			if derr := uc.releaseBlob(ctx, blob.ExternalID, blob.Deduped, blob.Created); derr != nil {
+				log.Error("failed to release part blob", zap.Error(derr), zap.String("external_id", blob.ExternalID))
 			}
 		}
 	}()
@@ -389,7 +383,11 @@ func (uc *Usecase) storeRFC822InMIME(
 			return nil, MessageFormatError{Reason: fmt.Errorf("missing boundary param in content-type of nested multipart rfc822")}
 		}
 
-		partsCount, subparts, err := uc.storeMultipartSubparts(
+		var (
+			partsCount int
+			subparts   []message.NewPart
+		)
+		partsCount, subparts, err = uc.storeMultipartSubparts(
 			originalCtx,
 			accountID, msgID, path,
 			reader, boundary, orderOffset,
@@ -407,7 +405,8 @@ func (uc *Usecase) storeRFC822InMIME(
 		// See storeLeafPart for details.
 		partData.MultipartLines++
 	} else if mimeutils.HasNestedRFC822(nestedHeader) {
-		rfc822Part, err := uc.storePartsTree(originalCtx, accountID, msgID,
+		var rfc822Part []message.NewPart
+		rfc822Part, err = uc.storePartsTree(originalCtx, accountID, msgID,
 			path.FirstChild(), nestedHeader,
 			reader, orderOffset+1, false,
 			false)
@@ -476,11 +475,8 @@ func (uc *Usecase) storeRFC822(
 	}
 	defer func() {
 		if err != nil {
-			if blob.ExternalID != "" {
-				log.Debug("deleting part blob", zap.String("external_id", blob.ExternalID))
-				if derr := uc.blobStore.Delete(ctx, blob.ExternalID); derr != nil {
-					log.Error("failed to delete part blob", zap.Error(derr))
-				}
+			if derr := uc.releaseBlob(ctx, blob.ExternalID, blob.Deduped, blob.Created); derr != nil {
+				log.Error("failed to release part blob", zap.Error(derr), zap.String("external_id", blob.ExternalID))
 			}
 		}
 	}()

@@ -2,6 +2,7 @@ package imap2
 
 import (
 	"runtime/trace"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
@@ -52,6 +53,10 @@ func (s *session) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) error 
 
 	if err := s.b.messages.CleanDeleted(ctx, s.accountID, s.mbox.FolderID); err != nil {
 		log.Error("failed to clean dangling messages", zap.Error(err))
+	}
+
+	if err := s.b.messages.ReclaimOrphanBlobs(ctx, time.Hour); err != nil {
+		log.Error("failed to reclaim orphan blobs", zap.Error(err))
 	}
 
 	return nil
