@@ -5,6 +5,7 @@ go 1.27.0
 require (
 	github.com/emersion/go-imap/v2 v2.0.0-beta.8.0.20261111131128-874c727b2beb
 	github.com/emersion/go-message v0.18.2
+	github.com/felixge/fgprof v0.9.5
 	github.com/go-jet/jet/v2 v2.16.1
 	github.com/goccy/go-json v0.10.6
 	github.com/mattn/go-sqlite3 v1.14.53
@@ -12,7 +13,9 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/urfave/cli/v2 v2.27.7
 	go.uber.org/zap v1.28.0
+	golang.org/x/crypto v0.59.0
 	modernc.org/sqlite v1.62.0
+	turso.tech/database/tursogo v0.8.4
 )
 
 require (
@@ -21,7 +24,6 @@ require (
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/ebitengine/purego v0.9.1 // indirect
 	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6 // indirect
-	github.com/felixge/fgprof v0.9.5 // indirect
 	github.com/go-sql-driver/mysql v1.10.1 // indirect
 	github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 // indirect
 	github.com/google/uuid v1.6.0 // indirect
@@ -42,7 +44,6 @@ require (
 	modernc.org/libc v1.81.0 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	turso.tech/database/tursogo v0.8.4 // indirect
 )
 
 tool github.com/go-jet/jet/v2/cmd/jet
