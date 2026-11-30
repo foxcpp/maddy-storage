@@ -84,7 +84,7 @@ type storedBlob struct {
 
 func (uc *Usecase) storePartBlob(
 	ctx context.Context, accountID, msgID, partID uuid.UUID,
-	from io.Reader, countLines, eligible bool,
+	from io.Reader, countLines, canDeduplicate bool,
 ) (storedBlob, error) {
 	log := contextlib.Logger(ctx)
 
@@ -131,12 +131,12 @@ func (uc *Usecase) storePartBlob(
 	}
 
 	return uc.storeExternalBlob(ctx, accountID, msgID, partID,
-		io.MultiReader(bytes.NewReader(initial[:actualSize]), from), countLines, eligible)
+		io.MultiReader(bytes.NewReader(initial[:actualSize]), from), countLines, canDeduplicate)
 }
 
 func (uc *Usecase) storeExternalBlob(
 	ctx context.Context, accountID, msgID, partID uuid.UUID,
-	from io.Reader, countLines, eligible bool,
+	from io.Reader, countLines, canDeduplicate bool,
 ) (storedBlob, error) {
 	// Generated names have to stay byte-identical to the ones produced before
 	// deduplication existed: the disabled mode records exactly this name.
@@ -147,7 +147,7 @@ func (uc *Usecase) storeExternalBlob(
 	// counting is optional.
 	counter := &countingWriter{countLines: countLines}
 
-	externalID, created, err := uc.dedup.Store(ctx, uniqueID, io.TeeReader(from, counter), eligible)
+	externalID, created, err := uc.dedup.Store(ctx, uniqueID, io.TeeReader(from, counter), canDeduplicate)
 	if err != nil {
 		return storedBlob{}, storeerrors.InternalError{
 			Reason: fmt.Errorf("store part %v blob: %w", partID, err),

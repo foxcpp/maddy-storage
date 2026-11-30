@@ -75,7 +75,7 @@ func (uc *Usecase) storeLeafPart(
 
 	blob, err := uc.storePartBlob(ctx, accountID, msgID, partID,
 		io.MultiReader(bytes.NewReader(headerBlob.Bytes()), reader),
-		true, uc.partEligible(partData))
+		true, uc.canDeduplicate(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store leaf part %v blob: %w", path, err)
 	}
@@ -161,7 +161,7 @@ func (uc *Usecase) storeMultipart(
 
 	// TODO: Save multipart preamble.
 	blob, err := uc.storePartBlob(ctx, accountID, msgID, partID,
-		bytes.NewReader(headerBlob.Bytes()), true, uc.partEligible(partData))
+		bytes.NewReader(headerBlob.Bytes()), true, uc.canDeduplicate(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store multipart root part %vblob: %w", path, err)
 	}
@@ -333,7 +333,7 @@ func (uc *Usecase) storeRFC822InMIME(
 			bytes.NewReader(mimeHeaderBlob.Bytes()),
 			bytes.NewReader(nestedHeaderBlob.Bytes()),
 			body,
-		), true, uc.partEligible(partData))
+		), true, uc.canDeduplicate(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store part header %v blob: %w", path, err)
 	}
@@ -469,7 +469,7 @@ func (uc *Usecase) storeRFC822(
 	}
 
 	blob, err := uc.storePartBlob(ctx, accountID, msgID, partID,
-		bytes.NewReader(headerBlob.Bytes()), false, uc.partEligible(partData))
+		bytes.NewReader(headerBlob.Bytes()), false, uc.canDeduplicate(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store part header %v blob: %w", path, err)
 	}
@@ -631,10 +631,10 @@ func (uc *Usecase) fillPartDataFromHeader(
 	data.Encoding = parsedHeader.Get("Content-Transfer-Encoding")
 }
 
-// partEligible reports whether the deduplication configuration admits the part at
+// canDeduplicate reports whether the deduplication configuration admits the part at
 // all. Only the disposition is decided here; the size threshold belongs to the
 // dedup service, which only knows the final size after the copy.
-func (uc *Usecase) partEligible(data *message.ContentPartData) bool {
+func (uc *Usecase) canDeduplicate(data *message.ContentPartData) bool {
 	if !uc.cfg.Deduplicate.Enabled {
 		return false
 	}

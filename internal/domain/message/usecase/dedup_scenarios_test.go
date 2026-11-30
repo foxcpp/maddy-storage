@@ -331,7 +331,7 @@ func TestDedup_PartEligible(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			candidate := uc
 			candidate.cfg.Deduplicate = tc.cfg
-			require.Equal(t, tc.want, candidate.partEligible(tc.data))
+			require.Equal(t, tc.want, candidate.canDeduplicate(tc.data))
 		})
 	}
 }

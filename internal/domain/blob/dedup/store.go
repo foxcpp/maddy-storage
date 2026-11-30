@@ -23,8 +23,7 @@ type Service interface {
 	Store(ctx context.Context, uniqueID string, r io.Reader, eligible bool) (id string, created bool, err error)
 }
 
-// New builds the service. Deduplication disabled yields a no-op that reproduces
-// the pre-existing behaviour exactly.
+// New builds the service. Deduplication disabled yields a no-op service.
 func New(cfg Config, blobStore, tempStore blob.Store) (Service, error) {
 	if !cfg.Enabled {
 		return noop{blobStore: blobStore}, nil
@@ -50,16 +49,6 @@ func New(cfg Config, blobStore, tempStore blob.Store) (Service, error) {
 	}
 	s.tempStore = tempStore
 	return s, nil
-}
-
-// noop implements the disabled case: write straight to the generated name.
-type noop struct{ blobStore blob.Store }
-
-func (n noop) Store(ctx context.Context, uniqueID string, r io.Reader, _ bool) (string, bool, error) {
-	if err := storeDirect(ctx, n.blobStore, uniqueID, r); err != nil {
-		return "", false, err
-	}
-	return uniqueID, true, nil
 }
 
 // storeDirect creates name in store, copies r into it and removes it again if the
