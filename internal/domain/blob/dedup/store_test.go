@@ -239,6 +239,31 @@ func TestBelowMinSizePartKeepsGeneratedName(t *testing.T) {
 	})
 }
 
+// TestMinSizeZeroAdmitsAnyExternalPart backs "Minimum size of zero admits any
+// external part": with the threshold disabled even a tiny part is published
+// under a hash name, so the size comparison cannot be skipping small parts on
+// its own.
+func TestMinSizeZeroAdmitsAnyExternalPart(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		cfg := dedup.DefaultConfig(true)
+		cfg.MinSize = 0
+
+		svc, err := dedup.New(cfg, e.blobs, e.temp)
+		require.NoError(t, err)
+
+		content := "tiny"
+		id, created, err := svc.Store(context.Background(), "tiny-part", strings.NewReader(content), true)
+		require.NoError(t, err)
+		require.True(t, created)
+		require.True(t, strings.HasPrefix(id, "dedup/"),
+			"id %q must live in the dedup namespace even though the content is tiny", id)
+		require.Equal(t, content, read(t, e, id))
+
+		_, err = e.blobs.Open(context.Background(), "tiny-part")
+		require.Error(t, err, "the generated name must be vacated on publish")
+	})
+}
+
 func TestExactlyMinSizeIsDeduplicated(t *testing.T) {
 	forEachStrategy(t, func(t *testing.T, e env) {
 		content := strings.Repeat("f", int(dedup.DefaultMinSize))
