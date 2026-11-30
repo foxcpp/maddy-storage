@@ -75,7 +75,7 @@ func (uc *Usecase) storeLeafPart(
 
 	blob, err := uc.storePartBlob(ctx, accountID, msgID, partID,
 		io.MultiReader(bytes.NewReader(headerBlob.Bytes()), reader),
-		true)
+		true, uc.partEligible(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store leaf part %v blob: %w", path, err)
 	}
@@ -120,6 +120,8 @@ func (uc *Usecase) storeLeafPart(
 		Content:    partData,
 		InlineBlob: blob.Inline,
 		ExternalID: blob.ExternalID,
+		Deduped:    blob.Deduped,
+		Created:    blob.Created,
 	}}, nil
 }
 
@@ -162,10 +164,22 @@ func (uc *Usecase) storeMultipart(
 
 	// TODO: Save multipart preamble.
 	blob, err := uc.storePartBlob(ctx, accountID, msgID, partID,
-		bytes.NewReader(headerBlob.Bytes()), true)
+		bytes.NewReader(headerBlob.Bytes()), true, uc.partEligible(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store multipart root part %vblob: %w", path, err)
 	}
+	// The header blob is written before the subparts are even parsed, so a
+	// failure in storeMultipartSubparts would otherwise leak it.
+	defer func() {
+		if err != nil {
+			if blob.ExternalID != "" {
+				log.Debug("deleting part blob", zap.String("external_id", blob.ExternalID))
+				if derr := uc.blobStore.Delete(ctx, blob.ExternalID); derr != nil {
+					log.Error("failed to delete part blob", zap.Error(derr))
+				}
+			}
+		}
+	}()
 
 	parts := []message.NewPart{{
 		ID:         partID,
@@ -174,6 +188,8 @@ func (uc *Usecase) storeMultipart(
 		Content:    partData,
 		InlineBlob: blob.Inline,
 		ExternalID: blob.ExternalID,
+		Deduped:    blob.Deduped,
+		Created:    blob.Created,
 	}}
 
 	partsCount, subparts, err := uc.storeMultipartSubparts(
@@ -320,7 +336,7 @@ func (uc *Usecase) storeRFC822InMIME(
 			bytes.NewReader(mimeHeaderBlob.Bytes()),
 			bytes.NewReader(nestedHeaderBlob.Bytes()),
 			body,
-		), true)
+		), true, uc.partEligible(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store part header %v blob: %w", path, err)
 	}
@@ -363,6 +379,8 @@ func (uc *Usecase) storeRFC822InMIME(
 		Content:    partData,
 		InlineBlob: blob.Inline,
 		ExternalID: blob.ExternalID,
+		Deduped:    blob.Deduped,
+		Created:    blob.Created,
 	}}
 
 	if mimeutils.IsMultipart(nestedHeader) {
@@ -452,7 +470,7 @@ func (uc *Usecase) storeRFC822(
 	}
 
 	blob, err := uc.storePartBlob(ctx, accountID, msgID, partID,
-		bytes.NewReader(headerBlob.Bytes()), false)
+		bytes.NewReader(headerBlob.Bytes()), false, uc.partEligible(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store part header %v blob: %w", path, err)
 	}
@@ -475,6 +493,8 @@ func (uc *Usecase) storeRFC822(
 		Content:    partData,
 		InlineBlob: blob.Inline,
 		ExternalID: blob.ExternalID,
+		Deduped:    blob.Deduped,
+		Created:    blob.Created,
 	}}
 
 	// Inner message. CT: whatever.
@@ -615,15 +635,31 @@ func (uc *Usecase) fillPartDataFromHeader(
 	data.Encoding = parsedHeader.Get("Content-Transfer-Encoding")
 }
 
+// partEligible reports whether the deduplication configuration admits the part at
+// all. Only the disposition is decided here; the size threshold belongs to the
+// dedup service, which only knows the final size after the copy.
+func (uc *Usecase) partEligible(data *message.ContentPartData) bool {
+	if !uc.cfg.Deduplicate.Enabled {
+		return false
+	}
+	if !uc.cfg.Deduplicate.AttachmentsOnly {
+		return true
+	}
+	return data.Disposition != nil && strings.EqualFold(data.Disposition.Value, "attachment")
+}
+
 type countingWriter struct {
-	Lines    int
-	Size     int
-	LastByte byte
+	countLines bool
+	Lines      int
+	Size       int
+	LastByte   byte
 }
 
 func (c *countingWriter) Write(p []byte) (n int, err error) {
 	n = len(p)
-	c.Lines += bytes.Count(p, []byte("\r\n"))
+	if c.countLines {
+		c.Lines += bytes.Count(p, []byte("\r\n"))
+	}
 	c.Size += n
 	if len(p) != 0 {
 		c.LastByte = p[n-1]

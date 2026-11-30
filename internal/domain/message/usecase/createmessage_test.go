@@ -41,14 +41,73 @@ func initMessageTestUsecase(t *testing.T) (Usecase, *storememory.Store, *account
 
 	searcher := searchersqlite.New(db, searchersqlite.Cfg{})
 
-	uc := New(
+	uc, err := New(
 		Config{},
 		repos,
 		searcher,
 		blobStore, blobStore,
 	)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	return uc, blobStore, acct
+}
+
+// createTestMessageWithAttachment stores a multipart message with one attachment in
+// INBOX and returns the resulting message plus the raw bytes used.
+func createTestMessageWithAttachment(t *testing.T, uc Usecase, acct *account.Account, name, body string) *message.Msg {
+	t.Helper()
+
+	raw := "From: a@example.com\r\n" +
+		"To: b@example.com\r\n" +
+		"Subject: t\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/mixed; boundary=xyz\r\n" +
+		"\r\n" +
+		"--xyz\r\n" +
+		"Content-Type: text/plain\r\n" +
+		"\r\n" +
+		"hello\r\n" +
+		"--xyz\r\n" +
+		"Content-Type: application/octet-stream\r\n" +
+		"Content-Disposition: attachment; filename=\"" + name + "\"\r\n" +
+		"Content-Transfer-Encoding: binary\r\n" +
+		"\r\n" +
+		body + "\r\n" +
+		"--xyz--\r\n"
+
+	msg, err := createTestMessageRaw(t, uc, acct, raw)
+	require.NoError(t, err)
+	return msg
+}
+
+// createTestMessageRaw stores raw verbatim in INBOX and returns the resulting
+// message. Unlike createTestMessageWithAttachment it hands the error back, so a
+// caller can drive a deliberately broken message through the same path.
+func createTestMessageRaw(t *testing.T, uc Usecase, acct *account.Account, raw string) (*message.Msg, error) {
+	t.Helper()
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+	data, err := uc.CreateMessage(ctx, acct.ID, "INBOX", time.Now(), nil,
+		int64(len(raw)), strings.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	return data.Msg, nil
+}
+
+func TestMessage_DisabledDeduplicationUsesGeneratedNames(t *testing.T) {
+	uc, blobs, acct := initMessageTestUsecase(t)
+	msg := createTestMessageWithAttachment(t, uc, acct, "a.txt", strings.Repeat("x", 20000))
+
+	for _, p := range msg.Parts {
+		if p.ExternalBlobID == "" {
+			continue
+		}
+		require.NotContains(t, p.ExternalBlobID, "/", "generated names carry no path separator")
+		require.Contains(t, p.ExternalBlobID, acct.ID.String())
+	}
+	require.NotZero(t, blobs.Len())
 }
 
 func TestMessage_CreateMessage(t *testing.T) {

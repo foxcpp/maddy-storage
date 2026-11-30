@@ -29,3 +29,26 @@ func TestNew_GeneratesMissingPartIDs(t *testing.T) {
 	require.NotEqual(t, uuid.UUID{}, msg.Parts[2].ID)
 	require.NotEqual(t, msg.Parts[0].ID, msg.Parts[2].ID)
 }
+
+// TestCopy_CarriesDedupFacts pins the one path that duplicates parts: a copy of a
+// part whose blob was published by this write must still know it published it,
+// otherwise releasing the copy would look like releasing a blob it only adopted.
+func TestCopy_CarriesDedupFacts(t *testing.T) {
+	m := &Msg{
+		Parts: []Part{{
+			ID:             uuid.NewV7(),
+			Path:           Path{1},
+			Content:        &ContentPartData{ContentSize: 1},
+			ExternalBlobID: "dedup/abc",
+			Deduped:        true,
+			Created:        true,
+		}},
+	}
+
+	copied := m.Copy(1)
+
+	require.NotEqual(t, m.Parts[0].ID, copied.Parts[0].ID)
+	require.Equal(t, "dedup/abc", copied.Parts[0].ExternalBlobID)
+	require.True(t, copied.Parts[0].Deduped)
+	require.True(t, copied.Parts[0].Created)
+}

@@ -40,12 +40,13 @@ func initDeleteTestUsecase(t *testing.T) (Usecase, *storememory.Store, repos.Rep
 	acct, err := acctUC.Create(ctx, "test_account")
 	require.NoError(t, err)
 
-	uc := New(
+	uc, err := New(
 		Config{},
 		repoContainer,
 		searchersqlite.New(db, searchersqlite.Cfg{}),
 		blobStore, blobStore,
 	)
+	require.NoError(t, err)
 
 	return uc, blobStore, repoContainer, acct
 }

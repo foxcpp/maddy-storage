@@ -1,6 +1,7 @@
 package maddystorage
 
 import (
+	"fmt"
 	"time"
 
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
@@ -75,13 +76,16 @@ func NewUsingSQLite(
 		c.Repos,
 		c.Searcher,
 	)
-	c.Message = messageusecase.New(
+	c.Message, err = messageusecase.New(
 		messageusecase.Config{},
 		c.Repos,
 		c.Searcher,
 		blobStore,
 		tempStore,
 	)
+	if err != nil {
+		return nil, fmt.Errorf("message use case: %w", err)
+	}
 
 	c.db = db
 

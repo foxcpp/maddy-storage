@@ -240,13 +240,17 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		repos,
 		s.Searcher,
 	)
-	s.Message = messageusecase.New(
+	msgUC, err := messageusecase.New(
 		messageusecase.Config{},
 		repos,
 		s.Searcher,
 		blobStore,
 		tempBlobStore,
 	)
+	if err != nil {
+		t.Fatalf("create message use case: %v", err)
+	}
+	s.Message = msgUC
 
 	s.Backend = imap2.New(
 		imap2.Config{

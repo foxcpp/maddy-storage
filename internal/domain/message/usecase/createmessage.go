@@ -379,7 +379,11 @@ func (uc *Usecase) storeRawPart(
 		}
 		defer rc.Close()
 
-		blob, err := uc.storeExternalBlob(ctx, accountID, msgID, msgID, rc, false)
+		// The raw fallback stores a message that failed MIME tree parsing as one
+		// opaque blob. It has no part data to decide a disposition from, so it is
+		// never offered to deduplication: it keeps a private generated name and
+		// cleanup can delete it outright, exactly as before the feature existed.
+		blob, err := uc.storeExternalBlob(ctx, accountID, msgID, msgID, rc, false, false)
 		if err != nil {
 			return nil, storeerrors.InternalError{Reason: fmt.Errorf("store external part: %v", err)}
 		}

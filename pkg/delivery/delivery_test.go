@@ -41,12 +41,15 @@ func initTestContainer(t *testing.T) (*Container, *storememory.Store) {
 
 	searcher := searchersqlcommon.New(db, searchersqlcommon.Cfg{})
 
-	msgUC := messageusecase.New(
+	msgUC, err := messageusecase.New(
 		messageusecase.Config{},
 		repos,
 		searcher,
 		blobStore, blobStore,
 	)
+	if err != nil {
+		t.Fatalf("create message use case: %v", err)
+	}
 
 	foldUC := folderusecase.New(
 		repos, searcher,

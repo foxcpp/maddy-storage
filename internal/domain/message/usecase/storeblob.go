@@ -69,12 +69,6 @@ func (uc *Usecase) tempBuffer(ctx context.Context, accountID uuid.UUID, size int
 	}, nil
 }
 
-func (uc *Usecase) createPartExternalBlob(ctx context.Context, accountID, msgID, partID uuid.UUID) (path string, wc io.WriteCloser, err error) {
-	key := accountID.String() + "_" + msgID.String() + "_" + partID.String()
-	wc, err = uc.blobStore.Create(ctx, key)
-	return key, wc, err
-}
-
 type storedBlob struct {
 	Inline     []byte
 	ExternalID string
@@ -82,11 +76,15 @@ type storedBlob struct {
 
 	Lines    int
 	LastByte byte // populated only if countLines=true (Lines!=0)
+
+	// See message.Part.Deduped / Created.
+	Deduped bool
+	Created bool
 }
 
 func (uc *Usecase) storePartBlob(
 	ctx context.Context, accountID, msgID, partID uuid.UUID,
-	from io.Reader, countLines bool,
+	from io.Reader, countLines, eligible bool,
 ) (storedBlob, error) {
 	log := contextlib.Logger(ctx)
 
@@ -132,54 +130,38 @@ func (uc *Usecase) storePartBlob(
 		}, nil
 	}
 
-	return uc.storeExternalBlob(ctx, accountID, msgID, partID, io.MultiReader(bytes.NewReader(initial[:actualSize]), from), countLines)
+	return uc.storeExternalBlob(ctx, accountID, msgID, partID,
+		io.MultiReader(bytes.NewReader(initial[:actualSize]), from), countLines, eligible)
 }
 
 func (uc *Usecase) storeExternalBlob(
 	ctx context.Context, accountID, msgID, partID uuid.UUID,
-	from io.Reader, countLines bool,
+	from io.Reader, countLines, eligible bool,
 ) (storedBlob, error) {
-	log := contextlib.Logger(ctx)
+	// Generated names have to stay byte-identical to the ones produced before
+	// deduplication existed: the disabled mode records exactly this name.
+	uniqueID := accountID.String() + "_" + msgID.String() + "_" + partID.String()
 
-	externalID, wc, err := uc.createPartExternalBlob(ctx, accountID, msgID, partID)
+	// The dedup service owns the writer, so counting has to happen on the input
+	// side now. It always counts bytes because the caller needs the size; line
+	// counting is optional.
+	counter := &countingWriter{countLines: countLines}
+
+	externalID, created, err := uc.dedup.Store(ctx, uniqueID, io.TeeReader(from, counter), eligible)
 	if err != nil {
 		return storedBlob{}, storeerrors.InternalError{
-			Reason: fmt.Errorf("create part %v in external store: %w", partID, err),
+			Reason: fmt.Errorf("store part %v blob: %w", partID, err),
 		}
 	}
 
-	defer func(wc io.WriteCloser) {
-		cerr := wc.Close()
-		if cerr != nil {
-			err = fmt.Errorf("close external store: %w", cerr)
-		}
-
-		if err != nil {
-			if derr := uc.blobStore.Delete(ctx, externalID); derr != nil {
-				log.Error("delete external store", zap.Error(derr), zap.String("key", externalID))
-			}
-		}
-	}(wc)
-
-	writer := io.Writer(wc)
-	var lineCounter *countingWriter
-	if countLines {
-		lineCounter = &countingWriter{}
-		writer = io.MultiWriter(lineCounter, wc)
-	}
-
-	size, err := io.Copy(writer, from)
-	if err != nil {
-		return storedBlob{}, storeerrors.InternalError{
-			Reason: fmt.Errorf("copy part %v (id=%v): %w", partID, externalID, err),
-		}
-	}
-
-	blob := storedBlob{ExternalID: externalID, Size: int(size)}
-	if lineCounter != nil {
-		blob.Lines = lineCounter.Lines
-		blob.LastByte = lineCounter.LastByte
-	}
-
-	return blob, nil
+	return storedBlob{
+		ExternalID: externalID,
+		Size:       counter.Size,
+		Lines:      counter.Lines,
+		LastByte:   counter.LastByte,
+		Created:    created,
+		// A generated name is private to this part; anything else came from the
+		// content hash and may be shared.
+		Deduped: externalID != uniqueID,
+	}, nil
 }

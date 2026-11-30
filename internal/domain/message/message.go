@@ -138,6 +138,16 @@ type Part struct {
 	Content        *ContentPartData
 	Inline         []byte
 	ExternalBlobID string
+
+	// Deduped reports that ExternalBlobID names shared content rather than a
+	// name private to this part. Created reports that the write which produced
+	// this part published the blob.
+	//
+	// Both are write-time facts and are not persisted: a Part loaded from the
+	// database has them false, so cleanup working on stored parts must use the
+	// reference counter instead of these flags.
+	Deduped bool
+	Created bool
 }
 
 func (p *Part) Copy() *Part {
@@ -148,6 +158,8 @@ func (p *Part) Copy() *Part {
 		Content:        p.Content,
 		Inline:         p.Inline,
 		ExternalBlobID: p.ExternalBlobID,
+		Deduped:        p.Deduped,
+		Created:        p.Created,
 	}
 }
 
@@ -189,6 +201,10 @@ type NewPart struct {
 	Content    *ContentPartData
 	InlineBlob []byte
 	ExternalID string
+
+	// See Part.Deduped and Part.Created.
+	Deduped bool
+	Created bool
 }
 
 func (np *NewPart) Validate() error {
@@ -228,6 +244,8 @@ func New(data *NewMsg, additionalMeta metadata.Md) (*Msg, error) {
 			Content:        p.Content,
 			Inline:         p.InlineBlob,
 			ExternalBlobID: p.ExternalID,
+			Deduped:        p.Deduped,
+			Created:        p.Created,
 		}
 	}
 
