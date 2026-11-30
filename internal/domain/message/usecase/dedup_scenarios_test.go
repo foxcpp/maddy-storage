@@ -5,7 +5,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
@@ -20,6 +19,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -31,6 +31,7 @@ import (
 type dedupEnv struct {
 	t         *testing.T
 	ctx       context.Context
+	db        sqlite.DB
 	container repos.Container
 	searcher  searcher.Searcher
 	blobs     *storememory.Store
@@ -45,6 +46,7 @@ func newDedupEnv(t *testing.T) *dedupEnv {
 	return &dedupEnv{
 		t:         t,
 		ctx:       contextlib.WithLogger(context.Background(), zaptest.NewLogger(t)),
+		db:        db,
 		container: container,
 		searcher:  searchersqlite.New(db, searchersqlite.Cfg{}),
 		blobs:     storememory.New(),
@@ -381,8 +383,14 @@ func TestDedup_MessageCopyDoesNotDuplicateBlob(t *testing.T) {
 	// could be carried onto a copy. Assert what it does with them.
 	inMemoryPart := externalPart(t, orig.Copy(0))
 	require.True(t, inMemoryPart.Deduped, "a copy still references shared content")
+	// XXX: Part.Copy() carries Created from the source, which contradicts
+	// Part.Created's doc comment at internal/domain/message/message.go:142-150:
+	// a copy published nothing. It is harmless because no consumer reads either
+	// flag off a copied part, and neither is persisted
+	// (internal/domain/message/repository/sqlite/dto.go:170-173). This
+	// assertion pins today's behaviour so a future fix is a visible test change.
 	require.True(t, inMemoryPart.Created,
-		"Part.Copy carries the source's Created flag verbatim; see task report")
+		"Part.Copy carries the source's Created flag verbatim")
 
 	// The flags are write-time facts and are not persisted, so a copy read back
 	// from the database carries neither.
@@ -418,6 +426,17 @@ func TestDedup_PepperChangeStopsReuse(t *testing.T) {
 	require.Equal(t, oldContent, readBlob(t, env.blobs, oldID),
 		"the previously stored blob must remain readable under the old name")
 	require.NotEmpty(t, readBlob(t, env.blobs, newID))
+
+	// "Remains readable" is a claim about the message, not just about the store:
+	// the part row must still name the old blob, and the body must come back
+	// through it. A rewrite of the row to the new name would pass the store-level
+	// assertions above.
+	oldPath := externalPart(t, first).Path
+	reloaded := reloadMessage(t, after, first.ID)
+	require.Equal(t, oldID, thePart(t, reloaded, oldPath).ExternalBlobID,
+		"a pepper change must not rewrite a stored part's name")
+	require.Contains(t, writePartBody(t, after, reloaded, oldPath), body,
+		"the previously stored blob must still read back through the message")
 }
 
 // TestDedup_EnablingLeavesStoredDataUntouched backs both retroactivity
