@@ -75,7 +75,7 @@ type storedBlob struct {
 	Size       int
 
 	Lines    int
-	LastByte byte // populated only if countLines=true (Lines!=0)
+	LastByte byte // populated only if countLines=true (Lines!=0), see countingWriter
 
 	// See message.Part.Deduped / Created.
 	Deduped bool

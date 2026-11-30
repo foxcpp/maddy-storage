@@ -360,8 +360,6 @@ func (uc *Usecase) storeRawPart(
 	ctx context.Context, accountID uuid.UUID,
 	msgID uuid.UUID, tempBuf Buffer,
 ) (part *message.NewPart, err error) {
-	log := contextlib.Logger(ctx)
-
 	var inline []byte
 	var blobID string
 	var blobSize uint32
@@ -380,21 +378,16 @@ func (uc *Usecase) storeRawPart(
 		defer rc.Close()
 
 		// The raw fallback stores a message that failed MIME tree parsing as one
-		// opaque blob. It has no part data to decide a disposition from, so it is
-		// never offered to deduplication: it keeps a private generated name and
-		// cleanup can delete it outright, exactly as before the feature existed.
+		// opaque blob. It has no part data to judge a disposition from, so it is
+		// never offered to deduplication. eligible=false sets the hasher to nil,
+		// so even when the store can rename, storeByRename returns uniqueID
+		// unhashed: the name stays private to this write and cleanup can delete
+		// it outright, exactly as before the feature existed. A failed write is
+		// cleaned up by the service itself, which owns the writer.
 		blob, err := uc.storeExternalBlob(ctx, accountID, msgID, msgID, rc, false, false)
 		if err != nil {
 			return nil, storeerrors.InternalError{Reason: fmt.Errorf("store external part: %v", err)}
 		}
-		defer func() {
-			if err != nil {
-				derr := uc.blobStore.Delete(ctx, blob.ExternalID)
-				if derr != nil {
-					log.Error("failed to delete blob store buffer", zap.Error(derr), zap.String("key", blob.ExternalID))
-				}
-			}
-		}()
 
 		blobID = blob.ExternalID
 		blobSize = uint32(blob.Size)

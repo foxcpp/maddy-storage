@@ -648,6 +648,10 @@ func (uc *Usecase) partEligible(data *message.ContentPartData) bool {
 	return data.Disposition != nil && strings.EqualFold(data.Disposition.Value, "attachment")
 }
 
+// countingWriter tallies what passes through it while the dedup service consumes
+// the part. Size is always recorded because every caller needs it; Lines and
+// LastByte are only recorded when countLines asks for them, which is how
+// storedBlob documented them before the service owned the writer.
 type countingWriter struct {
 	countLines bool
 	Lines      int
@@ -659,10 +663,10 @@ func (c *countingWriter) Write(p []byte) (n int, err error) {
 	n = len(p)
 	if c.countLines {
 		c.Lines += bytes.Count(p, []byte("\r\n"))
+		if n != 0 {
+			c.LastByte = p[n-1]
+		}
 	}
 	c.Size += n
-	if len(p) != 0 {
-		c.LastByte = p[n-1]
-	}
 	return
 }

@@ -110,6 +110,86 @@ func TestMessage_DisabledDeduplicationUsesGeneratedNames(t *testing.T) {
 	require.NotZero(t, blobs.Len())
 }
 
+// TestMessage_ExternalPartAccountingCountLinesFalse pins what the counter reports
+// when the caller does not ask for lines. storeRFC822 is the one countLines=false
+// call site, and its blob is always a header ending in LF, so no message-level
+// assertion can distinguish correct accounting from a counter that records
+// LastByte (or lines) anyway. Assert the contract directly instead.
+func TestMessage_ExternalPartAccountingCountLinesFalse(t *testing.T) {
+	uc, _, acct := initMessageTestUsecase(t)
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+
+	const lines = 200
+	body := strings.Repeat(strings.Repeat("a", 99)+"\r\n", lines)
+
+	msgID := uuid.NewV7()
+	blob, err := uc.storePartBlob(ctx, acct.ID, msgID, uuid.NewV7(),
+		strings.NewReader(body), false, false)
+	require.NoError(t, err)
+	require.NotEmpty(t, blob.ExternalID, "the body must be big enough to be external")
+
+	// Size is always counted: every caller needs it.
+	require.Equal(t, len(body), blob.Size)
+	// Neither lines nor the last byte are requested, so neither is reported. The
+	// produced blob still ends in LF; an implementation that records LastByte
+	// anyway contradicts storedBlob's documented invariant.
+	require.Zero(t, blob.Lines)
+	require.Zero(t, blob.LastByte)
+}
+
+// TestMessage_ExternalPartAccounting pins the size and line accounting of a part
+// that actually goes to the blob store. Every fixture in TestMessage_CreateMessage
+// is small enough to stay inline, so without this the counting on the external path
+// is untested and an undercount silently underflows ContentSize.
+//
+// The attachment body has to contain newlines, otherwise ContentLines is zero for
+// correct and broken implementations alike.
+func TestMessage_ExternalPartAccounting(t *testing.T) {
+	uc, _, acct := initMessageTestUsecase(t)
+
+	const lines = 200
+	body := strings.Repeat(strings.Repeat("a", 99)+"\r\n", lines)
+
+	msg := createTestMessageWithAttachment(t, uc, acct, "a.txt", body)
+
+	var attachment *message.Part
+	for i := range msg.Parts {
+		if msg.Parts[i].ExternalBlobID != "" {
+			attachment = &msg.Parts[i]
+		}
+	}
+	require.NotNil(t, attachment, "the attachment must be large enough to be stored externally")
+	require.Empty(t, attachment.Inline, "an external part keeps no inline copy")
+
+	// The body is one octet per character and one line per CRLF.
+	require.Equal(t, uint32(len(body)), attachment.Content.ContentSize)
+	require.Equal(t, int64(lines), attachment.Content.ContentLines)
+
+	// The attachment ends with CRLF, so the trailing separator line counts as
+	// multipart overhead. This is what makes LastByte observable: it is only
+	// inspected for countLines parts, which is this one.
+	require.Equal(t, int64(1), attachment.Content.MultipartLines)
+
+	// Per-part totals must add up, and so must the message total.
+	require.Equal(t, attachment.Content.HeaderSize+attachment.Content.ContentSize,
+		attachment.TotalSize())
+	require.Equal(t, attachment.Content.HeaderLines+int64(lines)+1,
+		attachment.TotalLines())
+
+	var sum uint32
+	var totalLines int64
+	for _, p := range msg.Parts {
+		sum += p.TotalSize()
+		totalLines += p.TotalLines()
+	}
+	require.Equal(t, sum, msg.TotalSize)
+
+	// The message total must include the whole body, not just the inline parts:
+	// an undercounted attachment would make it too small.
+	require.Greater(t, msg.TotalSize, uint32(len(body)))
+	require.NotZero(t, attachment.Content.ContentSize)
+}
+
 func TestMessage_CreateMessage(t *testing.T) {
 	uc, blobs, acct := initMessageTestUsecase(t)
 	now := time.Now().In(time.UTC)
