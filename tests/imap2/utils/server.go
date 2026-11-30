@@ -32,6 +32,8 @@ import (
 var (
 	flagDBImpl  = flag.String("test.db", "sqlite", "Database/repository implementation to use")
 	flagIMAPLog = flag.Bool("test.imap-log", false, "Write IMAP commands to test log")
+	flagDedup   = flag.Bool("test.dedup-enabled", false,
+		"Force content-addressed deduplication of external parts on for every test server the suite builds")
 )
 
 type testAuth struct {
@@ -88,6 +90,11 @@ func Dedup(enable bool) TestServerOption {
 		s.dedupConfig = dedup.DefaultConfig(enable)
 	}
 }
+
+// DedupForcedByFlag reports whether -test.dedup-enabled is set. Tests that pin
+// the harness default must skip under it, since the flag deliberately
+// overrides that default for every server the suite builds.
+func DedupForcedByFlag() bool { return *flagDedup }
 
 func (s *Server) Run() {
 	if s.listener != nil {
@@ -240,6 +247,12 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 
 	s.Auth = &testAuth{
 		Creds: map[string]string{},
+	}
+
+	// The suite-wide flag sets the baseline; an explicit Dedup option below
+	// still wins over it.
+	if *flagDedup {
+		s.dedupConfig = dedup.DefaultConfig(true)
 	}
 
 	// Options are applied before usecases are constructed so that they can

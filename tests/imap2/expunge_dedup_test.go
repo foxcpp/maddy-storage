@@ -126,6 +126,10 @@ func TestExpungeReclaimsExpiredDedupTombstone(t *testing.T) {
 // TestTestServerDeduplicatesNothingByDefault pins the harness default, since
 // every other test in this directory builds its server with TestServer(t).
 func TestTestServerDeduplicatesNothingByDefault(t *testing.T) {
+	if utils.DedupForcedByFlag() {
+		t.Skip("this test pins the harness default; -test.dedup-enabled deliberately overrides it")
+	}
+
 	ctx := t.Context()
 
 	s := utils.TestServer(t)
