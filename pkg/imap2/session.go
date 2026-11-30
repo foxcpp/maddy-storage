@@ -176,16 +176,16 @@ func (b *Backend) newSession(c *imapserver.Conn) (imapserver.Session, *imapserve
 	})
 
 	return &session{
-		b:             b,
-		c:             c,
-		sid:           sid,
-		log:           log,
-		ctx:           ctx,
-		sessionCancel: sessionCancel,
-		sessionTask:   task,
-	}, &imapserver.GreetingData{
-		PreAuth: false,
-	}, nil
+			b:             b,
+			c:             c,
+			sid:           sid,
+			log:           log,
+			ctx:           ctx,
+			sessionCancel: sessionCancel,
+			sessionTask:   task,
+		}, &imapserver.GreetingData{
+			PreAuth: false,
+		}, nil
 }
 
 type session struct {
