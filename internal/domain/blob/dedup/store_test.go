@@ -29,7 +29,6 @@ const (
 // blobRoot and tempRoot are only set for the filesystem pair, which has no
 // Len() to consult.
 type env struct {
-	name     string
 	svc      dedup.Service
 	blobs    blob.Store
 	temp     blob.Store
@@ -71,7 +70,6 @@ func renameEnv(t *testing.T) env {
 	require.NoError(t, err)
 
 	return env{
-		name:     "rename",
 		svc:      svc,
 		blobs:    blobs,
 		temp:     temp,
@@ -91,7 +89,6 @@ func copyEnv(t *testing.T) env {
 	require.NoError(t, err)
 
 	return env{
-		name:     "copy",
 		svc:      svc,
 		blobs:    blobs,
 		temp:     temp,
@@ -430,6 +427,161 @@ func (w *syncWriter) Close() error {
 	defer w.store.mu.Unlock()
 	w.store.blobs[w.path] = w.buf.Bytes()
 	return nil
+}
+
+// failingWriteStore is a copy-strategy blob store whose writer fails while the
+// published name is being written. Create succeeds and registers the name, so
+// the destination really exists (empty) when the write fails; only copyTo's
+// cleanup can make it disappear again.
+type failingWriteStore struct {
+	*storememory.Store
+	created []string
+}
+
+func (s *failingWriteStore) Create(ctx context.Context, path string) (io.WriteCloser, error) {
+	w, err := s.Store.Create(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	s.created = append(s.created, path)
+	return failingWriter{w}, nil
+}
+
+type failingWriter struct{ io.WriteCloser }
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+// TestPublishCopyFailureLeavesNothingBehind forces the temp->blob publish copy
+// to fail, which is the only way to reach copyTo's destination cleanup. The
+// failing writer has already had its name registered, so the blob store would
+// still hold an empty object unless copyTo deletes it.
+func TestPublishCopyFailureLeavesNothingBehind(t *testing.T) {
+	blobs := &failingWriteStore{Store: storememory.New()}
+	temp := storememory.New()
+	require.NotImplements(t, (*blob.RenameStore)(nil), blobs,
+		"this case must exercise the copy strategy")
+
+	svc, err := dedup.New(dedup.DefaultConfig(true), blobs, temp)
+	require.NoError(t, err)
+
+	content := strings.Repeat("i", 20000)
+	id, created, err := svc.Store(context.Background(), "publish-fails", strings.NewReader(content), true)
+	require.Error(t, err)
+	require.Empty(t, id)
+	require.False(t, created)
+
+	require.Len(t, blobs.created, 1, "the publish copy must have created exactly one destination")
+	dst := blobs.created[0]
+	require.True(t, strings.HasPrefix(dst, "dedup/"), "dst %q must be the hash name", dst)
+
+	_, err = blobs.Open(context.Background(), dst)
+	require.True(t, blob.IsNotFound(err), "the failed publish must not leave %q behind", dst)
+	require.Zero(t, temp.Len(), "the temp copy must be removed")
+}
+
+// closeFailingStore is a blob store whose destination writer writes normally but
+// fails on Close. Create registers the name, so the object is present until the
+// cleanup path removes it.
+type closeFailingStore struct {
+	*storememory.Store
+	created []string
+}
+
+func (s *closeFailingStore) Create(ctx context.Context, path string) (io.WriteCloser, error) {
+	w, err := s.Store.Create(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	s.created = append(s.created, path)
+	return closeFailingWriter{w}, nil
+}
+
+type closeFailingWriter struct{ io.WriteCloser }
+
+func (closeFailingWriter) Close() error { return errors.New("close failed") }
+
+// TestCloseFailureRemovesThePartialBlob covers storeDirect, the path the no-op
+// and the ineligible-part write both use: a destination close failure must
+// surface and must not leave the partial object behind.
+func TestCloseFailureRemovesThePartialBlob(t *testing.T) {
+	blobs := &closeFailingStore{Store: storememory.New()}
+
+	svc, err := dedup.New(dedup.Config{}, blobs, nil)
+	require.NoError(t, err)
+
+	id, created, err := svc.Store(context.Background(), "close-fails", strings.NewReader("content"), true)
+	require.ErrorContains(t, err, "close")
+	require.Empty(t, id)
+	require.False(t, created)
+
+	_, err = blobs.Open(context.Background(), "close-fails")
+	require.True(t, blob.IsNotFound(err), "the partial blob must be removed")
+}
+
+// TestPublishCloseFailureRemovesThePartialBlob covers copyTo's destination close
+// handling, which is separate from storeDirect's.
+func TestPublishCloseFailureRemovesThePartialBlob(t *testing.T) {
+	blobs := &closeFailingStore{Store: storememory.New()}
+	temp := storememory.New()
+	require.NotImplements(t, (*blob.RenameStore)(nil), blobs,
+		"this case must exercise the copy strategy")
+
+	svc, err := dedup.New(dedup.DefaultConfig(true), blobs, temp)
+	require.NoError(t, err)
+
+	content := strings.Repeat("j", 20000)
+	id, created, err := svc.Store(context.Background(), "publish-close-fails", strings.NewReader(content), true)
+	require.ErrorContains(t, err, "close")
+	require.Empty(t, id)
+	require.False(t, created)
+
+	require.Len(t, blobs.created, 1, "the publish copy must have created exactly one destination")
+	dst := blobs.created[0]
+	_, err = blobs.Open(context.Background(), dst)
+	require.True(t, blob.IsNotFound(err), "the partial blob %q must be removed", dst)
+	require.Zero(t, temp.Len(), "the temp copy must be removed")
+}
+
+// closeErrReaderStore is a temp store whose readers fail on Close, so copyTo's
+// source-close handling can be exercised independently of the destination.
+type closeErrReaderStore struct{ *storememory.Store }
+
+func (s closeErrReaderStore) Open(ctx context.Context, path string) (io.ReadCloser, error) {
+	rc, err := s.Store.Open(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return closeErrReader{rc}, nil
+}
+
+type closeErrReader struct{ io.ReadCloser }
+
+func (closeErrReader) Close() error { return errors.New("source close failed") }
+
+// TestPublishSourceCloseFailureRemovesThePartialBlob covers copyTo's source
+// close handling: the destination write succeeds, but the temp read-closer
+// fails, which must still fail the store and remove the published object.
+func TestPublishSourceCloseFailureRemovesThePartialBlob(t *testing.T) {
+	blobs := storememory.New()
+	temp := closeErrReaderStore{storememory.New()}
+	require.NotImplements(t, (*blob.RenameStore)(nil), blobs,
+		"this case must exercise the copy strategy")
+
+	svc, err := dedup.New(dedup.DefaultConfig(true), blobs, temp)
+	require.NoError(t, err)
+
+	content := strings.Repeat("k", 20000)
+	id, created, err := svc.Store(context.Background(), "source-close-fails", strings.NewReader(content), true)
+	require.ErrorContains(t, err, "close")
+	require.Empty(t, id)
+	require.False(t, created)
+
+	_, err = blobs.Open(context.Background(), "source-close-fails")
+	require.True(t, blob.IsNotFound(err), "the generated name must not be left behind")
+
+	// The blob store must hold nothing: not the hash name, not the generated one.
+	require.Zero(t, blobs.Len(), "no blob may survive a failed publish")
+	require.Zero(t, temp.Len(), "the temp copy must be removed")
 }
 
 func TestDisabledConfigIsNoOp(t *testing.T) {
