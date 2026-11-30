@@ -2,6 +2,7 @@ package message
 
 import (
 	"context"
+	"time"
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
@@ -29,6 +30,20 @@ type Repo interface {
 
 	TouchMsgs(ctx context.Context, ids []uuid.UUID, newModSeq folder.ModSeq) error
 
-	DeletableExternalIDs(ctx context.Context, ids []string) ([]string, error)
+	// ClaimUnreferencedExternalIDs deletes the counter rows of ids that are not
+	// referenced (copies = 0) and returns the ids it claimed. Only the caller
+	// that claims an id may delete its blob, so a single DELETE decides
+	// ownership rather than a read followed by a write.
+	ClaimUnreferencedExternalIDs(ctx context.Context, ids []string) ([]string, error)
+
+	// OrphanExternalIDs returns tombstoned ids (copies = 0) whose grace period
+	// started before olderThan, up to limit.
+	OrphanExternalIDs(ctx context.Context, olderThan time.Time, limit int) ([]string, error)
+
+	// RegisterOrphanBlob records id as an unreferenced deduplicated blob so the
+	// reclamation pass removes it after the grace period. It does nothing if a
+	// counter row already exists, which is what makes a concurrent adoption win.
+	RegisterOrphanBlob(ctx context.Context, id string) error
+
 	DanglingMsgIDs(ctx context.Context, limit int) ([]uuid.UUID, error)
 }

@@ -8,6 +8,7 @@
 package model
 
 type MessagesExternalIDCounters struct {
-	ExternalID string `sql:"primary_key"`
-	Copies     int64
+	ExternalID   string `sql:"primary_key"`
+	Copies       int64
+	PendingSince *int64
 }

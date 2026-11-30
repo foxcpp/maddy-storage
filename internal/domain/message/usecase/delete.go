@@ -6,6 +6,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
@@ -130,18 +131,36 @@ func (uc *Usecase) Delete(
 	return deleted, nil
 }
 
-func (uc *Usecase) deleteExternalIDs(ctx context.Context, ids []string) error {
-	if len(ids) == 0 {
+// deleteMessagesWithBlobs removes the messages and claims the blobs that their
+// part rows referenced, in one write transaction. The claim runs after the
+// deletion because that is what drives the reference counters to zero. Files are
+// removed only once the claim is committed, so a rollback leaves them in place.
+func (uc *Usecase) deleteMessagesWithBlobs(ctx context.Context, msgIDs []uuid.UUID, externalIDs []string) error {
+	if len(msgIDs) == 0 {
 		return nil
 	}
 
-	ids, err := uc.repos.Message().DeletableExternalIDs(ctx, ids)
+	var claimed []string
+	err := uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
+		if err := repos.Message().DeleteByID(ctx, msgIDs...); err != nil {
+			return fmt.Errorf("failed to delete messages from db: %w", err)
+		}
+		if len(externalIDs) == 0 {
+			return nil
+		}
+		var cerr error
+		claimed, cerr = repos.Message().ClaimUnreferencedExternalIDs(ctx, externalIDs)
+		if cerr != nil {
+			return fmt.Errorf("claim external blobs: %w", cerr)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
 
-	for _, id := range ids {
-		if err := uc.blobStore.Delete(ctx, id); err != nil {
+	for _, id := range claimed {
+		if err := uc.blobStore.Delete(ctx, id); err != nil && !blob.IsNotFound(err) {
 			return fmt.Errorf("delete blob %s: %w", id, err)
 		}
 	}
@@ -180,14 +199,8 @@ func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {
 		}
 	}
 
-	if len(externalIDs) > 0 {
-		if err := uc.deleteExternalIDs(ctx, externalIDs); err != nil {
-			return err
-		}
-	}
-
-	if err := uc.repos.Message().DeleteByID(ctx, msgIDs...); err != nil {
-		return fmt.Errorf("failed to delete messages from db: %w", err)
+	if err := uc.deleteMessagesWithBlobs(ctx, msgIDs, externalIDs); err != nil {
+		return err
 	}
 
 	contextlib.Logger(ctx).Info("dangling messages deleted from db and storage",
@@ -235,14 +248,8 @@ func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID uuid.UU
 		}
 	}
 
-	if len(externalIDs) > 0 {
-		if err := uc.deleteExternalIDs(ctx, externalIDs); err != nil {
-			return err
-		}
-	}
-
-	if err := uc.repos.Message().DeleteByID(ctx, msgIDs...); err != nil {
-		return fmt.Errorf("failed to delete messages from db: %w", err)
+	if err := uc.deleteMessagesWithBlobs(ctx, msgIDs, externalIDs); err != nil {
+		return err
 	}
 
 	contextlib.Logger(ctx).Info("messages deleted from db and storage",

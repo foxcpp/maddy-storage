@@ -17,8 +17,9 @@ type messagesExternalIDCountersTable struct {
 	sqlite.Table
 
 	// Columns
-	ExternalID sqlite.ColumnString
-	Copies     sqlite.ColumnInteger
+	ExternalID   sqlite.ColumnString
+	Copies       sqlite.ColumnInteger
+	PendingSince sqlite.ColumnInteger
 
 	AllColumns     sqlite.ColumnList
 	MutableColumns sqlite.ColumnList
@@ -60,19 +61,21 @@ func newMessagesExternalIDCountersTable(schemaName, tableName, alias string) *Me
 
 func newMessagesExternalIDCountersTableImpl(schemaName, tableName, alias string) messagesExternalIDCountersTable {
 	var (
-		ExternalIDColumn = sqlite.StringColumn("external_id")
-		CopiesColumn     = sqlite.IntegerColumn("copies")
-		allColumns       = sqlite.ColumnList{ExternalIDColumn, CopiesColumn}
-		mutableColumns   = sqlite.ColumnList{CopiesColumn}
-		defaultColumns   = sqlite.ColumnList{CopiesColumn}
+		ExternalIDColumn   = sqlite.StringColumn("external_id")
+		CopiesColumn       = sqlite.IntegerColumn("copies")
+		PendingSinceColumn = sqlite.IntegerColumn("pending_since")
+		allColumns         = sqlite.ColumnList{ExternalIDColumn, CopiesColumn, PendingSinceColumn}
+		mutableColumns     = sqlite.ColumnList{CopiesColumn, PendingSinceColumn}
+		defaultColumns     = sqlite.ColumnList{CopiesColumn, PendingSinceColumn}
 	)
 
 	return messagesExternalIDCountersTable{
 		Table: sqlite.NewTable(schemaName, tableName, alias, allColumns...),
 
 		//Columns
-		ExternalID: ExternalIDColumn,
-		Copies:     CopiesColumn,
+		ExternalID:   ExternalIDColumn,
+		Copies:       CopiesColumn,
+		PendingSince: PendingSinceColumn,
 
 		AllColumns:     allColumns,
 		MutableColumns: mutableColumns,

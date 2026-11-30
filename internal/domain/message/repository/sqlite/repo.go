@@ -496,27 +496,78 @@ func (r repo) TouchMsgs(ctx context.Context, ids []uuid.UUID, newModSeq folder.M
 	return nil
 }
 
-func (r repo) DeletableExternalIDs(ctx context.Context, ids []string) ([]string, error) {
-	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.DeletableExternalIDs").End()
+func (r repo) ClaimUnreferencedExternalIDs(ctx context.Context, ids []string) ([]string, error) {
+	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.ClaimUnreferencedExternalIDs").End()
 
 	if len(ids) == 0 {
 		return nil, nil
 	}
 
 	var dtos []model.MessagesExternalIDCounters
-	stmt := j.SELECT(table.MessagesExternalIDCounters.ExternalID).
-		FROM(table.MessagesExternalIDCounters).
+	stmt := table.MessagesExternalIDCounters.DELETE().
 		WHERE(table.MessagesExternalIDCounters.ExternalID.IN(sqlite.StringValues(ids)...).
-			AND(table.MessagesExternalIDCounters.Copies.EQ(j.Int(0))))
+			AND(table.MessagesExternalIDCounters.Copies.EQ(j.Int(0)))).
+		RETURNING(table.MessagesExternalIDCounters.ExternalID)
 	if err := r.executor.Query(ctx, stmt, &dtos); err != nil {
-		return nil, storeerrors.InternalError{Reason: err}
+		return nil, storeerrors.InternalError{Reason: fmt.Errorf("claim external ids: %w", err)}
 	}
 
-	deletable := make([]string, len(dtos))
+	claimed := make([]string, len(dtos))
 	for i, d := range dtos {
-		deletable[i] = d.ExternalID
+		claimed[i] = d.ExternalID
 	}
-	return deletable, nil
+	return claimed, nil
+}
+
+func (r repo) OrphanExternalIDs(ctx context.Context, olderThan time.Time, limit int) ([]string, error) {
+	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.OrphanExternalIDs").End()
+
+	// pending_since is Unix seconds. A NULL means the row predates the tombstone
+	// column: 00002 recreates the decrement trigger, so every row that reaches
+	// zero afterwards gets a timestamp. Rows at zero with no timestamp were
+	// therefore already unreferenced before the upgrade and are treated as
+	// long past their deadline so they do not wait out a fresh grace period.
+	//
+	// The comparison is inclusive because both sides have one-second resolution:
+	// with a strict LT, a zero grace period would not reclaim a tombstone
+	// written in the current second, so a sweep immediately after a failed write
+	// would repeatedly find nothing.
+	var dtos []model.MessagesExternalIDCounters
+	stmt := j.SELECT(table.MessagesExternalIDCounters.ExternalID).
+		FROM(table.MessagesExternalIDCounters).
+		WHERE(table.MessagesExternalIDCounters.Copies.EQ(j.Int(0)).
+			AND(j.OR(
+				table.MessagesExternalIDCounters.PendingSince.IS_NULL(),
+				table.MessagesExternalIDCounters.PendingSince.LT_EQ(
+					j.Int(olderThan.Unix()),
+				),
+			))).
+		ORDER_BY(table.MessagesExternalIDCounters.ExternalID.ASC()).
+		LIMIT(int64(limit))
+	if err := r.executor.Query(ctx, stmt, &dtos); err != nil {
+		return nil, storeerrors.InternalError{Reason: fmt.Errorf("orphan external ids: %w", err)}
+	}
+
+	ids := make([]string, len(dtos))
+	for i, d := range dtos {
+		ids[i] = d.ExternalID
+	}
+	return ids, nil
+}
+
+func (r repo) RegisterOrphanBlob(ctx context.Context, id string) error {
+	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.RegisterOrphanBlob").End()
+
+	stmt := table.MessagesExternalIDCounters.INSERT(
+		table.MessagesExternalIDCounters.ExternalID,
+		table.MessagesExternalIDCounters.Copies,
+		table.MessagesExternalIDCounters.PendingSince,
+	).VALUES(id, j.Int(0), j.Int(time.Now().Unix())).
+		ON_CONFLICT(table.MessagesExternalIDCounters.ExternalID).DO_NOTHING()
+	if _, err := r.executor.Exec(ctx, stmt); err != nil {
+		return storeerrors.InternalError{Reason: fmt.Errorf("register orphan blob: %w", err)}
+	}
+	return nil
 }
 
 // DanglingMsgIDs returns messages not referenced by any folder entry.

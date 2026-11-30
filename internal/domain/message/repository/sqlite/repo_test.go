@@ -13,6 +13,7 @@ import (
 	messagesqlite "github.com/foxcpp/maddy-storage/internal/domain/message/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
@@ -433,35 +434,144 @@ func TestMessage_TouchMsgsNoIDs(t *testing.T) {
 	require.Equal(t, folder.ModSeq(3), f.get(m.ID).ModSeq)
 }
 
-// nolint:goconst // Lots of repeated folder names, that is fine for tests.
-func TestMessage_DeletableExternalIDs(t *testing.T) {
-	f := newFixture(t)
+// storeExternal creates a message whose part references extID and returns the
+// message ID, so tests can drive the decrement trigger by deleting it.
+func (f *fixture) storeExternal(extID string) uuid.UUID {
+	f.t.Helper()
 
-	shared := f.store(withParts(externalPart(0, message.Path{1}, "shared")))
-	f.store(withParts(externalPart(0, message.Path{1}, "shared")))
-	solo := f.store(withParts(
-		inlinePart(0, message.Path{1}, "x"),
-		externalPart(1, message.Path{2}, "solo"),
-	))
-
-	got, err := f.repo.DeletableExternalIDs(f.ctx, []string{"shared", "solo", "unknown"})
-	require.NoError(t, err)
-	require.Empty(t, got, "all blobs are still referenced")
-
-	require.NoError(t, f.repo.DeleteByID(f.ctx, solo.ID))
-	require.NoError(t, f.repo.DeleteByID(f.ctx, shared.ID))
-
-	got, err = f.repo.DeletableExternalIDs(f.ctx, []string{"shared", "solo", "unknown"})
-	require.NoError(t, err)
-	require.Equal(t, []string{"solo"}, got, "shared blob still has a second copy")
+	m := f.store(withParts(externalPart(0, message.Path{1}, extID)))
+	return m.ID
 }
 
-func TestMessage_DeletableExternalIDsNoIDs(t *testing.T) {
+func TestMessage_ClaimUnreferencedExternalIDs(t *testing.T) {
 	f := newFixture(t)
 
-	got, err := f.repo.DeletableExternalIDs(f.ctx, nil)
+	// "shared" is referenced twice, "solo" once, "orphan" not at all.
+	const (
+		shared = "shared"
+		solo   = "solo"
+		orphan = "orphan"
+	)
+	f.storeExternal(shared)
+	f.storeExternal(shared)
+	f.storeExternal(solo)
+
+	_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.INSERT(
+		table.MessagesExternalIDCounters.ExternalID,
+		table.MessagesExternalIDCounters.Copies,
+	).VALUES(orphan, 0))
+	require.NoError(t, err)
+
+	got, err := f.repo.ClaimUnreferencedExternalIDs(f.ctx, []string{shared, solo, orphan, "unknown"})
+	require.NoError(t, err)
+	require.Equal(t, []string{orphan}, got)
+
+	// The claim is single-use: a second caller gets nothing for the same id.
+	got, err = f.repo.ClaimUnreferencedExternalIDs(f.ctx, []string{shared, solo, orphan, "unknown"})
 	require.NoError(t, err)
 	require.Empty(t, got)
+
+	// Referenced rows survive untouched.
+	got, err = f.repo.ClaimUnreferencedExternalIDs(f.ctx, []string{shared, solo})
+	require.NoError(t, err)
+	require.Empty(t, got)
+}
+
+func TestMessage_ClaimUnreferencedExternalIDsNoIDs(t *testing.T) {
+	f := newFixture(t)
+
+	got, err := f.repo.ClaimUnreferencedExternalIDs(f.ctx, nil)
+	require.NoError(t, err)
+	require.Empty(t, got)
+}
+
+func TestMessage_ClaimAfterDeleteFiresTriggers(t *testing.T) {
+	f := newFixture(t)
+	msgID := f.storeExternal("gen-1")
+
+	err := f.db.Tx(f.ctx, false, func(tx sqlcommon.Tx) error {
+		repo := messagesqlite.NewTx(tx)
+		if err := repo.DeleteByID(f.ctx, msgID); err != nil {
+			return err
+		}
+		claimed, err := repo.ClaimUnreferencedExternalIDs(f.ctx, []string{"gen-1"})
+		require.NoError(t, err)
+		require.Equal(t, []string{"gen-1"}, claimed,
+			"the decrement trigger must have produced a claimable row")
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestMessage_RegisterOrphanBlob(t *testing.T) {
+	f := newFixture(t)
+
+	require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, "dedup/aaa"))
+
+	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"dedup/aaa"}, got)
+
+	// Registering again is a no-op and must not reset the deadline or fail.
+	require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, "dedup/aaa"))
+
+	// A cutoff in the past excludes it.
+	got, err = f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(-time.Minute), 10)
+	require.NoError(t, err)
+	require.Empty(t, got)
+}
+
+func TestMessage_RegisterOrphanBlobKeepsReferencedRow(t *testing.T) {
+	f := newFixture(t)
+	f.storeExternal("dedup/bbb")
+
+	require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, "dedup/bbb"))
+
+	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Empty(t, got, "a referenced blob must not become an orphan tombstone")
+}
+
+func TestMessage_OrphanExternalIDsRespectsLimit(t *testing.T) {
+	f := newFixture(t)
+	for _, id := range []string{"dedup/a", "dedup/b", "dedup/c"} {
+		require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, id))
+	}
+
+	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(time.Hour), 2)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+}
+
+func TestMessage_DeleteStampsPendingSince(t *testing.T) {
+	f := newFixture(t)
+	msgID := f.storeExternal("gen-2")
+
+	require.NoError(t, f.repo.DeleteByID(f.ctx, msgID))
+
+	// The decrement trigger starts the grace period, so a cutoff before now must
+	// not see the row. Without a stamp the row is treated as long-past and the
+	// blob would be reclaimed without ever waiting out the grace period.
+	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(-time.Minute), 10)
+	require.NoError(t, err)
+	require.Empty(t, got, "a blob that just lost its last reference is still within the grace period")
+
+	got, err = f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(time.Minute), 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"gen-2"}, got)
+}
+
+func TestMessage_OrphanExternalIDsZeroGraceReclaims(t *testing.T) {
+	f := newFixture(t)
+	msgID := f.storeExternal("gen-3")
+
+	require.NoError(t, f.repo.DeleteByID(f.ctx, msgID))
+
+	// Stamps have one-second resolution, so a zero grace period must still see a
+	// tombstone written in the current second.
+	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now(), 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"gen-3"}, got)
 }
 
 // XXX: Old (gorm) implementation filtered by messages.account_id, a column
