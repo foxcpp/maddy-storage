@@ -530,19 +530,19 @@ func (r repo) OrphanExternalIDs(ctx context.Context, olderThan time.Time, limit 
 		return nil, nil
 	}
 
+	var dtos []model.MessagesExternalIDCounters
+
 	// pending_since is Unix seconds. NULL means "unknown", not "long ago": the
 	// decrement trigger clears the stamp when an adoption raises copies back above
 	// zero, so a zero row with no stamp may be a cancelled tombstone whose file a
 	// part still references. 00002 backfills pre-existing zero rows, so the only
-	// NULLs left are those cancelled tombstones and the crash window between the
-	// ALTER TABLE and the trigger recreation. Such rows are excluded; reclaiming
-	// them could delete a live blob.
+	// NULLs left are those cancelled tombstones. Such rows are excluded;
+	// reclaiming them could delete a live blob.
 	//
 	// The comparison is inclusive because both sides have one-second resolution:
 	// with a strict LT, a zero grace period would not reclaim a tombstone
 	// written in the current second, so a sweep immediately after a failed write
 	// would repeatedly find nothing.
-	var dtos []model.MessagesExternalIDCounters
 	stmt := j.SELECT(table.MessagesExternalIDCounters.ExternalID).
 		FROM(table.MessagesExternalIDCounters).
 		WHERE(table.MessagesExternalIDCounters.Copies.EQ(j.Int(0)).
