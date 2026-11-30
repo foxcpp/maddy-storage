@@ -11,6 +11,11 @@ import (
 
 const namePrefix = "dedup/"
 
+// NamePrefix is the blob-name namespace deduplicated parts live in. It is
+// exported so tests outside this package can distinguish shared content-
+// addressed blobs from per-part generated names without mirroring the string.
+const NamePrefix = namePrefix
+
 // resolveHash validates the configured hash function and resolves the effective
 // pepper. Empty values mean the documented defaults; an unknown name is an error
 // so a config typo fails at construction rather than silently falling back.

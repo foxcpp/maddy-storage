@@ -24,10 +24,6 @@ import (
 	"go.uber.org/zap/zaptest"
 )
 
-// dedupBlobPrefix mirrors dedup's unexported name prefix. Names outside it are
-// generated and private to one part.
-const dedupBlobPrefix = "dedup/"
-
 // initDedupTestUsecase is initMessageTestUsecase with deduplication enabled. It
 // hands back both blob stores so a test can inspect what was published.
 //
@@ -107,11 +103,11 @@ func storeNames(store *storememory.Store) []string {
 	return names
 }
 
-// dedupStoreNames returns the sorted names of the objects under the dedup prefix.
+// dedupBlobNames returns the sorted names of the objects under the dedup prefix.
 func dedupStoreNames(store *storememory.Store) []string {
 	names := make([]string, 0, len(store.Blobs))
 	for name := range store.Blobs {
-		if strings.HasPrefix(name, dedupBlobPrefix) {
+		if strings.HasPrefix(name, dedup.NamePrefix) {
 			names = append(names, name)
 		}
 	}
@@ -247,7 +243,7 @@ func TestDedup_IdenticalAttachmentsShareOneBlob(t *testing.T) {
 
 	require.Equal(t, firstPart.ExternalBlobID, secondPart.ExternalBlobID,
 		"identical content must share one name")
-	require.True(t, strings.HasPrefix(firstPart.ExternalBlobID, dedupBlobPrefix),
+	require.True(t, strings.HasPrefix(firstPart.ExternalBlobID, dedup.NamePrefix),
 		"deduplicated names live under the dedup prefix")
 	require.Equal(t, []string{firstPart.ExternalBlobID}, dedupStoreNames(blobs),
 		"the second store must not publish a second copy")

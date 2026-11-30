@@ -11,6 +11,13 @@ import (
 	"go.uber.org/zap"
 )
 
+// OrphanBlobGracePeriod is how long a deduplicated blob published by a write
+// that never produced a part row must sit unreferenced before an EXPUNGE sweep
+// may reclaim it. It matches the retention CleanDeleted uses, and it must stay
+// well above the one-second resolution of the tombstone timestamp: a shorter
+// window would reclaim blobs a concurrent writer is still adopting.
+const OrphanBlobGracePeriod = time.Hour
+
 func (s *session) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) error {
 	ctx, task := trace.NewTask(s.ctx, "maddy-storage/imap2.Expunge")
 	defer task.End()
@@ -55,7 +62,7 @@ func (s *session) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) error 
 		log.Error("failed to clean dangling messages", zap.Error(err))
 	}
 
-	if err := s.b.messages.ReclaimOrphanBlobs(ctx, time.Hour); err != nil {
+	if err := s.b.messages.ReclaimOrphanBlobs(ctx, OrphanBlobGracePeriod); err != nil {
 		log.Error("failed to reclaim orphan blobs", zap.Error(err))
 	}
 

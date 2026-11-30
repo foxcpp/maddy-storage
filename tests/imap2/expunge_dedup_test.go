@@ -1,38 +1,50 @@
 package imap2
 
-// Pins the grace period the IMAP layer hands to ReclaimOrphanBlobs. The sweep
-// itself is unit-tested in the message use case, but nothing else exercises the
-// EXPUNGE handler's argument: passing 0 there keeps the whole suite green while
-// reclaiming every fresh tombstone on the next EXPUNGE, which would delete a
-// blob another concurrent write is in the middle of adopting.
+// Pins the grace period the IMAP layer hands to ReclaimOrphanBlobs, in both
+// directions: the EXPUNGE handler must pass the documented hour (not merely
+// "something above zero", which is what a one-second tombstone timestamp would
+// otherwise be indistinguishable from), and the sweep must actually run and
+// reclaim an expired orphan. Without the second half, deleting the
+// ReclaimOrphanBlobs call altogether would keep every assertion here green.
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
+	maddyimap2 "github.com/foxcpp/maddy-storage/pkg/imap2"
 	"github.com/foxcpp/maddy-storage/tests/imap2/utils"
 	"github.com/stretchr/testify/require"
 )
 
-// dedupBlobPrefix mirrors dedup's unexported name prefix. Names outside it are
-// generated and private to one part.
-const dedupBlobPrefix = "dedup/"
+// The grace period is a policy value, so it is asserted against a literal. If
+// this test merely compared the constant to itself it would pin nothing.
+func TestExpungeOrphanGracePeriodIsOneHour(t *testing.T) {
+	require.Equal(t, time.Hour, maddyimap2.OrphanBlobGracePeriod)
+}
 
 // Expunging a message must not reclaim a tombstone that is still inside the
-// grace period. The tombstone is fresh (created by the write just below), so
-// with the intended time.Hour it is ineligible; with 0 the sweep claims it and
-// the file disappears.
+// grace period, and the instant handed to the sweep must be one hour ago — not
+// a minute, not a year. Any value above one second spares a fresh tombstone, so
+// the survival assertion alone cannot tell time.Hour from time.Minute or from
+// 365 days; the recorded threshold can.
 func TestExpungeKeepsFreshDedupTombstone(t *testing.T) {
 	ctx := t.Context()
+	rec := &sweepCallRecorder{}
 
-	s := utils.TestServer(t, utils.Dedup(true))
+	s := utils.TestServer(t, utils.Dedup(true), recordSweepThresholds(rec))
 	s.Run()
 	defer s.Close()
 
@@ -56,40 +68,61 @@ func TestExpungeKeepsFreshDedupTombstone(t *testing.T) {
 	require.Len(t, tombstoned, 1, "the published attachment must be left behind")
 	tombstonedID := tombstoned[0]
 
-	// The sweep is triggered by EXPUNGE, not by the tombstone's origin, so an
-	// ordinary message is enough to drive it.
-	msg := utils.CRLF(concTestMsg)
-	aCmd := cl.Append(folder.FolderINBOX, int64(len(msg)), &imap.AppendOptions{})
-	_, err = io.WriteString(aCmd, msg)
-	require.NoError(t, err)
-	require.NoError(t, aCmd.Close())
-	_, err = aCmd.Wait()
-	require.NoError(t, err)
+	appendAndExpunge(t, cl)
 
-	selectData, err := cl.Select(folder.FolderINBOX, &imap.SelectOptions{}).Wait()
-	require.NoError(t, err)
-	require.Equal(t, uint32(1), selectData.NumMessages)
+	// The sweep must have run exactly once, with a threshold one hour old. The
+	// elapsed test time is far below the one-minute tolerance.
+	calls := rec.calls()
+	require.Len(t, calls, 1, "EXPUNGE must run the orphan sweep once")
+	require.InDelta(t, time.Hour, time.Since(calls[0]), float64(time.Minute),
+		"the sweep must be given an hour-old threshold, not an arbitrary one")
 
-	seqSet := imap.SeqSet{imap.SeqRange{Start: 1, Stop: 0}}
-	_, err = cl.Store(seqSet, &imap.StoreFlags{
-		Flags: []imap.Flag{imap.FlagDeleted},
-		Op:    imap.StoreFlagsAdd,
-	}, nil).Collect()
-	require.NoError(t, err)
-
-	expunges, err := cl.Expunge().Collect()
-	require.NoError(t, err)
-	require.Equal(t, []uint32{1}, expunges, "the appended message must be expunged")
-
-	// The tombstone was created moments ago, so the grace period must protect
-	// it. A zero grace period reclaims it instead.
+	// The tombstone was created moments ago, so that hour protects it. A zero
+	// grace period reclaims it instead.
 	require.Contains(t, dedupBlobNames(s.BlobStore), tombstonedID,
 		"a fresh tombstone must survive the EXPUNGE sweep")
 }
 
-// The harness default must stay deduplication-off: everything here builds its
-// servers with TestServer(t), so an accidental non-zero default would silently
-// move the whole IMAP suite onto hash-named blobs.
+// The opposite direction: an orphan that has outlived the grace period must be
+// removed by a real EXPUNGE. The counter row and the file are real, the claim
+// and the unlink are real; only the clock is simulated, because nothing today
+// can backdate pending_since. Removing the ReclaimOrphanBlobs call from the
+// EXPUNGE handler leaves the file behind and fails here.
+func TestExpungeReclaimsExpiredDedupTombstone(t *testing.T) {
+	ctx := t.Context()
+	rec := &sweepCallRecorder{}
+
+	s := utils.TestServer(t, utils.Dedup(true), ageTombstones(rec))
+	s.Run()
+	defer s.Close()
+
+	username, password := s.Account()
+
+	recorder := utils.NewUnilateralRecorder()
+	cl := s.Client(recorder)
+	require.NoError(t, cl.Login(username, password).Wait())
+
+	acct, err := s.Accounts.GetByName(ctx, username)
+	require.NoError(t, err)
+
+	raw := dedupTombstoneRaw(strings.Repeat("a", 20000))
+	_, err = s.Message.CreateMessage(ctx, acct.ID, folder.FolderINBOX, time.Now(), nil,
+		int64(len(raw)), strings.NewReader(raw))
+	require.Error(t, err, "the deeply nested sibling must fail the store")
+
+	tombstoned := dedupBlobNames(s.BlobStore)
+	require.Len(t, tombstoned, 1, "the published attachment must be left behind")
+	tombstonedID := tombstoned[0]
+
+	appendAndExpunge(t, cl)
+
+	require.NotEmpty(t, rec.calls(), "EXPUNGE must run the orphan sweep")
+	require.NotContains(t, dedupBlobNames(s.BlobStore), tombstonedID,
+		"an orphan past the grace period must be reclaimed by the EXPUNGE sweep")
+}
+
+// TestTestServerDeduplicatesNothingByDefault pins the harness default, since
+// every other test in this directory builds its server with TestServer(t).
 func TestTestServerDeduplicatesNothingByDefault(t *testing.T) {
 	ctx := t.Context()
 
@@ -109,6 +142,126 @@ func TestTestServerDeduplicatesNothingByDefault(t *testing.T) {
 	require.NotEmpty(t, s.BlobStore.Blobs, "the attachment must be stored externally")
 	require.Empty(t, dedupBlobNames(s.BlobStore),
 		"deduplication must be off unless a test opts in")
+}
+
+// appendAndExpunge stores a small ordinary message and expunges it, so the
+// EXPUNGE handler — and its orphan sweep — runs against a real client.
+func appendAndExpunge(t *testing.T, cl *imapclient.Client) {
+	t.Helper()
+
+	msg := utils.CRLF(concTestMsg)
+	aCmd := cl.Append(folder.FolderINBOX, int64(len(msg)), &imap.AppendOptions{})
+	_, err := io.WriteString(aCmd, msg)
+	require.NoError(t, err)
+	require.NoError(t, aCmd.Close())
+	_, err = aCmd.Wait()
+	require.NoError(t, err)
+
+	selectData, err := cl.Select(folder.FolderINBOX, &imap.SelectOptions{}).Wait()
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), selectData.NumMessages)
+
+	seqSet := imap.SeqSet{imap.SeqRange{Start: 1, Stop: 0}}
+	_, err = cl.Store(seqSet, &imap.StoreFlags{
+		Flags: []imap.Flag{imap.FlagDeleted},
+		Op:    imap.StoreFlagsAdd,
+	}, nil).Collect()
+	require.NoError(t, err)
+
+	expunges, err := cl.Expunge().Collect()
+	require.NoError(t, err)
+	require.Equal(t, []uint32{1}, expunges, "the appended message must be expunged")
+}
+
+// sweepCallRecorder collects the olderThan values handed to OrphanExternalIDs.
+type sweepCallRecorder struct {
+	mu       sync.Mutex
+	recorded []time.Time
+}
+
+func (r *sweepCallRecorder) record(olderThan time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.recorded = append(r.recorded, olderThan)
+}
+
+// calls returns the recorded thresholds, oldest first.
+func (r *sweepCallRecorder) calls() []time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]time.Time(nil), r.recorded...)
+}
+
+// recordSweepThresholds installs a repository decorator that observes the
+// sweep's query without changing it.
+func recordSweepThresholds(rec *sweepCallRecorder) utils.TestServerOption {
+	return probeSweep(rec, nil)
+}
+
+// ageTombstones installs a repository decorator that reports every tombstone as
+// long expired, so a fresh orphan can stand in for one that has outlived an
+// hour.
+func ageTombstones(rec *sweepCallRecorder) utils.TestServerOption {
+	return probeSweep(rec, func(time.Time) time.Time {
+		return time.Now().Add(24 * time.Hour)
+	})
+}
+
+func probeSweep(rec *sweepCallRecorder, threshold func(time.Time) time.Time) utils.TestServerOption {
+	return func(s *utils.Server) {
+		s.ReposWrap = func(c repos.Container) repos.Container {
+			return probeRepos{
+				Container: c,
+				wrapMessage: func(m message.Repo) message.Repo {
+					return probedMessageRepo{Repo: m, rec: rec, threshold: threshold}
+				},
+			}
+		}
+	}
+}
+
+// probeRepos decorates a repository container. The sweep runs its query inside
+// a transaction, so the wrapper has to be applied to the transaction's
+// repositories as well — decorating only the container repository would hide it
+// from the path under test.
+type probeRepos struct {
+	repos.Container
+	wrapMessage func(message.Repo) message.Repo
+}
+
+func (p probeRepos) Message() message.Repo {
+	return p.wrapMessage(p.Container.Message())
+}
+
+func (p probeRepos) Tx(ctx context.Context, opts *repos.TxOptions, f func(context.Context, repos.Repos) error) error {
+	return p.Container.Tx(ctx, opts, func(ctx context.Context, r repos.Repos) error {
+		return f(ctx, probeTx{Repos: r, wrapMessage: p.wrapMessage})
+	})
+}
+
+type probeTx struct {
+	repos.Repos
+	wrapMessage func(message.Repo) message.Repo
+}
+
+func (p probeTx) Message() message.Repo {
+	return p.wrapMessage(p.Repos.Message())
+}
+
+// probedMessageRepo delegates to the real repository, recording what the sweep
+// asked for and, when threshold is set, reporting a different age.
+type probedMessageRepo struct {
+	message.Repo
+	rec       *sweepCallRecorder
+	threshold func(time.Time) time.Time
+}
+
+func (m probedMessageRepo) OrphanExternalIDs(ctx context.Context, olderThan time.Time, limit int) ([]string, error) {
+	m.rec.record(olderThan)
+	if m.threshold != nil {
+		olderThan = m.threshold(olderThan)
+	}
+	return m.Repo.OrphanExternalIDs(ctx, olderThan, limit)
 }
 
 // dedupAttachmentRaw builds a multipart message with one 20 KiB attachment,
@@ -176,11 +329,11 @@ func deepPartContent(depth int) string {
 	return b.String()
 }
 
-// dedupBlobNames returns the sorted names of the objects under the dedup prefix.
+// dedupBlobNames returns the sorted names of the objects in the dedup namespace.
 func dedupBlobNames(store *storememory.Store) []string {
 	names := make([]string, 0, len(store.Blobs))
 	for name := range store.Blobs {
-		if strings.HasPrefix(name, dedupBlobPrefix) {
+		if strings.HasPrefix(name, dedup.NamePrefix) {
 			names = append(names, name)
 		}
 	}
