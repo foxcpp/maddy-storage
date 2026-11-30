@@ -3,6 +3,7 @@ package messageusecase
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"uuid"
@@ -140,6 +141,135 @@ func inlineDispositionMessageRaw(name, body string) string {
 		"\r\n" +
 		body + "\r\n" +
 		"--xyz--\r\n"
+}
+
+// paddedMultipartRootRaw builds a message whose multipart root header is padded
+// past the given size, so the root is stored externally as header bytes only.
+// It differs from deepMultipartRootRaw in one respect that matters here: its
+// subparts are valid, so the message stores successfully and the recorded root
+// part can be inspected.
+func paddedMultipartRootRaw(pad int, name, body string) string {
+	return "From: a@example.com\r\n" +
+		"To: b@example.com\r\n" +
+		"Subject: t\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/mixed; boundary=xyz\r\n" +
+		"X-Pad: " + strings.Repeat("p", pad) + "\r\n" +
+		"\r\n" +
+		"--xyz\r\n" +
+		"Content-Type: text/plain\r\n" +
+		"\r\n" +
+		"hello\r\n" +
+		"--xyz\r\n" +
+		"Content-Type: application/octet-stream\r\n" +
+		"Content-Disposition: attachment; filename=\"" + name + "\"\r\n" +
+		"Content-Transfer-Encoding: binary\r\n" +
+		"\r\n" +
+		body + "\r\n" +
+		"--xyz--\r\n"
+}
+
+// paddedRFC822MessageRaw builds a message with a message/rfc822 child whose MIME
+// header is padded past the given size. Its nested message is a multipart, so
+// the container part stores only the two serialized headers and the nested
+// subparts are stored separately.
+func paddedRFC822MessageRaw(pad int, name, body string) string {
+	return "From: a@example.com\r\n" +
+		"To: b@example.com\r\n" +
+		"Subject: t\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/mixed; boundary=outer\r\n" +
+		"\r\n" +
+		"--outer\r\n" +
+		"Content-Type: text/plain\r\n" +
+		"\r\n" +
+		"hello\r\n" +
+		"--outer\r\n" +
+		"Content-Type: message/rfc822\r\n" +
+		"X-Pad: " + strings.Repeat("p", pad) + "\r\n" +
+		"\r\n" +
+		"From: inner@example.com\r\n" +
+		"To: inner@example.com\r\n" +
+		"Subject: inner\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/mixed; boundary=inner\r\n" +
+		"\r\n" +
+		"--inner\r\n" +
+		"Content-Type: application/octet-stream\r\n" +
+		"Content-Disposition: attachment; filename=\"" + name + "\"\r\n" +
+		"Content-Transfer-Encoding: binary\r\n" +
+		"\r\n" +
+		body + "\r\n" +
+		"--inner--\r\n" +
+		"--outer--\r\n"
+}
+
+// TestDedup_HeaderOnlyContainerKeepsGeneratedName backs "Header-only container
+// parts stay under generated names". A container carries no Content-Disposition,
+// so it is never an attachment, and the serialized header is all it stores.
+//
+// Both padding regimes are covered. 9000 bytes is the shape the existing
+// failure fixtures use (above InlineMaxPartSize, below DefaultMinSize); 20000 is
+// above DefaultMinSize as well, so eligibility alone decides the name and a
+// container that wrongly became eligible would move under dedup/ instead of
+// merely staying under MinSize. The second regime is what makes the scenario
+// falsifiable, the first documents the common shape.
+//
+// The store assertion is the indirect validation: the container and the
+// deduplicated attachment are two distinct objects. A container that became
+// eligible would move under dedup/ and the store would hold a single entry.
+func TestDedup_HeaderOnlyContainerKeepsGeneratedName(t *testing.T) {
+	body := strings.Repeat("d", 20000)
+
+	containers := []struct {
+		name      string
+		raw       func(pad int) string
+		container message.Path
+		subpart   message.Path
+	}{
+		{
+			name:      "multipart root",
+			raw:       func(pad int) string { return paddedMultipartRootRaw(pad, "a.bin", body) },
+			container: message.EmptyPath(),
+			subpart:   message.Path{2},
+		},
+		{
+			name:      "rfc822 container",
+			raw:       func(pad int) string { return paddedRFC822MessageRaw(pad, "a.bin", body) },
+			container: message.Path{2},
+			subpart:   message.Path{2, 1},
+		},
+	}
+
+	for _, c := range containers {
+		for _, pad := range []int{9000, 20000} {
+			t.Run(fmt.Sprintf("%s pad %d", c.name, pad), func(t *testing.T) {
+				env := newDedupEnv(t)
+				uc := env.usecase(dedup.DefaultConfig(true))
+				acct := env.newAccount("container")
+
+				msg, err := createTestMessageRaw(t, uc, acct, c.raw(pad))
+				require.NoError(t, err)
+
+				header := thePart(t, msg, c.container)
+				require.NotEmpty(t, header.ExternalBlobID,
+					"the padded container header must be stored externally")
+				require.NotContains(t, header.ExternalBlobID, dedup.NamePrefix,
+					"a container part must keep its generated name")
+				require.Contains(t, header.ExternalBlobID, acct.ID.String(),
+					"the generated name is derived from the account and part IDs")
+
+				attachment := thePart(t, msg, c.subpart)
+				require.True(t, strings.HasPrefix(attachment.ExternalBlobID, dedup.NamePrefix),
+					"the attachment below the container must still be deduplicated")
+
+				require.ElementsMatch(t,
+					[]string{header.ExternalBlobID, attachment.ExternalBlobID},
+					storeNames(env.blobs),
+					"the store must hold the generated container and the deduplicated attachment")
+			})
+		}
+	}
 }
 
 // TestDedup_PartEligible pins all four branches of partEligible directly. Only

@@ -11,7 +11,6 @@ import (
 	"github.com/felixge/fgprof"
 	maddy_storage "github.com/foxcpp/maddy-storage"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
-	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storefs "github.com/foxcpp/maddy-storage/internal/domain/blob/store/fs"
 	"github.com/foxcpp/maddy-storage/pkg/imap2"
 	"go.uber.org/zap"
@@ -56,7 +55,8 @@ func main() {
 	if *sqliteDB != "" {
 		cfg := maddy_storage.DefaultsSQLite
 		if *deduplicate {
-			cfg.Deduplicate = dedup.DefaultConfig(true)
+			// DefaultsSQLite already carries the documented values.
+			cfg.Deduplicate.Enabled = true
 		}
 
 		container, err = maddy_storage.NewUsingSQLite(

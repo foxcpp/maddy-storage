@@ -25,7 +25,13 @@ type SQLiteConfig struct {
 	Watcher    foldersqlite.WatcherConfig
 
 	// Deduplicate controls content-addressed storage of external message parts.
-	// The zero value, which DefaultsSQLite uses, disables it.
+	// The zero value means disabled, and it carries no defaults: MinSize 0 and
+	// AttachmentsOnly false are meaningful values there, so they cannot double
+	// as "unset". Start from DefaultsSQLite, which supplies the documented
+	// values (BLAKE2b, 16 KiB, attachments only, the default pepper) with
+	// Enabled false, and then set Enabled. When constructing a config by hand,
+	// use dedup.DefaultConfig(true) instead: a bare dedup.Config{Enabled: true}
+	// gets no defaults. See dedup.Config's doc comment.
 	Deduplicate dedup.Config
 }
 
@@ -45,6 +51,10 @@ var DefaultsSQLite = SQLiteConfig{
 		PollInterval:   time.Second,
 		MaxSyncEntries: 10000,
 	},
+	// The documented deduplication defaults are carried here with the feature
+	// off, so turning it on is a matter of setting Enabled. A config built from
+	// this container therefore needs no knowledge of the individual values.
+	Deduplicate: dedup.DefaultConfig(false),
 }
 
 func NewUsingSQLite(
