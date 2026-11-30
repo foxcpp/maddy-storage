@@ -116,9 +116,11 @@ func TestExpungeReclaimsExpiredDedupTombstone(t *testing.T) {
 
 	appendAndExpunge(t, cl)
 
-	require.NotEmpty(t, rec.calls(), "EXPUNGE must run the orphan sweep")
+	// The file assertion comes first so that deleting the sweep call reports
+	// "the orphan survived", not merely "nothing was recorded".
 	require.NotContains(t, dedupBlobNames(s.BlobStore), tombstonedID,
 		"an orphan past the grace period must be reclaimed by the EXPUNGE sweep")
+	require.NotEmpty(t, rec.calls(), "EXPUNGE must run the orphan sweep")
 }
 
 // TestTestServerDeduplicatesNothingByDefault pins the harness default, since
