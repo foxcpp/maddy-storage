@@ -1,0 +1,471 @@
+package dedup_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/foxcpp/maddy-storage/internal/domain/blob"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
+	storefs "github.com/foxcpp/maddy-storage/internal/domain/blob/store/fs"
+	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	hashBLAKE2b = "blake2b"
+	hashSHA256  = "sha256"
+)
+
+// env is one blob store pair plus the service built over it. Everything the
+// contract tests need to observe the store without looking inside it lives here;
+// blobRoot and tempRoot are only set for the filesystem pair, which has no
+// Len() to consult.
+type env struct {
+	name     string
+	svc      dedup.Service
+	blobs    blob.Store
+	temp     blob.Store
+	wantTemp bool // true when the fallback strategy is in use
+	blobRoot string
+	tempRoot string
+}
+
+// strategies is the shared table both publication strategies must pass. Every
+// contract test runs once per entry, so a behaviour cannot be true of only one
+// of them.
+var strategies = []struct {
+	name string
+	make func(t *testing.T) env
+}{
+	{name: "rename", make: renameEnv},
+	{name: "copy", make: copyEnv},
+}
+
+func forEachStrategy(t *testing.T, run func(t *testing.T, e env)) {
+	t.Helper()
+	for _, st := range strategies {
+		t.Run(st.name, func(t *testing.T) {
+			run(t, st.make(t))
+		})
+	}
+}
+
+func renameEnv(t *testing.T) env {
+	t.Helper()
+	blobRoot := t.TempDir()
+	tempRoot := t.TempDir()
+	blobs := storefs.New(blobRoot)
+	temp := storefs.New(tempRoot)
+	require.Implements(t, (*blob.RenameStore)(nil), blobs,
+		"the rename strategy needs a store that implements blob.RenameStore")
+
+	svc, err := dedup.New(dedup.DefaultConfig(true), blobs, temp)
+	require.NoError(t, err)
+
+	return env{
+		name:     "rename",
+		svc:      svc,
+		blobs:    blobs,
+		temp:     temp,
+		blobRoot: blobRoot,
+		tempRoot: tempRoot,
+	}
+}
+
+func copyEnv(t *testing.T) env {
+	t.Helper()
+	blobs := storememory.New()
+	temp := storememory.New()
+	require.NotImplements(t, (*blob.RenameStore)(nil), blobs,
+		"the fallback strategy must be exercised against a store without Rename")
+
+	svc, err := dedup.New(dedup.DefaultConfig(true), blobs, temp)
+	require.NoError(t, err)
+
+	return env{
+		name:     "copy",
+		svc:      svc,
+		blobs:    blobs,
+		temp:     temp,
+		wantTemp: true,
+	}
+}
+
+func store(t *testing.T, e env, uniqueID, content string, eligible bool) (string, bool) {
+	t.Helper()
+	id, created, err := e.svc.Store(context.Background(), uniqueID, strings.NewReader(content), eligible)
+	require.NoError(t, err)
+	return id, created
+}
+
+func readFrom(t *testing.T, blobs blob.Store, id string) string {
+	t.Helper()
+	rc, err := blobs.Open(context.Background(), id)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rc.Close()) }()
+
+	b, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	return string(b)
+}
+
+func read(t *testing.T, e env, id string) string {
+	t.Helper()
+	return readFrom(t, e.blobs, id)
+}
+
+// memLen asserts s is the memory store and reports how many entries it holds.
+func memLen(t *testing.T, s blob.Store) int {
+	t.Helper()
+	m, ok := s.(*storememory.Store)
+	require.True(t, ok, "expected a memory store, got %T", s)
+	return m.Len()
+}
+
+// countFiles reports how many non-directory entries sit under root, so the
+// filesystem pair can prove a failed write left nothing behind.
+func countFiles(t *testing.T, root string) int {
+	t.Helper()
+	n := 0
+	err := filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		require.NoError(t, err)
+		if !d.IsDir() {
+			n++
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	return n
+}
+
+// failingReader yields 32 bytes and then fails, standing in for a client that
+// disconnects mid-message.
+type failingReader struct{ sent bool }
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if !f.sent {
+		f.sent = true
+		return copy(p, strings.Repeat("x", 32)), nil
+	}
+	return 0, errors.New("client gone")
+}
+
+func TestBrokenInputLeavesNothingBehind(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		id, created, err := e.svc.Store(context.Background(), "broken", &failingReader{}, true)
+		require.Error(t, err)
+		require.Empty(t, id)
+		require.False(t, created)
+
+		if e.wantTemp {
+			require.Zero(t, memLen(t, e.temp), "the temp entry must be removed")
+			require.Zero(t, memLen(t, e.blobs), "no blob may be published")
+			return
+		}
+		require.Zero(t, countFiles(t, e.tempRoot), "the temp entry must be removed")
+		require.Zero(t, countFiles(t, e.blobRoot), "no blob may be published")
+	})
+}
+
+func TestFirstWritePublishesUnderHashName(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		content := strings.Repeat("a", 20000)
+		id, created := store(t, e, "first", content, true)
+
+		require.True(t, created)
+		require.True(t, strings.HasPrefix(id, "dedup/"), "id %q must live in the dedup namespace", id)
+		require.Equal(t, content, read(t, e, id))
+
+		_, err := e.blobs.Open(context.Background(), "first")
+		require.Error(t, err, "the generated name must be vacated on publish")
+	})
+}
+
+func TestSecondWriteReusesTheBlob(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		content := strings.Repeat("b", 20000)
+		firstID, firstCreated := store(t, e, "one", content, true)
+		require.True(t, firstCreated)
+
+		secondID, secondCreated := store(t, e, "two", content, true)
+		require.Equal(t, firstID, secondID)
+		require.False(t, secondCreated, "the second write must adopt the existing blob")
+	})
+}
+
+func TestSecondWriteLeavesNoTemporaryFile(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		content := strings.Repeat("c", 20000)
+		store(t, e, "keep", content, true)
+		store(t, e, "drop", content, true)
+
+		if e.wantTemp {
+			require.Zero(t, memLen(t, e.temp), "the temp copy must be removed after the publish")
+			return
+		}
+		_, err := e.blobs.Open(context.Background(), "drop")
+		require.Error(t, err, "the generated name must not survive the publish")
+	})
+}
+
+func TestIneligiblePartKeepsGeneratedName(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		content := strings.Repeat("d", 20000)
+		id, created := store(t, e, "plain-body", content, false)
+
+		require.Equal(t, "plain-body", id)
+		require.True(t, created)
+		require.Equal(t, content, read(t, e, id))
+	})
+}
+
+func TestBelowMinSizePartKeepsGeneratedName(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		content := strings.Repeat("e", int(dedup.DefaultMinSize)-1)
+		id, created := store(t, e, "small", content, true)
+
+		require.Equal(t, "small", id)
+		require.True(t, created)
+		require.Equal(t, content, read(t, e, id))
+
+		if e.wantTemp {
+			require.Zero(t, memLen(t, e.temp), "the temp copy must not outlive the store call")
+		}
+	})
+}
+
+func TestExactlyMinSizeIsDeduplicated(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		content := strings.Repeat("f", int(dedup.DefaultMinSize))
+		id, created := store(t, e, "exact", content, true)
+
+		require.True(t, created)
+		require.True(t, strings.HasPrefix(id, "dedup/"), "id %q must live in the dedup namespace", id)
+		require.Equal(t, content, read(t, e, id))
+	})
+}
+
+// TestKnownContentYieldsKnownName pins the exact published name for a known
+// input, through the real New/Store path rather than a test-local hasher. The
+// vectors below are the sha256/blake2b digests of pepper||content; a reversed
+// composition (content||pepper) hashes to something else, so this is what stops
+// such a swap from orphaning every blob already in a store.
+func TestKnownContentYieldsKnownName(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		for _, tc := range []struct {
+			hash string
+			want string
+		}{
+			{
+				hash: hashBLAKE2b,
+				want: "dedup/39ff769493b759d495ac315e13942c442c8ed91eefe7fc8fc510a470a3438f4e",
+			},
+			{
+				hash: hashSHA256,
+				want: "dedup/4d91f6fb6172e6cd90133de0858d5b9f26d0be6f856c6655aacd07b1efec12d7",
+			},
+		} {
+			t.Run(tc.hash, func(t *testing.T) {
+				cfg := dedup.DefaultConfig(true)
+				cfg.Hash = tc.hash
+				cfg.MinSize = 1
+
+				svc, err := dedup.New(cfg, e.blobs, e.temp)
+				require.NoError(t, err)
+
+				id, created, err := svc.Store(context.Background(), "golden-"+tc.hash,
+					strings.NewReader("content"), true)
+				require.NoError(t, err)
+				require.True(t, created)
+				require.Equal(t, tc.want, id)
+			})
+		}
+	})
+}
+
+func TestIneligiblePartNeverTouchesTempStore(t *testing.T) {
+	svc, err := dedup.New(dedup.DefaultConfig(true), storememory.New(), panickingStore{})
+	require.NoError(t, err)
+
+	content := strings.Repeat("g", 20000)
+	id, created, err := svc.Store(context.Background(), "plain", strings.NewReader(content), false)
+	require.NoError(t, err)
+	require.Equal(t, "plain", id)
+	require.True(t, created)
+}
+
+// panickingStore fails the test if anything reaches the temp store.
+type panickingStore struct{ blob.Store }
+
+func (panickingStore) Create(context.Context, string) (io.WriteCloser, error) {
+	panic("temp store must not be used for an ineligible part")
+}
+
+func TestConcurrentPublishReportsOneCreator(t *testing.T) {
+	t.Run("rename", func(t *testing.T) {
+		root := t.TempDir()
+		newSvc := func() dedup.Service {
+			svc, err := dedup.New(dedup.DefaultConfig(true), storefs.New(root), storefs.New(t.TempDir()))
+			require.NoError(t, err)
+			return svc
+		}
+		runConcurrent(t, newSvc(), newSvc(), storefs.New(root), true)
+	})
+
+	// The copy strategy probes the destination instead of publishing it
+	// atomically, so two simultaneous writers may both report created. What it
+	// must still guarantee is a shared, readable blob; design.md records the
+	// missing atomicity as the accepted risk.
+	t.Run("copy", func(t *testing.T) {
+		shared := newSyncStore()
+		newSvc := func() dedup.Service {
+			svc, err := dedup.New(dedup.DefaultConfig(true), shared, storememory.New())
+			require.NoError(t, err)
+			return svc
+		}
+		runConcurrent(t, newSvc(), newSvc(), shared, false)
+	})
+}
+
+// runConcurrent stores the same content through two services at once and checks
+// the published result. exactlyOneCreator is only contract for a store with an
+// atomic publish primitive.
+func runConcurrent(t *testing.T, a, b dedup.Service, blobs blob.Store, exactlyOneCreator bool) {
+	t.Helper()
+
+	content := strings.Repeat("h", 20000)
+	ids := make([]string, 2)
+	created := make([]bool, 2)
+	errs := make([]error, 2)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, svc := range []dedup.Service{a, b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			ids[i], created[i], errs[i] = svc.Store(context.Background(),
+				fmt.Sprintf("concurrent-%d", i), strings.NewReader(content), true)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for i := range errs {
+		require.NoError(t, errs[i])
+	}
+	require.Equal(t, ids[0], ids[1])
+	require.True(t, strings.HasPrefix(ids[0], "dedup/"), "id %q must live in the dedup namespace", ids[0])
+	require.Equal(t, content, readFrom(t, blobs, ids[0]))
+
+	creators := 0
+	for _, c := range created {
+		if c {
+			creators++
+		}
+	}
+	if exactlyOneCreator {
+		require.Equal(t, 1, creators, "atomic publish must report exactly one creator")
+		return
+	}
+	require.GreaterOrEqual(t, creators, 1, "the blob must be published by at least one writer")
+}
+
+// syncStore is a mutex-guarded in-memory blob.Store. storememory is a test
+// double with no internal locking, so the copy case needs a concurrency-safe
+// store of its own; the lock is held for the whole life of a Create writer so a
+// concurrent Open cannot observe a half-written buffer.
+type syncStore struct {
+	mu    sync.Mutex
+	blobs map[string][]byte
+}
+
+func newSyncStore() *syncStore {
+	return &syncStore{blobs: make(map[string][]byte)}
+}
+
+func (s *syncStore) Create(_ context.Context, path string) (io.WriteCloser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.blobs[path] = nil
+	return &syncWriter{store: s, path: path}, nil
+}
+
+func (s *syncStore) Open(_ context.Context, path string) (io.ReadCloser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.blobs[path]
+	if !ok {
+		return nil, blob.ErrNotFound
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+func (s *syncStore) Delete(_ context.Context, path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.blobs, path)
+	return nil
+}
+
+type syncWriter struct {
+	store *syncStore
+	path  string
+	buf   bytes.Buffer
+}
+
+func (w *syncWriter) Write(p []byte) (int, error) { return w.buf.Write(p) }
+
+func (w *syncWriter) Close() error {
+	w.store.mu.Lock()
+	defer w.store.mu.Unlock()
+	w.store.blobs[w.path] = w.buf.Bytes()
+	return nil
+}
+
+func TestDisabledConfigIsNoOp(t *testing.T) {
+	blobs := storememory.New()
+	temp := storememory.New()
+
+	svc, err := dedup.New(dedup.Config{}, blobs, temp)
+	require.NoError(t, err)
+
+	for _, eligible := range []bool{false, true} {
+		uniqueID := fmt.Sprintf("disabled-%t", eligible)
+		id, created, err := svc.Store(context.Background(), uniqueID,
+			strings.NewReader("content"), eligible)
+		require.NoError(t, err)
+		require.Equal(t, uniqueID, id, "the disabled service must record the generated name")
+		require.True(t, created)
+		require.Equal(t, "content", readFrom(t, blobs, uniqueID))
+	}
+
+	require.Zero(t, temp.Len(), "the disabled service must not touch the temp store")
+}
+
+func TestUnknownHashIsRejectedByNew(t *testing.T) {
+	svc, err := dedup.New(dedup.Config{Enabled: true, Hash: "md5"}, storememory.New(), storememory.New())
+	require.ErrorContains(t, err, "md5")
+	require.Nil(t, svc)
+}
+
+func TestFallbackRequiresTempStore(t *testing.T) {
+	svc, err := dedup.New(dedup.DefaultConfig(true), storememory.New(), nil)
+	require.Error(t, err)
+	require.Nil(t, svc)
+	require.ErrorContains(t, err, "temp store")
+
+	// The rename path never opens the temp store, so nil is fine there.
+	svc, err = dedup.New(dedup.DefaultConfig(true), storefs.New(t.TempDir()), nil)
+	require.NoError(t, err)
+	require.NotNil(t, svc)
+}
