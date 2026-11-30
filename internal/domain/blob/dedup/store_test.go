@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
@@ -331,6 +332,175 @@ func (panickingStore) Create(context.Context, string) (io.WriteCloser, error) {
 	panic("temp store must not be used for an ineligible part")
 }
 
+// probeErrStore is a copy-strategy blob store whose Open always fails, standing
+// in for a transient backend or permission failure. Create is recorded so a test
+// can prove a failed probe wrote nothing.
+type probeErrStore struct {
+	*storememory.Store
+	err     error
+	mu      sync.Mutex
+	created []string
+}
+
+func (s *probeErrStore) Open(context.Context, string) (io.ReadCloser, error) {
+	return nil, s.err
+}
+
+func (s *probeErrStore) Create(ctx context.Context, path string) (io.WriteCloser, error) {
+	s.mu.Lock()
+	s.created = append(s.created, path)
+	s.mu.Unlock()
+	return s.Store.Create(ctx, path)
+}
+
+// TestProbeErrorFailsStore backs "a store failure is not permission to reuse a
+// name": when the destination probe fails with anything but not-found, Store must
+// fail and must not report the hash name, because the caller records whatever id
+// Store returns and a missing object there is silent data loss.
+func TestProbeErrorFailsStore(t *testing.T) {
+	backendErr := errors.New("backend exploded")
+	blobs := &probeErrStore{Store: storememory.New(), err: backendErr}
+	temp := storememory.New()
+	require.NotImplements(t, (*blob.RenameStore)(nil), blobs,
+		"this case must exercise the copy strategy")
+
+	svc, err := dedup.New(dedup.DefaultConfig(true), blobs, temp)
+	require.NoError(t, err)
+
+	content := strings.Repeat("m", 20000)
+	id, created, err := svc.Store(context.Background(), "probe-fails", strings.NewReader(content), true)
+	require.ErrorIs(t, err, backendErr, "the store error must reach the caller")
+	require.Empty(t, id, "a failed probe must not yield an id to record")
+	require.False(t, created)
+
+	require.Empty(t, blobs.created, "a failed probe must not create the destination")
+	require.Zero(t, blobs.Len(), "no blob may be published")
+	require.Zero(t, temp.Len(), "the temp copy must be removed")
+}
+
+// TestProbeErrorAfterPublishPointWritesNothing pins the ordering: the probe runs
+// after the temp copy exists, so proving nothing was published also proves the
+// temp entry was cleaned up rather than promoted.
+func TestProbeErrorAfterPublishPointWritesNothing(t *testing.T) {
+	blobs := &probeErrStore{Store: storememory.New(), err: errors.New("permission denied")}
+	temp := storememory.New()
+
+	svc, err := dedup.New(dedup.DefaultConfig(true), blobs, temp)
+	require.NoError(t, err)
+
+	_, _, err = svc.Store(context.Background(), "probe-order", strings.NewReader(strings.Repeat("n", 20000)), true)
+	require.ErrorContains(t, err, "probe")
+	require.ErrorContains(t, err, "permission denied")
+	require.Zero(t, blobs.Len())
+	require.Zero(t, temp.Len())
+}
+
+const probeTimeout = 100 * time.Millisecond
+
+// blockingProbeStore is a concurrency-safe copy-strategy store whose Open on an
+// absent name announces itself and then waits until a second probe arrives or a
+// short timeout expires. With the per-hash lock only one probe can be in flight,
+// so the wait always times out; without the lock both writers pass the probe
+// together and can both publish.
+type blockingProbeStore struct {
+	*syncStore
+	mu       sync.Mutex
+	probes   int
+	released chan struct{}
+	created  []string
+}
+
+func newBlockingProbeStore() *blockingProbeStore {
+	return &blockingProbeStore{syncStore: newSyncStore(), released: make(chan struct{})}
+}
+
+func (s *blockingProbeStore) Open(ctx context.Context, path string) (io.ReadCloser, error) {
+	rc, err := s.syncStore.Open(ctx, path)
+	if err == nil || !blob.IsNotFound(err) {
+		return rc, err
+	}
+
+	s.mu.Lock()
+	s.probes++
+	if s.probes == 2 {
+		close(s.released)
+	}
+	s.mu.Unlock()
+
+	select {
+	case <-s.released:
+	case <-time.After(probeTimeout):
+	}
+	return nil, blob.ErrNotFound
+}
+
+func (s *blockingProbeStore) Create(ctx context.Context, path string) (io.WriteCloser, error) {
+	s.mu.Lock()
+	s.created = append(s.created, path)
+	s.mu.Unlock()
+	return s.syncStore.Create(ctx, path)
+}
+
+// destinations returns the created names inside the dedup namespace.
+func (s *blockingProbeStore) destinations() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var names []string
+	for _, name := range s.created {
+		if strings.HasPrefix(name, "dedup/") {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// TestConcurrentCopyPublishUsesOneDestination forces both writers to reach the
+// absent-name probe before either may publish. Without the per-hash lock they
+// both pass it, both Create the destination and the second one to finish owns a
+// name it did not create; with it, exactly one Create happens and exactly one
+// caller reports created.
+func TestConcurrentCopyPublishUsesOneDestination(t *testing.T) {
+	blobs := newBlockingProbeStore()
+	svc, err := dedup.New(dedup.DefaultConfig(true), blobs, newSyncStore())
+	require.NoError(t, err)
+
+	content := strings.Repeat("o", 20000)
+	ids := make([]string, 2)
+	created := make([]bool, 2)
+	errs := make([]error, 2)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			ids[i], created[i], errs[i] = svc.Store(context.Background(),
+				fmt.Sprintf("blocking-%d", i), strings.NewReader(content), true)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for i := range errs {
+		require.NoError(t, errs[i])
+	}
+	require.Equal(t, ids[0], ids[1])
+	require.True(t, strings.HasPrefix(ids[0], "dedup/"), "id %q must live in the dedup namespace", ids[0])
+	require.Equal(t, content, readFrom(t, blobs, ids[0]))
+
+	require.Len(t, blobs.destinations(), 1, "the hash name must be created exactly once")
+
+	creators := 0
+	for _, c := range created {
+		if c {
+			creators++
+		}
+	}
+	require.Equal(t, 1, creators, "exactly one caller must report created")
+}
+
 func TestConcurrentPublishReportsOneCreator(t *testing.T) {
 	t.Run("rename", func(t *testing.T) {
 		root := t.TempDir()
@@ -339,28 +509,27 @@ func TestConcurrentPublishReportsOneCreator(t *testing.T) {
 			require.NoError(t, err)
 			return svc
 		}
-		runConcurrent(t, newSvc(), newSvc(), storefs.New(root), true)
+		runConcurrent(t, newSvc(), newSvc(), storefs.New(root))
 	})
 
-	// The copy strategy probes the destination instead of publishing it
-	// atomically, so two simultaneous writers may both report created. What it
-	// must still guarantee is a shared, readable blob; design.md records the
-	// missing atomicity as the accepted risk.
+	// The copy strategy cannot publish atomically across processes, but it does
+	// serialise the probe-and-publish per hash name inside the process (see
+	// lockHash), so it now reports exactly one creator just like the rename path.
+	// Both callers share one Service because the lock is process-wide; design.md
+	// records the remaining cross-process risk. The probe blocks the first writer
+	// until the second arrives, so both really do race the absent-name check
+	// instead of occasionally running one after the other.
 	t.Run("copy", func(t *testing.T) {
-		shared := newSyncStore()
-		newSvc := func() dedup.Service {
-			svc, err := dedup.New(dedup.DefaultConfig(true), shared, storememory.New())
-			require.NoError(t, err)
-			return svc
-		}
-		runConcurrent(t, newSvc(), newSvc(), shared, false)
+		shared := newBlockingProbeStore()
+		svc, err := dedup.New(dedup.DefaultConfig(true), shared, newSyncStore())
+		require.NoError(t, err)
+		runConcurrent(t, svc, svc, shared)
 	})
 }
 
-// runConcurrent stores the same content through two services at once and checks
-// the published result. exactlyOneCreator is only contract for a store with an
-// atomic publish primitive.
-func runConcurrent(t *testing.T, a, b dedup.Service, blobs blob.Store, exactlyOneCreator bool) {
+// runConcurrent stores the same content through two callers at once and checks
+// the published result. Both strategies must publish the blob exactly once.
+func runConcurrent(t *testing.T, a, b dedup.Service, blobs blob.Store) {
 	t.Helper()
 
 	content := strings.Repeat("h", 20000)
@@ -395,11 +564,7 @@ func runConcurrent(t *testing.T, a, b dedup.Service, blobs blob.Store, exactlyOn
 			creators++
 		}
 	}
-	if exactlyOneCreator {
-		require.Equal(t, 1, creators, "atomic publish must report exactly one creator")
-		return
-	}
-	require.GreaterOrEqual(t, creators, 1, "the blob must be published by at least one writer")
+	require.Equal(t, 1, creators, "publish must report exactly one creator")
 }
 
 // syncStore is a mutex-guarded in-memory blob.Store. storememory is a test
