@@ -6,13 +6,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"syscall"
 	"testing"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	storefs "github.com/foxcpp/maddy-storage/internal/domain/blob/store/fs"
 	"github.com/stretchr/testify/require"
 )
+
+// nlinkSupported reports whether nlinkOf (fs_unix_test.go) can read a POSIX
+// link count. See fs_nonunix_test.go for the stub used elsewhere.
+var nlinkSupported = runtime.GOOS != "windows" && runtime.GOOS != "plan9"
 
 func newStore(t *testing.T) (blob.RenameStore, string) {
 	t.Helper()
@@ -35,7 +38,7 @@ func readBlob(t *testing.T, s blob.Store, name string) string {
 	t.Helper()
 	r, err := s.Open(context.Background(), name)
 	require.NoError(t, err)
-	defer r.Close()
+	t.Cleanup(func() { require.NoError(t, r.Close()) })
 	b, err := io.ReadAll(r)
 	require.NoError(t, err)
 	return string(b)
@@ -45,17 +48,24 @@ func TestRenameToFreeName(t *testing.T) {
 	rs, dir := newStore(t)
 	s := rs.(blob.Store)
 	writeBlob(t, s, "gen", "payload")
+	before, err := os.Stat(filepath.Join(dir, "gen"))
+	require.NoError(t, err)
 
 	require.NoError(t, rs.Rename(context.Background(), "gen", "dedup/abc"))
 
 	require.Equal(t, "payload", readBlob(t, s, "dedup/abc"))
-	_, err := os.Stat(filepath.Join(dir, "gen"))
+	_, err = os.Stat(filepath.Join(dir, "gen"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 
-	if runtime.GOOS != "windows" {
-		st, err := os.Stat(filepath.Join(dir, "dedup/abc"))
+	after, err := os.Stat(filepath.Join(dir, "dedup/abc"))
+	require.NoError(t, err)
+	require.True(t, os.SameFile(before, after),
+		"destination must be the same inode as the source, proving a link-based publish")
+
+	if nlinkSupported {
+		nlink, err := nlinkOf(filepath.Join(dir, "dedup/abc"))
 		require.NoError(t, err)
-		require.Equal(t, uint64(1), uint64(st.Sys().(*syscall.Stat_t).Nlink),
+		require.Equal(t, uint64(1), nlink,
 			"destination must have a single link so deleting it frees the content")
 	}
 }
