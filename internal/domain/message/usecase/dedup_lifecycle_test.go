@@ -103,7 +103,7 @@ func storeNames(store *storememory.Store) []string {
 	return names
 }
 
-// dedupBlobNames returns the sorted names of the objects under the dedup prefix.
+// dedupStoreNames returns the sorted names of the objects under the dedup prefix.
 func dedupStoreNames(store *storememory.Store) []string {
 	names := make([]string, 0, len(store.Blobs))
 	for name := range store.Blobs {
