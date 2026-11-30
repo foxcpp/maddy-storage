@@ -13,6 +13,7 @@ import (
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-imap/v2/imapserver"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
@@ -64,9 +65,28 @@ type Server struct {
 	// repositories created for transactions.
 	ReposWrap func(repos.Container) repos.Container
 
+	// BlobStore is the store holding message part blobs. Tests inspect it to see
+	// what deduplication published or reclaimed.
+	BlobStore *storememory.Store
+	// TempBlobStore is the intermediate store deduplication uses when the blob
+	// store cannot rename.
+	TempBlobStore *storememory.Store
+
+	// dedupConfig is the message use-case deduplication configuration, set by
+	// Dedup before the use cases are constructed.
+	dedupConfig dedup.Config
+
 	server   *imapserver.Server
 	listener *trackingListener
 	connect  func() net.Conn
+}
+
+// Dedup enables or disables content-addressed storage of external parts in the
+// message use case, with the documented defaults.
+func Dedup(enable bool) TestServerOption {
+	return func(s *Server) {
+		s.dedupConfig = dedup.DefaultConfig(enable)
+	}
 }
 
 func (s *Server) Run() {
@@ -215,6 +235,8 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 
 	s := &Server{}
 	s.T = t
+	s.BlobStore = blobStore
+	s.TempBlobStore = tempBlobStore
 
 	s.Auth = &testAuth{
 		Creds: map[string]string{},
@@ -241,7 +263,7 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		s.Searcher,
 	)
 	msgUC, err := messageusecase.New(
-		messageusecase.Config{},
+		messageusecase.Config{Deduplicate: s.dedupConfig},
 		repos,
 		s.Searcher,
 		blobStore,

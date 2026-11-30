@@ -11,6 +11,7 @@ import (
 	"github.com/felixge/fgprof"
 	maddy_storage "github.com/foxcpp/maddy-storage"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storefs "github.com/foxcpp/maddy-storage/internal/domain/blob/store/fs"
 	"github.com/foxcpp/maddy-storage/pkg/imap2"
 	"go.uber.org/zap"
@@ -23,6 +24,9 @@ func main() {
 	sqliteDB := flag.String("sqlite", "", "path to sqlite DB to operate on")
 	blobFS := flag.String("blobfs", "", "path to store message blobs in")
 	pprof := flag.String("pprof", "", "path to pprof server address")
+	deduplicate := flag.Bool("deduplicate", false,
+		"store identical external message parts once, keyed by content hash "+
+			"(blake2b, 16 KiB minimum, attachments only, pepper \"MADDY-STORAGE\")")
 	flag.Parse()
 
 	if *pprof != "" {
@@ -50,8 +54,13 @@ func main() {
 	}
 
 	if *sqliteDB != "" {
+		cfg := maddy_storage.DefaultsSQLite
+		if *deduplicate {
+			cfg.Deduplicate = dedup.DefaultConfig(true)
+		}
+
 		container, err = maddy_storage.NewUsingSQLite(
-			maddy_storage.DefaultsSQLite,
+			cfg,
 			*sqliteDB,
 			maddy_storage.DummyAuth{},
 			blobStore,

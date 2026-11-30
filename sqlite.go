@@ -6,6 +6,7 @@ import (
 
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	recentsqlcommon "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/sqlite"
 	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
@@ -22,6 +23,10 @@ type SQLiteConfig struct {
 	ScanSearch scan.Cfg
 	MetaSearch metaonlysqlite.Cfg
 	Watcher    foldersqlite.WatcherConfig
+
+	// Deduplicate controls content-addressed storage of external message parts.
+	// The zero value, which DefaultsSQLite uses, disables it.
+	Deduplicate dedup.Config
 }
 
 var DefaultsSQLite = SQLiteConfig{
@@ -77,7 +82,7 @@ func NewUsingSQLite(
 		c.Searcher,
 	)
 	c.Message, err = messageusecase.New(
-		messageusecase.Config{},
+		messageusecase.Config{Deduplicate: cfg.Deduplicate},
 		c.Repos,
 		c.Searcher,
 		blobStore,
