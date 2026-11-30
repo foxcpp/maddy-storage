@@ -84,11 +84,17 @@ func TestRenameOntoExistingNameReturnsErrExists(t *testing.T) {
 	require.FileExists(t, filepath.Join(dir, "gen"))
 }
 
+// Names that must be rejected before anything touches the filesystem.
+const (
+	escapeName   = "../escape"
+	absoluteName = "/abs"
+)
+
 func TestRenameRejectsNonLocalNames(t *testing.T) {
 	for _, tc := range []struct{ oldName, newName string }{
-		{"gen", "../escape"},
-		{"gen", "/abs"},
-		{"../escape", "dedup/abc"},
+		{"gen", escapeName},
+		{"gen", absoluteName},
+		{escapeName, "dedup/abc"},
 	} {
 		rs, dir := newStore(t)
 		s := rs.(blob.Store)

@@ -37,27 +37,27 @@ func (uc *Usecase) tempBuffer(ctx context.Context, accountID uuid.UUID, size int
 	if err != nil {
 		return nil, storeerrors.InternalError{Reason: fmt.Errorf("create temp buffer: %w", err)}
 	}
-	defer func() {
-		cerr := w.Close()
-		if cerr != nil {
-			// May result in partial write with some implementations.
-			err = storeerrors.InternalError{
-				Reason: fmt.Errorf("tempBuffer: failed to close temp store buffer: %w", err),
-			}
-		}
-
-		if err != nil {
-			derr := uc.tempStore.Delete(ctx, key)
-			if derr != nil {
-				log.Error("failed to delete temporary store buffer", zap.Error(err), zap.String("key", key))
-			}
-		}
-	}()
 
 	size, err = io.Copy(w, mime)
 	if err != nil {
+		// Abort discards the staged bytes; a failed client read must not leave a
+		// truncated buffer behind, and nothing was published, so there is no
+		// deletion to fail.
+		if aerr := w.Abort(); aerr != nil {
+			log.Error("failed to abort temporary store buffer", zap.Error(aerr), zap.String("key", key))
+		}
 		// no wrapping, there may be both internal (store write) and client I/O errors.
 		return nil, fmt.Errorf("copy into temp buffer: %w", err)
+	}
+
+	// Nothing is readable under key until Close publishes it, so the buffer a
+	// caller gets back is always complete.
+	if err := w.Close(); err != nil {
+		derr := uc.tempStore.Delete(ctx, key)
+		if derr != nil {
+			log.Error("failed to delete temporary store buffer", zap.Error(derr), zap.String("key", key))
+		}
+		return nil, storeerrors.InternalError{Reason: fmt.Errorf("close temp buffer: %w", err)}
 	}
 
 	log.Debug("message temporary buffer in temp store", zap.Int64("size", size), zap.String("key", key))

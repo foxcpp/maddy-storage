@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"sync"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 )
@@ -51,24 +50,24 @@ func New(cfg Config, blobStore, tempStore blob.Store) (Service, error) {
 	return s, nil
 }
 
-// storeDirect creates name in store, copies r into it and removes it again if the
-// copy or the close fails. The name is private to this write, so cleanup is
-// unconditional.
-func storeDirect(ctx context.Context, store blob.Store, name string, r io.Reader) (err error) {
+// storeDirect creates name in store and copies r into it. The name is private to
+// this write and the object is published only when the copy succeeds, so a
+// failure needs no cleanup in the store: Abort discards the staged bytes.
+func storeDirect(ctx context.Context, store blob.Store, name string, r io.Reader) error {
 	w, err := store.Create(ctx, name)
 	if err != nil {
 		return fmt.Errorf("dedup: create %s: %w", name, err)
 	}
 
-	_, err = io.Copy(w, r)
-	if cerr := w.Close(); err == nil && cerr != nil {
-		err = fmt.Errorf("dedup: close %s: %w", name, cerr)
-	}
-	if err != nil {
-		if derr := store.Delete(ctx, name); derr != nil {
-			err = errors.Join(err, fmt.Errorf("dedup: delete %s: %w", name, derr))
+	if _, err := io.Copy(w, r); err != nil {
+		if aerr := w.Abort(); aerr != nil {
+			err = errors.Join(err, fmt.Errorf("dedup: abort %s: %w", name, aerr))
 		}
 		return err
+	}
+
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("dedup: close %s: %w", name, err)
 	}
 	return nil
 }
@@ -80,58 +79,6 @@ type dedupStore struct {
 	blobStore blob.Store
 	tempStore blob.Store       // nil when rename is available
 	rename    blob.RenameStore // nil when it is not
-}
-
-// copyLocks serialises the copy strategy's probe-and-publish per hash name
-// across every dedupStore in this process. blob.Store has no create-if-absent
-// primitive, so without it two writers could both probe a missing name, both
-// Create it, and the loser's cleanup would delete the winner's freshly published
-// object.
-//
-// The map is reference-counted: an entry disappears when the last holder or
-// waiter leaves, so it stays bounded. The lock covers this process only; another
-// process can still race the probe, and that residue is the accepted risk
-// recorded in design.md. The rename strategy never takes these locks.
-var copyLocks = struct {
-	mu sync.Mutex
-	m  map[string]*hashLock
-}{m: make(map[string]*hashLock)}
-
-// hashLock is the per-hash-name publication lock. refs counts the callers
-// holding or waiting for it.
-type hashLock struct {
-	mu   sync.Mutex
-	refs int
-}
-
-// lockHash acquires the publication lock for name. The caller must pass the
-// result to unlockHash.
-func lockHash(name string) *hashLock {
-	copyLocks.mu.Lock()
-	l, ok := copyLocks.m[name]
-	if !ok {
-		l = &hashLock{}
-		copyLocks.m[name] = l
-	}
-	l.refs++
-	copyLocks.mu.Unlock()
-
-	l.mu.Lock()
-	return l
-}
-
-// unlockHash releases the publication lock for name and drops its map entry when
-// nobody else holds or waits for it.
-func unlockHash(name string, l *hashLock) {
-	l.mu.Unlock()
-
-	copyLocks.mu.Lock()
-	defer copyLocks.mu.Unlock()
-
-	l.refs--
-	if l.refs == 0 {
-		delete(copyLocks.m, name)
-	}
 }
 
 func (d *dedupStore) newHasher() hash.Hash {
@@ -158,28 +105,29 @@ func (d *dedupStore) storeByRename(ctx context.Context, uniqueID string, r io.Re
 	}
 
 	var (
-		h    hash.Hash
-		out  io.Writer = w
-		size int64
+		h   hash.Hash
+		out io.Writer = w
 	)
 	if eligible {
 		h = d.newHasher()
 		out = io.MultiWriter(w, h)
 	}
 
-	size, err = io.Copy(out, r)
-	if cerr := w.Close(); err == nil && cerr != nil {
-		err = fmt.Errorf("dedup: close %s: %w", uniqueID, cerr)
-	}
+	size, err := io.Copy(out, r)
 	if err != nil {
-		if derr := d.blobStore.Delete(ctx, uniqueID); derr != nil {
-			err = errors.Join(err, fmt.Errorf("dedup: delete %s: %w", uniqueID, derr))
+		// Nothing has been published yet, so the staged bytes are discarded
+		// rather than deleted: Delete would target a name no reader can see.
+		if aerr := w.Abort(); aerr != nil {
+			err = errors.Join(err, fmt.Errorf("dedup: abort %s: %w", uniqueID, aerr))
 		}
 		return "", false, err
 	}
+	if err := w.Close(); err != nil {
+		return "", false, fmt.Errorf("dedup: close %s: %w", uniqueID, err)
+	}
 
-	// Before the rename the name is still private to this write, so the failure
-	// paths above can clean up without consulting anything else.
+	// The generated name is unique to this write, so nothing else can claim it
+	// and the failure paths below may clean it up unconditionally.
 	if h == nil || size < d.cfg.MinSize {
 		return uniqueID, true, nil
 	}
@@ -219,85 +167,68 @@ func (d *dedupStore) storeByCopy(ctx context.Context, uniqueID string, r io.Read
 	}
 
 	size, err := io.Copy(io.MultiWriter(w, h), r)
-	if cerr := w.Close(); err == nil && cerr != nil {
-		err = fmt.Errorf("dedup: close %s: %w", uniqueID, cerr)
-	}
 	if err != nil {
-		_ = d.tempStore.Delete(ctx, uniqueID)
+		_ = w.Abort()
 		return "", false, err
 	}
+	if err := w.Close(); err != nil {
+		return "", false, fmt.Errorf("dedup: close %s: %w", uniqueID, err)
+	}
 
-	// Every path from here on removes the temp entry, whether it copied or not.
+	// Every path from here on removes the temp entry, whether it published or not.
 	defer func() { _ = d.tempStore.Delete(ctx, uniqueID) }()
 
 	if size < d.cfg.MinSize {
-		if err := d.copyTo(ctx, uniqueID, uniqueID); err != nil {
+		if _, err := d.copyTo(ctx, uniqueID, uniqueID); err != nil {
 			return "", false, err
 		}
 		return uniqueID, true, nil
 	}
 
 	name := nameFor(h)
-
-	// Serialise the probe-and-publish of this name within the process; see
-	// hashLock.
-	l := lockHash(name)
-	defer unlockHash(name, l)
-
-	exists, err := d.exists(ctx, name)
+	created, err := d.copyTo(ctx, name, uniqueID)
 	if err != nil {
 		return "", false, err
 	}
-	if !exists {
-		if err := d.copyTo(ctx, name, uniqueID); err != nil {
-			return "", false, err
-		}
-	}
-	return name, !exists, nil
+	return name, created, nil
 }
 
-// exists reports whether name is present. A store error that is not a "not
-// found" signal is returned to the caller: reporting "present" would make the
-// caller record a name nothing was written to, turning a transient failure into
-// permanent data loss.
-//
-// blob.Store has no create-if-absent primitive, so the fallback strategy cannot
-// publish atomically: between this probe and the copy another process may publish
-// the same name. That is the accepted risk recorded in design.md, and it is why
-// the rename path is preferred. lockHash narrows it to other processes.
-func (d *dedupStore) exists(ctx context.Context, name string) (bool, error) {
-	rc, err := d.blobStore.Open(ctx, name)
-	if err != nil {
-		if blob.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("dedup: probe %s: %w", name, err)
-	}
-	_ = rc.Close()
-	return true, nil
-}
-
-func (d *dedupStore) copyTo(ctx context.Context, dst, src string) error {
+// copyTo publishes src from the temp store into the blob store under dst and
+// reports whether this call created it. A name already taken means identical
+// content was published first, so the existing object is adopted unchanged.
+func (d *dedupStore) copyTo(ctx context.Context, dst, src string) (bool, error) {
 	rc, err := d.tempStore.Open(ctx, src)
 	if err != nil {
-		return fmt.Errorf("dedup: open %s: %w", src, err)
+		return false, fmt.Errorf("dedup: open %s: %w", src, err)
 	}
+	defer func() {
+		// The temp store is transient and its entry is removed by the caller, so
+		// a close failure here cannot affect the published object.
+		_ = rc.Close()
+	}()
 
 	w, err := d.blobStore.Create(ctx, dst)
 	if err != nil {
-		_ = rc.Close()
-		return fmt.Errorf("dedup: create %s: %w", dst, err)
+		if errors.Is(err, blob.ErrExists) {
+			return false, nil
+		}
+		return false, fmt.Errorf("dedup: create %s: %w", dst, err)
 	}
-	_, err = io.Copy(w, rc)
-	if cerr := w.Close(); err == nil && cerr != nil {
-		err = fmt.Errorf("dedup: close %s: %w", dst, cerr)
+
+	if _, err := io.Copy(w, rc); err != nil {
+		if aerr := w.Abort(); aerr != nil {
+			err = errors.Join(err, fmt.Errorf("dedup: abort %s: %w", dst, aerr))
+		}
+		return false, err
 	}
-	if cerr := rc.Close(); err == nil && cerr != nil {
-		err = fmt.Errorf("dedup: close %s: %w", src, cerr)
+
+	// A Close error must not be followed by a Delete: nothing is published when
+	// Close fails, and deleting by name would hit whatever object is there.
+	if err := w.Close(); err != nil {
+		if errors.Is(err, blob.ErrExists) {
+			return false, nil
+		}
+		return false, fmt.Errorf("dedup: close %s: %w", dst, err)
 	}
-	if err != nil {
-		_ = d.blobStore.Delete(ctx, dst)
-		return err
-	}
-	return nil
+	return true, nil
 }

@@ -328,38 +328,27 @@ func TestIneligiblePartNeverTouchesTempStore(t *testing.T) {
 // panickingStore fails the test if anything reaches the temp store.
 type panickingStore struct{ blob.Store }
 
-func (panickingStore) Create(context.Context, string) (io.WriteCloser, error) {
+func (panickingStore) Create(context.Context, string) (blob.Writer, error) {
 	panic("temp store must not be used for an ineligible part")
 }
 
-// probeErrStore is a copy-strategy blob store whose Open always fails, standing
-// in for a transient backend or permission failure. Create is recorded so a test
-// can prove a failed probe wrote nothing.
-type probeErrStore struct {
+// createErrStore is a copy-strategy blob store whose Create fails with anything
+// but ErrExists, standing in for a transient backend failure.
+type createErrStore struct {
 	*storememory.Store
-	err     error
-	mu      sync.Mutex
-	created []string
+	err error
 }
 
-func (s *probeErrStore) Open(context.Context, string) (io.ReadCloser, error) {
+func (s createErrStore) Create(context.Context, string) (blob.Writer, error) {
 	return nil, s.err
 }
 
-func (s *probeErrStore) Create(ctx context.Context, path string) (io.WriteCloser, error) {
-	s.mu.Lock()
-	s.created = append(s.created, path)
-	s.mu.Unlock()
-	return s.Store.Create(ctx, path)
-}
-
-// TestProbeErrorFailsStore backs "a store failure is not permission to reuse a
-// name": when the destination probe fails with anything but not-found, Store must
-// fail and must not report the hash name, because the caller records whatever id
-// Store returns and a missing object there is silent data loss.
-func TestProbeErrorFailsStore(t *testing.T) {
+// TestCreateErrorFailsStore backs "a store failure is not permission to reuse a
+// name": the caller records whatever id Store returns, so a failure to reach the
+// blob store at all must fail the write rather than report the hash name.
+func TestCreateErrorFailsStore(t *testing.T) {
 	backendErr := errors.New("backend exploded")
-	blobs := &probeErrStore{Store: storememory.New(), err: backendErr}
+	blobs := createErrStore{Store: storememory.New(), err: backendErr}
 	temp := storememory.New()
 	require.NotImplements(t, (*blob.RenameStore)(nil), blobs,
 		"this case must exercise the copy strategy")
@@ -368,99 +357,55 @@ func TestProbeErrorFailsStore(t *testing.T) {
 	require.NoError(t, err)
 
 	content := strings.Repeat("m", 20000)
-	id, created, err := svc.Store(context.Background(), "probe-fails", strings.NewReader(content), true)
+	id, created, err := svc.Store(context.Background(), "create-fails", strings.NewReader(content), true)
 	require.ErrorIs(t, err, backendErr, "the store error must reach the caller")
-	require.Empty(t, id, "a failed probe must not yield an id to record")
+	require.Empty(t, id, "a failed create must not yield an id to record")
 	require.False(t, created)
 
-	require.Empty(t, blobs.created, "a failed probe must not create the destination")
 	require.Zero(t, blobs.Len(), "no blob may be published")
 	require.Zero(t, temp.Len(), "the temp copy must be removed")
 }
 
-// TestProbeErrorAfterPublishPointWritesNothing pins the ordering: the probe runs
-// after the temp copy exists, so proving nothing was published also proves the
-// temp entry was cleaned up rather than promoted.
-func TestProbeErrorAfterPublishPointWritesNothing(t *testing.T) {
-	blobs := &probeErrStore{Store: storememory.New(), err: errors.New("permission denied")}
-	temp := storememory.New()
+const rendezvousTimeout = 100 * time.Millisecond
 
-	svc, err := dedup.New(dedup.DefaultConfig(true), blobs, temp)
-	require.NoError(t, err)
-
-	_, _, err = svc.Store(context.Background(), "probe-order", strings.NewReader(strings.Repeat("n", 20000)), true)
-	require.ErrorContains(t, err, "probe")
-	require.ErrorContains(t, err, "permission denied")
-	require.Zero(t, blobs.Len())
-	require.Zero(t, temp.Len())
-}
-
-const probeTimeout = 100 * time.Millisecond
-
-// blockingProbeStore is a concurrency-safe copy-strategy store whose Open on an
-// absent name announces itself and then waits until a second probe arrives or a
-// short timeout expires. With the per-hash lock only one probe can be in flight,
-// so the wait always times out; without the lock both writers pass the probe
-// together and can both publish.
-type blockingProbeStore struct {
+// rendezvousStore is a concurrency-safe copy-strategy store whose Create holds
+// the first caller until a second one arrives, so both writers reach the
+// create-if-absent check together rather than occasionally running one after the
+// other. Which one wins is decided by the store, not by the caller.
+type rendezvousStore struct {
 	*syncStore
-	mu       sync.Mutex
-	probes   int
-	released chan struct{}
-	created  []string
+	mu      sync.Mutex
+	arrived int
+	ready   chan struct{}
+	once    sync.Once
 }
 
-func newBlockingProbeStore() *blockingProbeStore {
-	return &blockingProbeStore{syncStore: newSyncStore(), released: make(chan struct{})}
+func newRendezvousStore() *rendezvousStore {
+	return &rendezvousStore{syncStore: newSyncStore(), ready: make(chan struct{})}
 }
 
-func (s *blockingProbeStore) Open(ctx context.Context, path string) (io.ReadCloser, error) {
-	rc, err := s.syncStore.Open(ctx, path)
-	if err == nil || !blob.IsNotFound(err) {
-		return rc, err
-	}
-
+func (s *rendezvousStore) Create(ctx context.Context, path string) (blob.Writer, error) {
 	s.mu.Lock()
-	s.probes++
-	if s.probes == 2 {
-		close(s.released)
+	s.arrived++
+	if s.arrived == 2 {
+		s.once.Do(func() { close(s.ready) })
 	}
 	s.mu.Unlock()
 
+	// Both writers resume together; the timeout only keeps a broken
+	// implementation from hanging the test forever.
 	select {
-	case <-s.released:
-	case <-time.After(probeTimeout):
+	case <-s.ready:
+	case <-time.After(rendezvousTimeout):
 	}
-	return nil, blob.ErrNotFound
-}
-
-func (s *blockingProbeStore) Create(ctx context.Context, path string) (io.WriteCloser, error) {
-	s.mu.Lock()
-	s.created = append(s.created, path)
-	s.mu.Unlock()
 	return s.syncStore.Create(ctx, path)
 }
 
-// destinations returns the created names inside the dedup namespace.
-func (s *blockingProbeStore) destinations() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var names []string
-	for _, name := range s.created {
-		if strings.HasPrefix(name, "dedup/") {
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
-// TestConcurrentCopyPublishUsesOneDestination forces both writers to reach the
-// absent-name probe before either may publish. Without the per-hash lock they
-// both pass it, both Create the destination and the second one to finish owns a
-// name it did not create; with it, exactly one Create happens and exactly one
-// caller reports created.
-func TestConcurrentCopyPublishUsesOneDestination(t *testing.T) {
-	blobs := newBlockingProbeStore()
+// TestConcurrentCopyPublishCreatesOneObject forces both writers to reach Create
+// for the same hash name at the same time. The name must be claimed once, both
+// callers must get the same id, and exactly one must report that it created it.
+func TestConcurrentCopyPublishCreatesOneObject(t *testing.T) {
+	blobs := newRendezvousStore()
 	svc, err := dedup.New(dedup.DefaultConfig(true), blobs, newSyncStore())
 	require.NoError(t, err)
 
@@ -490,7 +435,7 @@ func TestConcurrentCopyPublishUsesOneDestination(t *testing.T) {
 	require.True(t, strings.HasPrefix(ids[0], "dedup/"), "id %q must live in the dedup namespace", ids[0])
 	require.Equal(t, content, readFrom(t, blobs, ids[0]))
 
-	require.Len(t, blobs.destinations(), 1, "the hash name must be created exactly once")
+	require.Len(t, blobs.names(), 1, "the hash name must hold exactly one object")
 
 	creators := 0
 	for _, c := range created {
@@ -512,18 +457,19 @@ func TestConcurrentPublishReportsOneCreator(t *testing.T) {
 		runConcurrent(t, newSvc(), newSvc(), storefs.New(root))
 	})
 
-	// The copy strategy cannot publish atomically across processes, but it does
-	// serialise the probe-and-publish per hash name inside the process (see
-	// lockHash), so it now reports exactly one creator just like the rename path.
-	// Both callers share one Service because the lock is process-wide; design.md
-	// records the remaining cross-process risk. The probe blocks the first writer
-	// until the second arrives, so both really do race the absent-name check
-	// instead of occasionally running one after the other.
+	// The copy strategy needs no lock of its own any more: the blob store
+	// publishes a name only when a writer's Close succeeds, so two writers over
+	// one store resolve the race inside Create. Both callers use separate
+	// services, which is the arrangement that would break if the guarantee still
+	// lived in the service.
 	t.Run("copy", func(t *testing.T) {
-		shared := newBlockingProbeStore()
-		svc, err := dedup.New(dedup.DefaultConfig(true), shared, newSyncStore())
-		require.NoError(t, err)
-		runConcurrent(t, svc, svc, shared)
+		shared := newRendezvousStore()
+		newSvc := func() dedup.Service {
+			svc, err := dedup.New(dedup.DefaultConfig(true), shared, newSyncStore())
+			require.NoError(t, err)
+			return svc
+		}
+		runConcurrent(t, newSvc(), newSvc(), shared)
 	})
 }
 
@@ -567,10 +513,11 @@ func runConcurrent(t *testing.T, a, b dedup.Service, blobs blob.Store) {
 	require.Equal(t, 1, creators, "publish must report exactly one creator")
 }
 
-// syncStore is a mutex-guarded in-memory blob.Store. storememory is a test
-// double with no internal locking, so the copy case needs a concurrency-safe
-// store of its own; the lock is held for the whole life of a Create writer so a
-// concurrent Open cannot observe a half-written buffer.
+// syncStore is a mutex-guarded in-memory blob.Store shaped like the real ones:
+// Create claims nothing, Close publishes, and an existing name is reported with
+// blob.ErrExists rather than replaced. The dedup package needs this because
+// storememory is the production store, not a double that can be bent to a
+// half-finished write.
 type syncStore struct {
 	mu    sync.Mutex
 	blobs map[string][]byte
@@ -580,10 +527,7 @@ func newSyncStore() *syncStore {
 	return &syncStore{blobs: make(map[string][]byte)}
 }
 
-func (s *syncStore) Create(_ context.Context, path string) (io.WriteCloser, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.blobs[path] = nil
+func (s *syncStore) Create(_ context.Context, path string) (blob.Writer, error) {
 	return &syncWriter{store: s, path: path}, nil
 }
 
@@ -604,6 +548,17 @@ func (s *syncStore) Delete(_ context.Context, path string) error {
 	return nil
 }
 
+// names returns the sorted names the store currently holds.
+func (s *syncStore) names() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	names := make([]string, 0, len(s.blobs))
+	for name := range s.blobs {
+		names = append(names, name)
+	}
+	return names
+}
+
 type syncWriter struct {
 	store *syncStore
 	path  string
@@ -615,20 +570,27 @@ func (w *syncWriter) Write(p []byte) (int, error) { return w.buf.Write(p) }
 func (w *syncWriter) Close() error {
 	w.store.mu.Lock()
 	defer w.store.mu.Unlock()
+	if _, ok := w.store.blobs[w.path]; ok {
+		return blob.ErrExists
+	}
 	w.store.blobs[w.path] = w.buf.Bytes()
 	return nil
 }
 
+func (w *syncWriter) Abort() error {
+	w.buf.Reset()
+	return nil
+}
+
 // failingWriteStore is a copy-strategy blob store whose writer fails while the
-// published name is being written. Create succeeds and registers the name, so
-// the destination really exists (empty) when the write fails; only copyTo's
-// cleanup can make it disappear again.
+// published name is being written. Nothing is registered until Close, so the
+// destination must never appear at all.
 type failingWriteStore struct {
 	*storememory.Store
 	created []string
 }
 
-func (s *failingWriteStore) Create(ctx context.Context, path string) (io.WriteCloser, error) {
+func (s *failingWriteStore) Create(ctx context.Context, path string) (blob.Writer, error) {
 	w, err := s.Store.Create(ctx, path)
 	if err != nil {
 		return nil, err
@@ -637,14 +599,13 @@ func (s *failingWriteStore) Create(ctx context.Context, path string) (io.WriteCl
 	return failingWriter{w}, nil
 }
 
-type failingWriter struct{ io.WriteCloser }
+type failingWriter struct{ blob.Writer }
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
 
 // TestPublishCopyFailureLeavesNothingBehind forces the temp->blob publish copy
-// to fail, which is the only way to reach copyTo's destination cleanup. The
-// failing writer has already had its name registered, so the blob store would
-// still hold an empty object unless copyTo deletes it.
+// to fail. The destination must not exist afterwards: the failed writer never
+// reached Close, and copyTo must not fall back to deleting a name it does not own.
 func TestPublishCopyFailureLeavesNothingBehind(t *testing.T) {
 	blobs := &failingWriteStore{Store: storememory.New()}
 	temp := storememory.New()
@@ -660,7 +621,7 @@ func TestPublishCopyFailureLeavesNothingBehind(t *testing.T) {
 	require.Empty(t, id)
 	require.False(t, created)
 
-	require.Len(t, blobs.created, 1, "the publish copy must have created exactly one destination")
+	require.Len(t, blobs.created, 1, "the publish copy must have attempted exactly one destination")
 	dst := blobs.created[0]
 	require.True(t, strings.HasPrefix(dst, "dedup/"), "dst %q must be the hash name", dst)
 
@@ -670,14 +631,13 @@ func TestPublishCopyFailureLeavesNothingBehind(t *testing.T) {
 }
 
 // closeFailingStore is a blob store whose destination writer writes normally but
-// fails on Close. Create registers the name, so the object is present until the
-// cleanup path removes it.
+// fails on Close, so nothing is published and no cleanup in the store is needed.
 type closeFailingStore struct {
 	*storememory.Store
 	created []string
 }
 
-func (s *closeFailingStore) Create(ctx context.Context, path string) (io.WriteCloser, error) {
+func (s *closeFailingStore) Create(ctx context.Context, path string) (blob.Writer, error) {
 	w, err := s.Store.Create(ctx, path)
 	if err != nil {
 		return nil, err
@@ -686,14 +646,14 @@ func (s *closeFailingStore) Create(ctx context.Context, path string) (io.WriteCl
 	return closeFailingWriter{w}, nil
 }
 
-type closeFailingWriter struct{ io.WriteCloser }
+type closeFailingWriter struct{ blob.Writer }
 
 func (closeFailingWriter) Close() error { return errors.New("close failed") }
 
-// TestCloseFailureRemovesThePartialBlob covers storeDirect, the path the no-op
-// and the ineligible-part write both use: a destination close failure must
-// surface and must not leave the partial object behind.
-func TestCloseFailureRemovesThePartialBlob(t *testing.T) {
+// TestCloseFailureFailsTheWrite covers storeDirect, the path the no-op and the
+// ineligible-part write both use: a close failure must surface and must not
+// publish anything.
+func TestCloseFailureFailsTheWrite(t *testing.T) {
 	blobs := &closeFailingStore{Store: storememory.New()}
 
 	svc, err := dedup.New(dedup.Config{}, blobs, nil)
@@ -705,12 +665,14 @@ func TestCloseFailureRemovesThePartialBlob(t *testing.T) {
 	require.False(t, created)
 
 	_, err = blobs.Open(context.Background(), "close-fails")
-	require.True(t, blob.IsNotFound(err), "the partial blob must be removed")
+	require.True(t, blob.IsNotFound(err), "a failed close must not publish the object")
 }
 
-// TestPublishCloseFailureRemovesThePartialBlob covers copyTo's destination close
-// handling, which is separate from storeDirect's.
-func TestPublishCloseFailureRemovesThePartialBlob(t *testing.T) {
+// TestPublishCloseFailureFailsTheWrite covers copyTo's destination close
+// handling, which is separate from storeDirect's. Deleting the destination would
+// be wrong here: a failed Close publishes nothing, so there is nothing to remove
+// and deleting could destroy a concurrent writer's object.
+func TestPublishCloseFailureFailsTheWrite(t *testing.T) {
 	blobs := &closeFailingStore{Store: storememory.New()}
 	temp := storememory.New()
 	require.NotImplements(t, (*blob.RenameStore)(nil), blobs,
@@ -725,10 +687,10 @@ func TestPublishCloseFailureRemovesThePartialBlob(t *testing.T) {
 	require.Empty(t, id)
 	require.False(t, created)
 
-	require.Len(t, blobs.created, 1, "the publish copy must have created exactly one destination")
+	require.Len(t, blobs.created, 1, "the publish copy must have attempted exactly one destination")
 	dst := blobs.created[0]
 	_, err = blobs.Open(context.Background(), dst)
-	require.True(t, blob.IsNotFound(err), "the partial blob %q must be removed", dst)
+	require.True(t, blob.IsNotFound(err), "a failed close must not publish %q", dst)
 	require.Zero(t, temp.Len(), "the temp copy must be removed")
 }
 
@@ -748,10 +710,11 @@ type closeErrReader struct{ io.ReadCloser }
 
 func (closeErrReader) Close() error { return errors.New("source close failed") }
 
-// TestPublishSourceCloseFailureRemovesThePartialBlob covers copyTo's source
-// close handling: the destination write succeeds, but the temp read-closer
-// fails, which must still fail the store and remove the published object.
-func TestPublishSourceCloseFailureRemovesThePartialBlob(t *testing.T) {
+// TestPublishSourceCloseFailureLeavesNothingBehind covers copyTo's source close
+// handling: the destination write succeeds, but the temp read-closer fails. The
+// object is already published at that point, so the write must still succeed —
+// the temp store is transient and its leftover is the caller's to remove.
+func TestPublishSourceCloseFailureLeavesNothingBehind(t *testing.T) {
 	blobs := storememory.New()
 	temp := closeErrReaderStore{storememory.New()}
 	require.NotImplements(t, (*blob.RenameStore)(nil), blobs,
@@ -762,15 +725,13 @@ func TestPublishSourceCloseFailureRemovesThePartialBlob(t *testing.T) {
 
 	content := strings.Repeat("k", 20000)
 	id, created, err := svc.Store(context.Background(), "source-close-fails", strings.NewReader(content), true)
-	require.ErrorContains(t, err, "close")
-	require.Empty(t, id)
-	require.False(t, created)
+	require.NoError(t, err, "an unreadable temp close must not fail a published write")
+	require.True(t, created)
+	require.True(t, strings.HasPrefix(id, "dedup/"), "id %q must live in the dedup namespace", id)
+	require.Equal(t, content, readFrom(t, blobs, id))
 
 	_, err = blobs.Open(context.Background(), "source-close-fails")
 	require.True(t, blob.IsNotFound(err), "the generated name must not be left behind")
-
-	// The blob store must hold nothing: not the hash name, not the generated one.
-	require.Zero(t, blobs.Len(), "no blob may survive a failed publish")
 	require.Zero(t, temp.Len(), "the temp copy must be removed")
 }
 

@@ -10,9 +10,21 @@ import (
 
 var ErrNotFound = errors.New("no such object")
 
-// ErrExists is reported by RenameStore.Rename when the destination name is
-// already taken. Rename never overwrites.
+// ErrExists reports that a name is already taken. Nothing in this package
+// overwrites: Create, Writer.Close and RenameStore.Rename all report a taken
+// name with an error satisfying errors.Is(err, ErrExists).
 var ErrExists = errors.New("object already exists")
+
+// Writer is an object under construction. Nothing is reachable under the
+// requested name until Close succeeds, so a failed or abandoned write never
+// becomes visible to a reader and never displaces an object already there.
+type Writer interface {
+	io.WriteCloser
+
+	// Abort discards everything written without publishing it. It is a no-op
+	// after Close, and Close is a no-op after Abort.
+	Abort() error
+}
 
 // RenameStore is an optional extension of Store that can publish an object
 // under a new name without overwriting an existing one. Stores that cannot
@@ -32,14 +44,19 @@ func IsNotFound(err error) bool {
 }
 
 type Store interface {
-	Create(ctx context.Context, path string) (io.WriteCloser, error)
+	// Create starts an object at path. The name stays free for as long as the
+	// returned Writer is open: it becomes readable only when Close succeeds.
+	// Create reports an error satisfying errors.Is(err, ErrExists) when path is
+	// already taken, and never replaces an object that was published
+	// concurrently.
+	Create(ctx context.Context, path string) (Writer, error)
 	Open(ctx context.Context, path string) (io.ReadCloser, error)
 	Delete(ctx context.Context, path string) error
 }
 
 type StubStore struct{}
 
-func (s StubStore) Create(ctx context.Context, path string) (io.WriteCloser, error) {
+func (s StubStore) Create(ctx context.Context, path string) (Writer, error) {
 	return nil, fmt.Errorf("stub store used")
 }
 
