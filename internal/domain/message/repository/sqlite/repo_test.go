@@ -17,6 +17,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
+	j "github.com/go-jet/jet/v2/sqlite"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -512,13 +513,32 @@ func TestMessage_RegisterOrphanBlob(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"dedup/aaa"}, got)
 
-	// Registering again is a no-op and must not reset the deadline or fail.
-	require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, "dedup/aaa"))
-
 	// A cutoff in the past excludes it.
 	got, err = f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(-time.Minute), 10)
 	require.NoError(t, err)
 	require.Empty(t, got)
+}
+
+func TestMessage_RegisterOrphanBlobDoesNotResetDeadline(t *testing.T) {
+	f := newFixture(t)
+
+	require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, "dedup/aaa"))
+
+	// Backdate the tombstone by a day. Second-granularity stamps mean a
+	// "register again and check it is recent" assertion cannot tell a reset from
+	// no-op, so the stamp is pinned to a value a reset would overwrite.
+	oldStamp := time.Now().Add(-24 * time.Hour).Unix()
+	_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.UPDATE().
+		SET(table.MessagesExternalIDCounters.PendingSince.SET(j.Int(oldStamp))).
+		WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String("dedup/aaa"))))
+	require.NoError(t, err)
+
+	require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, "dedup/aaa"))
+
+	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(-23*time.Hour), 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"dedup/aaa"}, got,
+		"re-registering must leave the original deadline in place")
 }
 
 func TestMessage_RegisterOrphanBlobKeepsReferencedRow(t *testing.T) {
@@ -550,8 +570,8 @@ func TestMessage_DeleteStampsPendingSince(t *testing.T) {
 	require.NoError(t, f.repo.DeleteByID(f.ctx, msgID))
 
 	// The decrement trigger starts the grace period, so a cutoff before now must
-	// not see the row. Without a stamp the row is treated as long-past and the
-	// blob would be reclaimed without ever waiting out the grace period.
+	// not see the row. Without a stamp the row would be reclaimed without ever
+	// waiting out the grace period.
 	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(-time.Minute), 10)
 	require.NoError(t, err)
 	require.Empty(t, got, "a blob that just lost its last reference is still within the grace period")
@@ -559,6 +579,40 @@ func TestMessage_DeleteStampsPendingSince(t *testing.T) {
 	got, err = f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(time.Minute), 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{"gen-2"}, got)
+}
+
+func TestMessage_OrphanExternalIDsExcludesUnstampedRows(t *testing.T) {
+	f := newFixture(t)
+
+	// A zero row with no stamp is ambiguous: it is either pre-migration garbage or
+	// a tombstone that an adoption cancelled (the trigger's ELSE NULL clears the
+	// stamp) followed by a crash. Reclaiming it could delete a live blob, so it is
+	// left alone rather than assumed to be long past.
+	_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.INSERT(
+		table.MessagesExternalIDCounters.ExternalID,
+		table.MessagesExternalIDCounters.Copies,
+	).VALUES("unstamped", 0))
+	require.NoError(t, err)
+
+	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Empty(t, got, "an unstamped zero row must not be reclaimed")
+}
+
+func TestMessage_OrphanExternalIDsNonPositiveLimit(t *testing.T) {
+	f := newFixture(t)
+	for _, id := range []string{"dedup/a", "dedup/b", "dedup/c"} {
+		require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, id))
+	}
+
+	// A non-positive limit must stay bounded, not turn into "no LIMIT clause".
+	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(time.Hour), 0)
+	require.NoError(t, err)
+	require.Empty(t, got)
+
+	got, err = f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(time.Hour), -1)
+	require.NoError(t, err)
+	require.Empty(t, got)
 }
 
 func TestMessage_OrphanExternalIDsZeroGraceReclaims(t *testing.T) {

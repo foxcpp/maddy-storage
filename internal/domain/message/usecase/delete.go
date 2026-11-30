@@ -2,6 +2,7 @@ package messageusecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 	"uuid"
@@ -135,6 +136,10 @@ func (uc *Usecase) Delete(
 // part rows referenced, in one write transaction. The claim runs after the
 // deletion because that is what drives the reference counters to zero. Files are
 // removed only once the claim is committed, so a rollback leaves them in place.
+//
+// Every claimed file is attempted even if an earlier removal fails: the counter
+// rows are already gone, so a skipped id would leak a file that nothing can find
+// again. Failures are joined and returned after the loop.
 func (uc *Usecase) deleteMessagesWithBlobs(ctx context.Context, msgIDs []uuid.UUID, externalIDs []string) error {
 	if len(msgIDs) == 0 {
 		return nil
@@ -159,13 +164,14 @@ func (uc *Usecase) deleteMessagesWithBlobs(ctx context.Context, msgIDs []uuid.UU
 		return err
 	}
 
+	var deleteErrs error
 	for _, id := range claimed {
 		if err := uc.blobStore.Delete(ctx, id); err != nil && !blob.IsNotFound(err) {
-			return fmt.Errorf("delete blob %s: %w", id, err)
+			deleteErrs = errors.Join(deleteErrs, fmt.Errorf("delete blob %s: %w", id, err))
 		}
 	}
 
-	return nil
+	return deleteErrs
 }
 
 func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {

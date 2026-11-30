@@ -519,14 +519,24 @@ func (r repo) ClaimUnreferencedExternalIDs(ctx context.Context, ids []string) ([
 	return claimed, nil
 }
 
+// OrphanExternalIDs returns tombstoned ids (copies = 0) whose grace period
+// started before olderThan, up to limit. Rows without a stamp are left alone.
 func (r repo) OrphanExternalIDs(ctx context.Context, olderThan time.Time, limit int) ([]string, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.OrphanExternalIDs").End()
 
-	// pending_since is Unix seconds. A NULL means the row predates the tombstone
-	// column: 00002 recreates the decrement trigger, so every row that reaches
-	// zero afterwards gets a timestamp. Rows at zero with no timestamp were
-	// therefore already unreferenced before the upgrade and are treated as
-	// long past their deadline so they do not wait out a fresh grace period.
+	// A non-positive limit would drop the LIMIT clause entirely rather than
+	// bounding anything, so treat it as "nothing to do".
+	if limit <= 0 {
+		return nil, nil
+	}
+
+	// pending_since is Unix seconds. NULL means "unknown", not "long ago": the
+	// decrement trigger clears the stamp when an adoption raises copies back above
+	// zero, so a zero row with no stamp may be a cancelled tombstone whose file a
+	// part still references. 00002 backfills pre-existing zero rows, so the only
+	// NULLs left are those cancelled tombstones and the crash window between the
+	// ALTER TABLE and the trigger recreation. Such rows are excluded; reclaiming
+	// them could delete a live blob.
 	//
 	// The comparison is inclusive because both sides have one-second resolution:
 	// with a strict LT, a zero grace period would not reclaim a tombstone
@@ -536,11 +546,9 @@ func (r repo) OrphanExternalIDs(ctx context.Context, olderThan time.Time, limit 
 	stmt := j.SELECT(table.MessagesExternalIDCounters.ExternalID).
 		FROM(table.MessagesExternalIDCounters).
 		WHERE(table.MessagesExternalIDCounters.Copies.EQ(j.Int(0)).
-			AND(j.OR(
-				table.MessagesExternalIDCounters.PendingSince.IS_NULL(),
-				table.MessagesExternalIDCounters.PendingSince.LT_EQ(
-					j.Int(olderThan.Unix()),
-				),
+			AND(table.MessagesExternalIDCounters.PendingSince.IS_NOT_NULL()).
+			AND(table.MessagesExternalIDCounters.PendingSince.LT_EQ(
+				j.Int(olderThan.Unix()),
 			))).
 		ORDER_BY(table.MessagesExternalIDCounters.ExternalID.ASC()).
 		LIMIT(int64(limit))

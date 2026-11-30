@@ -2,6 +2,7 @@ package messageusecase
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 
@@ -95,4 +96,37 @@ func TestMessage_CleanDanglingMessagesClaimsBlobAfterDelete(t *testing.T) {
 	// fails if the claim runs before the deletion.
 	_, err := blobs.Open(ctx, extID)
 	require.ErrorIs(t, err, blob.ErrNotFound, "blob of the cleaned-up message must be released")
+}
+
+// failDeleteStore delegates to a memory store but refuses to delete one id.
+type failDeleteStore struct {
+	*storememory.Store
+	failID string
+}
+
+func (s failDeleteStore) Delete(ctx context.Context, path string) error {
+	if path == s.failID {
+		return errors.New("simulated unlink failure")
+	}
+	return s.Store.Delete(ctx, path)
+}
+
+func TestMessage_CleanDanglingMessagesAttemptsEveryClaimedBlob(t *testing.T) {
+	uc, blobs, r, _ := initDeleteTestUsecase(t)
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+
+	// Both messages are dangling, so both ids are claimed in the same call.
+	storeDanglingMessage(t, ctx, r, blobs, "msg-one-part")
+	storeDanglingMessage(t, ctx, r, blobs, "msg-two-part")
+
+	uc.blobStore = failDeleteStore{Store: blobs, failID: "msg-one-part"}
+
+	err := uc.CleanDanglingMessages(ctx)
+	require.Error(t, err, "a failed unlink must be reported")
+
+	// The counter rows are gone by now, so a skipped id has no row left to ever
+	// find it again. Every claimed file must therefore be attempted regardless of
+	// earlier failures.
+	_, openErr := blobs.Open(ctx, "msg-two-part")
+	require.ErrorIs(t, openErr, blob.ErrNotFound, "the other claimed blob must still be removed")
 }
