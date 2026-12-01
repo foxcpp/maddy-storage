@@ -233,31 +233,17 @@ func (uc *Usecase) Delete(
 	return deleted, nil
 }
 
-// deleteMessagesWithBlobs removes the messages and claims the blobs that their
-// part rows referenced, in one write transaction. The claim runs after the
-// deletion because that is what drives the reference counters to zero. Files are
-// removed only once the claim is committed, so a rollback leaves them in place.
-//
-// Every claimed file is attempted even if an earlier removal fails: the counter
-// rows are already gone, so a skipped id would leak a file that nothing can find
-// again. Failures are joined and returned after the loop.
+// deleteMessagesWithBlobs deletes message rows first, leaving zero-reference
+// tombstones, then claims and unlinks each name under its lock. An interrupted
+// claim leaves its tombstone available to a later orphan sweep.
 func (uc *Usecase) deleteMessagesWithBlobs(ctx context.Context, msgIDs []uuid.UUID, externalIDs []string) error {
 	if len(msgIDs) == 0 {
 		return nil
 	}
 
-	var claimed []string
 	err := uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
 		if err := repos.Message().DeleteByID(ctx, msgIDs...); err != nil {
 			return fmt.Errorf("failed to delete messages from db: %w", err)
-		}
-		if len(externalIDs) == 0 {
-			return nil
-		}
-		var cerr error
-		claimed, cerr = repos.Message().ClaimUnreferencedExternalIDs(ctx, externalIDs)
-		if cerr != nil {
-			return fmt.Errorf("claim external blobs: %w", cerr)
 		}
 		return nil
 	})
@@ -266,13 +252,50 @@ func (uc *Usecase) deleteMessagesWithBlobs(ctx context.Context, msgIDs []uuid.UU
 	}
 
 	var deleteErrs error
-	for _, id := range claimed {
-		if err := uc.blobStore.Delete(ctx, id); err != nil && !blob.IsNotFound(err) {
-			deleteErrs = errors.Join(deleteErrs, fmt.Errorf("delete blob %s: %w", id, err))
+	seen := make(map[string]struct{}, len(externalIDs))
+	for _, id := range externalIDs {
+		if _, ok := seen[id]; ok {
+			continue
 		}
+		seen[id] = struct{}{}
+		deleteErrs = errors.Join(deleteErrs, uc.claimAndDeleteBlob(ctx, id))
 	}
 
 	return deleteErrs
+}
+
+func (uc *Usecase) claimAndDeleteBlob(ctx context.Context, id string) (err error) {
+	release, err := uc.blobLocker.Lock(ctx, id)
+	if err != nil {
+		return fmt.Errorf("lock blob %s: %w", id, err)
+	}
+	defer func() { err = errors.Join(err, release()) }()
+
+	var claimed []string
+	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
+		var claimErr error
+		claimed, claimErr = repos.Message().ClaimUnreferencedExternalIDs(ctx, []string{id})
+		if claimErr != nil {
+			return fmt.Errorf("claim external blob %s: %w", id, claimErr)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, name := range claimed {
+		if name == id {
+			if err := uc.blobStore.Delete(ctx, id); err != nil && !blob.IsNotFound(err) {
+				deleteErr := fmt.Errorf("delete blob %s: %w", id, err)
+				if registerErr := uc.repos.Message().RegisterOrphanBlob(context.WithoutCancel(ctx), id); registerErr != nil {
+					return errors.Join(deleteErr, fmt.Errorf("restore orphan blob %s: %w", id, registerErr))
+				}
+				return deleteErr
+			}
+			break
+		}
+	}
+	return nil
 }
 
 func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {

@@ -242,8 +242,8 @@ func deliveryFixture(t *testing.T, failAt int, gate bool, releaseErr error) (*Co
 func requireDeliveryReleased(t *testing.T, d *Delivery, locks *deliveryLocker) {
 	t.Helper()
 	acquired, released := locks.snapshot()
-	require.Len(t, acquired, 2)
-	require.Equal(t, []string{acquired[1], acquired[0]}, released)
+	require.Len(t, acquired, 3)
+	require.Equal(t, []string{acquired[2], acquired[1], acquired[0]}, released)
 	require.NoError(t, d.Close(context.Background()))
 	_, releasedAgain := locks.snapshot()
 	require.Equal(t, released, releasedAgain, "Close must not release any guard twice")
@@ -282,7 +282,7 @@ func requireDeliveryBody(t *testing.T, c *Container, acct *account.Account) {
 func startDeliveryContenders(t *testing.T, locks *deliveryLocker) func() {
 	t.Helper()
 	names, _ := locks.snapshot()
-	require.Len(t, names, 2)
+	require.Len(t, names, 3)
 	ctx, cancel := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
 	t.Cleanup(func() { cancel(); workers.Wait() })
@@ -372,6 +372,43 @@ func TestDelivery_HoldsLocksThroughAllRecipients(t *testing.T) {
 	requireDeliveryReleased(t, d, locks)
 	for _, acct := range recipients {
 		requireDeliveryBody(t, c, acct)
+	}
+}
+
+func TestDelivery_HoldsUniqueBlobLockUntilSettled(t *testing.T) {
+	_, d, _, locks, _, _ := deliveryFixture(t, 0, false, nil)
+	var uniqueID string
+	for _, part := range d.msg.Message.Parts {
+		if part.ExternalID != "" && !part.Deduped {
+			uniqueID = part.ExternalID
+		}
+	}
+	require.NotEmpty(t, uniqueID)
+	t.Cleanup(func() { _ = d.Close(context.Background()) })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	blocked := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		release, err := locks.acquire(ctx, uniqueID, blocked)
+		if err == nil {
+			err = release()
+		}
+		done <- err
+	}()
+	select {
+	case <-blocked:
+	case err := <-done:
+		t.Fatalf("unique blob lock acquired before delivery settled: %v", err)
+	case <-ctx.Done():
+		t.Fatal("unique blob lock request did not complete")
+	}
+	require.NoError(t, d.Close(context.Background()))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("unique blob lock was not released")
 	}
 }
 

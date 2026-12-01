@@ -1,6 +1,8 @@
 package messageusecase
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +12,10 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	"github.com/foxcpp/maddy-storage/internal/domain/locker"
+	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	j "github.com/go-jet/jet/v2/sqlite"
@@ -29,6 +34,205 @@ func expireEntry(t *testing.T, env *dedupEnv, folderID, msgID uuid.UUID) {
 		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)).
 			AND(table.FolderEntries.MessageID.EQ(sqlite.ULID(msgID)))))
 	require.NoError(t, err)
+}
+
+type cleanupRequestLocker struct {
+	locker.Locker
+	requests chan string
+}
+
+func (l cleanupRequestLocker) Lock(ctx context.Context, name string) (func() error, error) {
+	select {
+	case l.requests <- name:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return l.Locker.Lock(ctx, name)
+}
+
+func TestCleanupWriterFirstPreservesBlob(t *testing.T) {
+	for _, kind := range []string{"deleted", "dangling"} {
+		t.Run(kind, func(t *testing.T) {
+			env := newDedupEnv(t)
+			uc := env.usecase(dedup.DefaultConfig(true))
+			acct := env.newAccount("cleanup_writer_first")
+			body := strings.Repeat("w", 20000)
+			raw := attachmentMessageRaw("a.txt", body)
+			inbox, err := env.container.Folder().GetByPath(env.ctx, acct.ID, folder.FolderINBOX)
+			require.NoError(t, err)
+			var doomed *message.Msg
+			if kind == "deleted" {
+				doomed = createTestMessageWithAttachment(t, uc, acct, "a.txt", body)
+				_, err = uc.DeleteByIDs(env.ctx, acct.ID, inbox.ID, []uuid.UUID{doomed.ID})
+				require.NoError(t, err)
+				expireEntry(t, env, inbox.ID, doomed.ID)
+			} else {
+				doomed = prepareDanglingMessage(t, uc, acct, raw)
+			}
+			id := externalPart(t, doomed).ExternalBlobID
+			prepared, err := uc.PrepareMessage(env.ctx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = prepared.Release() })
+			requests := make(chan string, 1)
+			cleaner := uc
+			cleaner.blobLocker = cleanupRequestLocker{Locker: env.locker, requests: requests}
+			ctx, cancel := context.WithTimeout(env.ctx, 10*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				if kind == "deleted" {
+					done <- cleaner.CleanDeleted(ctx, acct.ID, inbox.ID)
+				} else {
+					done <- cleaner.CleanDanglingMessages(ctx)
+				}
+			}()
+			finished := false
+			t.Cleanup(func() {
+				cancel()
+				_ = prepared.Release()
+				if !finished {
+					<-done
+				}
+			})
+			select {
+			case name := <-requests:
+				require.Equal(t, id, name)
+			case err := <-done:
+				finished = true
+				t.Fatalf("cleanup finished without waiting for writer lock: %v", err)
+			case <-ctx.Done():
+				t.Fatal("cleanup did not request writer lock")
+			}
+			result, err := uc.AddMessageToFolder(env.ctx, acct.ID, prepared.Message, inbox)
+			require.NoError(t, err)
+			require.NoError(t, prepared.Release())
+			select {
+			case err := <-done:
+				finished = true
+				require.NoError(t, err)
+			case <-ctx.Done():
+				t.Fatal("cleanup did not finish")
+			}
+			got := reloadMessage(t, uc, result.Msg.ID)
+			require.Contains(t, writePartBody(t, uc, got, externalPart(t, got).Path), body)
+		})
+	}
+}
+
+func TestCleanupWaitsForUniqueBlobDelivery(t *testing.T) {
+	env := newDedupEnv(t)
+	uc := env.usecase(dedup.Config{})
+	first := env.newAccount("unique_first")
+	second := env.newAccount("unique_second")
+	inbox1, err := env.container.Folder().GetByPath(env.ctx, first.ID, folder.FolderINBOX)
+	require.NoError(t, err)
+	inbox2, err := env.container.Folder().GetByPath(env.ctx, second.ID, folder.FolderINBOX)
+	require.NoError(t, err)
+	body := strings.Repeat("u", 20000)
+	raw := attachmentMessageRaw("a.txt", body)
+	prepared, err := uc.PrepareMessage(env.ctx, first.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = prepared.Release() })
+	id := externalNewPart(t, prepared.Message).ExternalID
+	result, err := uc.AddMessageToFolder(env.ctx, first.ID, prepared.Message, inbox1)
+	require.NoError(t, err)
+	_, err = uc.DeleteByIDs(env.ctx, first.ID, inbox1.ID, []uuid.UUID{result.Msg.ID})
+	require.NoError(t, err)
+	expireEntry(t, env, inbox1.ID, result.Msg.ID)
+	requests := make(chan string, 1)
+	cleaner := uc
+	cleaner.blobLocker = cleanupRequestLocker{Locker: env.locker, requests: requests}
+	ctx, cancel := context.WithTimeout(env.ctx, 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- cleaner.CleanDeleted(ctx, first.ID, inbox1.ID) }()
+	finished := false
+	t.Cleanup(func() {
+		cancel()
+		_ = prepared.Release()
+		if !finished {
+			<-done
+		}
+	})
+	select {
+	case name := <-requests:
+		require.Equal(t, id, name)
+	case err := <-done:
+		finished = true
+		t.Fatalf("cleanup finished before delivery settled: %v", err)
+	case <-ctx.Done():
+		t.Fatal("cleanup did not request the unique blob lock")
+	}
+	prepared.Message.ID = uuid.NewV7()
+	for i := range prepared.Message.Parts {
+		prepared.Message.Parts[i].ID = uuid.NewV7()
+	}
+	secondResult, err := uc.AddMessageToFolder(env.ctx, second.ID, prepared.Message, inbox2)
+	require.NoError(t, err)
+	require.NoError(t, prepared.Release())
+	select {
+	case err := <-done:
+		finished = true
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("cleanup did not finish after delivery")
+	}
+	got := reloadMessage(t, uc, secondResult.Msg.ID)
+	require.Contains(t, writePartBody(t, uc, got, externalPart(t, got).Path), body)
+}
+
+var errCleanupClaimRollback = errors.New("cleanup claim rollback")
+
+type cleanupRollbackRepos struct {
+	repos.Container
+	calls int
+}
+
+func (r *cleanupRollbackRepos) Tx(ctx context.Context, opts *repos.TxOptions, fn func(context.Context, repos.Repos) error) error {
+	r.calls++
+	return r.Container.Tx(ctx, opts, func(ctx context.Context, tx repos.Repos) error {
+		if err := fn(ctx, tx); err != nil {
+			return err
+		}
+		if r.calls == 2 {
+			return errCleanupClaimRollback
+		}
+		return nil
+	})
+}
+
+func TestCleanupClaimRollbackLeavesRecoverableTombstone(t *testing.T) {
+	uc, blobs, _, acct, container := initDedupTestUsecaseRepos(t, dedup.DefaultConfig(true))
+	ctx := context.Background()
+	msg := prepareDanglingMessage(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("x", 20000)))
+	id := externalPart(t, msg).ExternalBlobID
+	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
+	uc.blobLocker = l
+	uc.repos = &cleanupRollbackRepos{Container: container}
+	require.ErrorIs(t, uc.CleanDanglingMessages(ctx), errCleanupClaimRollback)
+	require.Equal(t, []string{id}, l.acquired)
+	require.Equal(t, l.acquired, l.released)
+	require.NotEmpty(t, readBlob(t, blobs, id))
+	orphans, err := container.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{id}, orphans)
+	uc.repos = container
+	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
+	_, err = blobs.Open(ctx, id)
+	require.ErrorIs(t, err, blob.ErrNotFound)
+}
+
+func TestCleanupLockFailureLeavesRecoverableTombstone(t *testing.T) {
+	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	ctx := context.Background()
+	msg := prepareDanglingMessage(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("x", 20000)))
+	id := externalPart(t, msg).ExternalBlobID
+	uc.blobLocker = &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 1}
+	require.ErrorIs(t, uc.CleanDanglingMessages(ctx), context.DeadlineExceeded)
+	require.NotEmpty(t, readBlob(t, blobs, id))
+	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{id}, orphans)
 }
 
 // requireEntryExpired fails unless the sweep query itself returns the backdated

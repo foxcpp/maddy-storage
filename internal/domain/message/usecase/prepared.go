@@ -64,11 +64,11 @@ func (s *partStager) finalize(ctx context.Context, msg *message.NewMsg) (_ *Prep
 		}
 	}()
 
+	// Even generated names can be shared by multiple recipient commits. Hold
+	// their locks as well so cleanup cannot unlink between those commits.
 	names := make(map[string]struct{})
 	for _, pending := range s.pending {
-		if pending.stage.IsDeduplicated() {
-			names[pending.stage.ID()] = struct{}{}
-		}
+		names[pending.stage.ID()] = struct{}{}
 	}
 	ordered := make([]string, 0, len(names))
 	for name := range names {

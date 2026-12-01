@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -26,8 +27,12 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	maddyimap2 "github.com/foxcpp/maddy-storage/pkg/imap2"
 	"github.com/foxcpp/maddy-storage/tests/imap2/utils"
+	j "github.com/go-jet/jet/v2/sqlite"
 	"github.com/stretchr/testify/require"
 )
 
@@ -268,6 +273,125 @@ func TestExpungeDoesNotUnlinkConcurrentAdoption(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, fetched, 1)
 	require.Contains(t, string(fetched[0].FindBodySection(section)), body)
+}
+
+func TestExpungeExpiredMessageDoesNotUnlinkConcurrentAdoption(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	locks := &observedBlobLocker{held: make(map[string]bool)}
+	gate := &gatedBlobStore{locks: locks, entered: make(chan bool, 1), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	releaseGate := func() { releaseOnce.Do(func() { close(gate.release) }) }
+	s := utils.TestServer(t, utils.Dedup(true),
+		utils.LockerWrap(func(l locker.Locker) locker.Locker { locks.Locker = l; return locks }),
+		utils.BlobStoreWrap(func(b blob.Store) blob.Store { gate.Store = b; return gate }))
+	s.Run()
+	username, password := s.Account()
+	sweeper := s.Client(utils.NewUnilateralRecorder())
+	writer := s.Client(utils.NewUnilateralRecorder())
+	t.Cleanup(releaseGate)
+	require.NoError(t, sweeper.Login(username, password).Wait())
+	require.NoError(t, writer.Login(username, password).Wait())
+	acct, err := s.Accounts.GetByName(ctx, username)
+	require.NoError(t, err)
+	body := strings.Repeat("a", 20000)
+	raw := dedupAttachmentRaw(body)
+	created, err := s.Message.CreateMessage(ctx, acct.ID, folder.FolderINBOX, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+	require.NoError(t, err)
+	ids := dedupBlobNames(s.BlobStore)
+	require.Len(t, ids, 1)
+	id := ids[0]
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, created.Folder.ID, []uuid.UUID{created.Msg.ID})
+	require.NoError(t, err)
+	_, err = s.DB.Exec(ctx, table.FolderEntries.UPDATE().
+		SET(table.FolderEntries.DeletedAt.SET(j.Int64(time.Now().Add(-2*time.Hour).UnixMilli()))).
+		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(created.Folder.ID)).
+			AND(table.FolderEntries.MessageID.EQ(sqlite.ULID(created.Msg.ID)))))
+	require.NoError(t, err)
+	_, err = sweeper.Select(folder.FolderINBOX, nil).Wait()
+	require.NoError(t, err)
+	expunged := make(chan error, 1)
+	go func() { _, err := sweeper.Expunge().Collect(); expunged <- err }()
+	var held bool
+	select {
+	case held = <-gate.entered:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for cleanup unlink")
+	}
+	var rows []model.MessagesExternalIDCounters
+	err = s.DB.Query(ctx, j.SELECT(table.MessagesExternalIDCounters.AllColumns).
+		FROM(table.MessagesExternalIDCounters).
+		WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))), &rows)
+	require.NoError(t, err)
+	require.Empty(t, rows, "claim must commit before the unlink gate")
+	appended := make(chan error, 1)
+	go func() {
+		cmd := writer.Append(folder.FolderINBOX, int64(len(raw)), &imap.AppendOptions{})
+		_, err := io.WriteString(cmd, raw)
+		if err == nil {
+			err = cmd.Close()
+		}
+		if err == nil {
+			_, err = cmd.Wait()
+		}
+		appended <- err
+	}()
+	select {
+	case name := <-locks.requests:
+		require.Equal(t, id, name)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for writer lock request")
+	}
+	if !held {
+		// In the broken implementation the writer commits the adoption before
+		// the paused unlink, deterministically exposing the missing body.
+		select {
+		case err := <-appended:
+			require.NoError(t, err)
+		case <-ctx.Done():
+			t.Fatal("writer did not commit")
+		}
+	}
+	releaseGate()
+	select {
+	case err := <-expunged:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("expunge did not finish")
+	}
+	if held {
+		select {
+		case err := <-appended:
+			require.NoError(t, err)
+		case <-ctx.Done():
+			t.Fatal("writer did not finish")
+		}
+	}
+	reader, err := s.BlobStore.Open(ctx, id)
+	require.NoError(t, err, "the committed message must not reference an unlinked blob")
+	require.NoError(t, reader.Close())
+	_, err = writer.Select(folder.FolderINBOX, nil).Wait()
+	require.NoError(t, err)
+	section := &imap.FetchItemBodySection{Peek: true}
+	type fetchResult struct {
+		messages []*imapclient.FetchMessageBuffer
+		err      error
+	}
+	fetched := make(chan fetchResult, 1)
+	go func() {
+		messages, err := writer.Fetch(imap.SeqSetNum(1), &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+		fetched <- fetchResult{messages, err}
+	}()
+	select {
+	case result := <-fetched:
+		require.NoError(t, result.err)
+		require.Len(t, result.messages, 1)
+		require.Contains(t, string(result.messages[0].FindBodySection(section)), body)
+	case <-ctx.Done():
+		writer.Close()
+		t.Fatal("FETCH did not finish")
+	}
+	require.True(t, held, "cleanup must hold the full-name lock through unlink")
 }
 
 // TestTestServerDeduplicatesNothingByDefault pins the harness default, since

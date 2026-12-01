@@ -30,6 +30,7 @@ import (
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/pkg/imap2"
 )
 
@@ -64,6 +65,7 @@ type Server struct {
 	Message  messageusecase.Usecase
 	Searcher searcher.Searcher
 	Backend  *imap2.Backend
+	DB       sqlite.DB
 
 	// ReposWrap, when set by a TestServerOption, wraps the repository
 	// container before any usecase or the IMAP backend is constructed.
@@ -228,16 +230,18 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	logger := bufferedLogger(t)
 
 	var (
-		repos    repos.Container
-		recents  recent.Tracker
-		watcher  folder.Watcher
-		searcher searcher.Searcher
+		repoContainer repos.Container
+		recents       recent.Tracker
+		watcher       folder.Watcher
+		searcher      searcher.Searcher
+		db            sqlite.DB
+		rc            repos.Container
 	)
 
 	t.Log("db implementation:", *flagDBImpl)
 	if *flagDBImpl == "sqlite" {
-		db, rc := testrepos.Sqlite(t)
-		repos = rc
+		db, rc = testrepos.Sqlite(t)
+		repoContainer = rc
 
 		recents = recentsqlcommon.New(db)
 		watcher = foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
@@ -256,6 +260,7 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 
 	s := &Server{}
 	s.T = t
+	s.DB = db
 	s.BlobStore = blobStore
 	s.TempBlobStore = tempBlobStore
 
@@ -275,18 +280,18 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		opt(s)
 	}
 	if s.ReposWrap != nil {
-		repos = s.ReposWrap(repos)
+		repoContainer = s.ReposWrap(repoContainer)
 	}
 
 	s.Searcher = searcher
 
 	s.Accounts = accountusecase.NewAccount(
 		accountusecase.Cfg{},
-		repos,
+		repoContainer,
 		s.Auth,
 	)
 	s.Folders = folderusecase.New(
-		repos,
+		repoContainer,
 		s.Searcher,
 	)
 	fileLocker, err := flock.New(filepath.Join(t.TempDir(), "locks"))
@@ -303,7 +308,7 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	}
 	msgUC, err := messageusecase.New(
 		messageusecase.Config{Deduplicate: s.dedupConfig},
-		repos,
+		repoContainer,
 		s.Searcher,
 		messageBlobs,
 		tempBlobStore,

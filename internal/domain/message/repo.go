@@ -46,7 +46,7 @@ type Repo interface {
 	// conservatively delay eligibility.
 	OrphanExternalIDs(ctx context.Context, olderThan time.Time, limit int) ([]string, error)
 
-	// RegisterOrphanBlob records id as an unreferenced deduplicated blob so the
+	// RegisterOrphanBlob records id as an unreferenced external blob so the
 	// reclamation pass removes it after the grace period. It does nothing if a
 	// counter row already exists, which is what makes a concurrent adoption win.
 	RegisterOrphanBlob(ctx context.Context, id string) error

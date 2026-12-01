@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"uuid"
 
@@ -132,4 +133,40 @@ func TestMessage_CleanDanglingMessagesAttemptsEveryClaimedBlob(t *testing.T) {
 	// earlier failures.
 	_, openErr := blobs.Open(ctx, "msg-two-part")
 	require.ErrorIs(t, openErr, blob.ErrNotFound, "the other claimed blob must still be removed")
+}
+
+func TestMessage_CleanupUnlinkFailureRestoresTombstone(t *testing.T) {
+	uc, blobs, r, _ := initDeleteTestUsecase(t)
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+	const id = "failed-unlink"
+	storeDanglingMessage(t, ctx, r, blobs, id)
+	uc.blobStore = failDeleteStore{Store: blobs, failID: id}
+	require.Error(t, uc.CleanDanglingMessages(ctx))
+	orphans, err := r.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{id}, orphans, "failed unlink must remain reclaimable")
+	uc.blobStore = blobs
+	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
+	_, err = blobs.Open(ctx, id)
+	require.ErrorIs(t, err, blob.ErrNotFound)
+}
+
+func TestMessage_CleanupCanceledUnlinkRestoresTombstone(t *testing.T) {
+	uc, blobs, r, _ := initDeleteTestUsecase(t)
+	ctx, cancel := context.WithCancel(contextlib.WithLogger(context.Background(), zaptest.NewLogger(t)))
+	defer cancel()
+	const id = "canceled-unlink"
+	storeDanglingMessage(t, ctx, r, blobs, id)
+	locks := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
+	uc.blobLocker = locks
+	uc.blobStore = sweepProbeBlob{Store: blobs, delete: func(context.Context, string) error {
+		cancel()
+		return context.Canceled
+	}}
+	require.ErrorIs(t, uc.CleanDanglingMessages(ctx), context.Canceled)
+	require.Equal(t, []string{id}, locks.acquired)
+	require.Equal(t, locks.acquired, locks.released)
+	orphans, err := r.Message().OrphanExternalIDs(context.WithoutCancel(ctx), time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{id}, orphans)
 }
