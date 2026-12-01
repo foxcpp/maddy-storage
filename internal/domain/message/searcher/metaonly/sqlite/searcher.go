@@ -229,13 +229,23 @@ func joinConds(ctx context.Context, filter *searcher.Cond, seqNumColumn j.Column
 	}
 
 	if filter.SentDateOnly {
-		// Compare whole days: DATE() keeps the comparison independent of the
-		// stored time of day, which is what SENTSINCE/SENTBEFORE mean.
+		// Compare whole days by taking the date part of the stored value
+		// verbatim, the same way the JSON text was sliced before the envelope
+		// was denormalized. DATE() must not be used here: it converts to UTC,
+		// so a message sent at 2007-03-26T00:00:00+03:00 would compare as
+		// 2007-03-25 and land in the wrong day across every timezone boundary
+		// (which is exactly what SENTSINCE/SENTBEFORE in a non-UTC zone test).
 		if !filter.SentAfter.IsZero() {
-			res = append(res, j.DATE(sentDate).GT_EQ(j.DATE(sqlite.Timestamp(filter.SentAfter))))
+			res = append(res,
+				j.StringExp(j.Func("substr", sentDate, j.Int(1), j.Int(10))).
+					GT_EQ(j.StringExp(j.Func("substr", sqlite.Timestamp(filter.SentAfter), j.Int(1), j.Int(10)))),
+			)
 		}
 		if !filter.SentBefore.IsZero() {
-			res = append(res, j.DATE(sentDate).LT(j.DATE(sqlite.Timestamp(filter.SentBefore))))
+			res = append(res,
+				j.StringExp(j.Func("substr", sentDate, j.Int(1), j.Int(10))).
+					LT(j.StringExp(j.Func("substr", sqlite.Timestamp(filter.SentBefore), j.Int(1), j.Int(10)))),
+			)
 		}
 	} else {
 		if !filter.SentAfter.IsZero() {
@@ -253,11 +263,21 @@ func joinConds(ctx context.Context, filter *searcher.Cond, seqNumColumn j.Column
 	}
 
 	if filter.ReceivedDateOnly {
+		// Same reasoning as the sent-date branch above: RECEIVEDON/SINCE/BEFORE
+		// disregard the timezone, so the calendar date must be read verbatim.
+		// received_at keeps the offset the client appended with, and DATE()
+		// would shift it across the day boundary in any non-UTC zone.
 		if !filter.ReceivedAfter.IsZero() {
-			res = append(res, j.DATE(table.Messages.ReceivedAt).GT_EQ(j.DATE(sqlite.Timestamp(filter.ReceivedAfter))))
+			res = append(res,
+				j.StringExp(j.Func("substr", table.Messages.ReceivedAt, j.Int(1), j.Int(10))).
+					GT_EQ(j.StringExp(j.Func("substr", sqlite.Timestamp(filter.ReceivedAfter), j.Int(1), j.Int(10)))),
+			)
 		}
 		if !filter.ReceivedBefore.IsZero() {
-			res = append(res, j.DATE(table.Messages.ReceivedAt).LT(j.DATE(sqlite.Timestamp(filter.ReceivedBefore))))
+			res = append(res,
+				j.StringExp(j.Func("substr", table.Messages.ReceivedAt, j.Int(1), j.Int(10))).
+					LT(j.StringExp(j.Func("substr", sqlite.Timestamp(filter.ReceivedBefore), j.Int(1), j.Int(10)))),
+			)
 		}
 	} else {
 		if !filter.ReceivedAfter.IsZero() {

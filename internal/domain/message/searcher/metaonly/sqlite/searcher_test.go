@@ -398,6 +398,37 @@ func TestSearch_DateConds(t *testing.T) {
 	}
 }
 
+func TestSearch_DateCondsTimezones(t *testing.T) {
+	f := newFixture(t, searchersql.Cfg{})
+
+	// IMAP date searches (SINCE/BEFORE/SENTSINCE/SENTBEFORE) disregard the time
+	// and the timezone: they compare the calendar date as it was written, not
+	// the date after conversion to UTC. A message appended at 01:00+03:00 is
+	// still 8 March for anyone searching for 8 March, even though UTC says
+	// 7 March.
+	eest := time.FixedZone("EEST", 3*60*60)
+	edt := time.FixedZone("EDT", -5*60*60)
+
+	f.add(f.inbox, 1, received(time.Date(2024, 3, 8, 1, 0, 0, 0, eest)))
+	f.add(f.inbox, 2, received(time.Date(2024, 3, 8, 1, 0, 0, 0, edt)))
+	f.add(f.inbox, 3, received(time.Date(2024, 3, 8, 1, 0, 0, 0, time.UTC)))
+	f.add(f.inbox, 4, received(time.Date(2024, 3, 9, 1, 0, 0, 0, eest)))
+
+	day := func(d int) time.Time { return time.Date(2024, 3, d, 0, 0, 0, 0, time.UTC) }
+	// "On 8 March" is SINCE 8 March combined with BEFORE 9 March.
+	onDay := func(d int) searcher.Cond {
+		return searcher.Cond{ReceivedAfter: day(d), ReceivedBefore: day(d + 1), ReceivedDateOnly: true}
+	}
+
+	// All three 8 March messages match 8 March, regardless of their offset.
+	// Without the verbatim date comparison, uid 1 (01:00+03:00) would fall on
+	// 7 March and uid 4 would not be the only 9 March message.
+	require.Equal(t, []uint32{1, 2, 3}, f.inboxUIDs(onDay(8)))
+	require.Equal(t, []uint32{4}, f.inboxUIDs(onDay(9)))
+	require.Empty(t, f.inboxUIDs(onDay(7)))
+	require.Empty(t, f.inboxUIDs(onDay(10)))
+}
+
 func TestSearch_SizeConds(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
