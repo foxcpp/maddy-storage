@@ -19,9 +19,11 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	maddyimap2 "github.com/foxcpp/maddy-storage/pkg/imap2"
@@ -120,6 +122,152 @@ func TestExpungeReclaimsExpiredDedupTombstone(t *testing.T) {
 	require.NotContains(t, dedupBlobNames(s.BlobStore), tombstonedID,
 		"an orphan past the grace period must be reclaimed by the EXPUNGE sweep")
 	require.NotEmpty(t, rec.calls(), "EXPUNGE must run the orphan sweep")
+}
+
+type observedBlobLocker struct {
+	locker.Locker
+	mu       sync.Mutex
+	held     map[string]bool
+	requests chan string
+}
+
+func (l *observedBlobLocker) Lock(ctx context.Context, name string) (func() error, error) {
+	l.mu.Lock()
+	if l.requests != nil {
+		select {
+		case l.requests <- name:
+		default:
+		}
+	}
+	l.mu.Unlock()
+	release, err := l.Locker.Lock(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	l.held[name] = true
+	l.mu.Unlock()
+	return func() error {
+		l.mu.Lock()
+		delete(l.held, name)
+		err := release()
+		l.mu.Unlock()
+		return err
+	}, nil
+}
+
+type gatedBlobStore struct {
+	blob.Store
+	locks   *observedBlobLocker
+	entered chan bool
+	release chan struct{}
+}
+
+func (s *gatedBlobStore) Delete(ctx context.Context, id string) error {
+	s.locks.mu.Lock()
+	held := s.locks.held[id]
+	s.locks.requests = make(chan string, 1)
+	s.locks.mu.Unlock()
+	s.entered <- held
+	select {
+	case <-s.release:
+		return s.Store.Delete(ctx, id)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestExpungeDoesNotUnlinkConcurrentAdoption(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	locks := &observedBlobLocker{held: make(map[string]bool)}
+	gate := &gatedBlobStore{locks: locks, entered: make(chan bool, 1), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	releaseGate := func() { releaseOnce.Do(func() { close(gate.release) }) }
+	var database repos.Container
+	s := utils.TestServer(t, utils.Dedup(true), ageTombstones(&sweepCallRecorder{}),
+		func(s *utils.Server) {
+			wrap := s.ReposWrap
+			s.ReposWrap = func(c repos.Container) repos.Container { database = c; return wrap(c) }
+		},
+		utils.LockerWrap(func(l locker.Locker) locker.Locker { locks.Locker = l; return locks }),
+		utils.BlobStoreWrap(func(b blob.Store) blob.Store { gate.Store = b; return gate }))
+	s.Run()
+	username, password := s.Account()
+	sweeper := s.Client(utils.NewUnilateralRecorder())
+	writer := s.Client(utils.NewUnilateralRecorder())
+	t.Cleanup(releaseGate)
+	require.NoError(t, sweeper.Login(username, password).Wait())
+	require.NoError(t, writer.Login(username, password).Wait())
+	acct, err := s.Accounts.GetByName(ctx, username)
+	require.NoError(t, err)
+	body := strings.Repeat("a", 20000)
+	raw := dedupAttachmentRaw(body)
+	_, err = s.Message.CreateMessage(ctx, acct.ID, "missing-folder", time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+	require.Error(t, err)
+	ids := dedupBlobNames(s.BlobStore)
+	require.Len(t, ids, 1)
+	id := ids[0]
+	msg := utils.CRLF(concTestMsg)
+	cmd := sweeper.Append(folder.FolderINBOX, int64(len(msg)), &imap.AppendOptions{})
+	_, err = io.WriteString(cmd, msg)
+	require.NoError(t, err)
+	require.NoError(t, cmd.Close())
+	_, err = cmd.Wait()
+	require.NoError(t, err)
+	_, err = sweeper.Select(folder.FolderINBOX, nil).Wait()
+	require.NoError(t, err)
+	_, err = sweeper.Store(imap.SeqSetNum(1), &imap.StoreFlags{Flags: []imap.Flag{imap.FlagDeleted}, Op: imap.StoreFlagsAdd}, nil).Collect()
+	require.NoError(t, err)
+	expunged := make(chan error, 1)
+	go func() { _, err := sweeper.Expunge().Collect(); expunged <- err }()
+	select {
+	case held := <-gate.entered:
+		require.True(t, held, "sweeper must hold the full-name lock after claim commits and through unlink")
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for sweep unlink")
+	}
+	orphans, err := database.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.NotContains(t, orphans, id, "claim must commit before unlink")
+	appended := make(chan error, 1)
+	go func() {
+		cmd := writer.Append(folder.FolderINBOX, int64(len(raw)), &imap.AppendOptions{})
+		_, err := io.WriteString(cmd, raw)
+		if err == nil {
+			err = cmd.Close()
+		}
+		if err == nil {
+			_, err = cmd.Wait()
+		}
+		appended <- err
+	}()
+	select {
+	case name := <-locks.requests:
+		require.Equal(t, id, name)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for writer lock request")
+	}
+	releaseGate()
+	select {
+	case err := <-expunged:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("expunge did not finish")
+	}
+	select {
+	case err := <-appended:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("append did not finish")
+	}
+	_, err = writer.Select(folder.FolderINBOX, nil).Wait()
+	require.NoError(t, err)
+	section := &imap.FetchItemBodySection{Peek: true}
+	fetched, err := writer.Fetch(imap.SeqSetNum(1), &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+	require.NoError(t, err)
+	require.Len(t, fetched, 1)
+	require.Contains(t, string(fetched[0].FindBodySection(section)), body)
 }
 
 // TestTestServerDeduplicatesNothingByDefault pins the harness default, since

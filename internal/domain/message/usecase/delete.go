@@ -42,9 +42,8 @@ func (uc *Usecase) releaseBlob(ctx context.Context, id string, deduped, created 
 const reclaimBatchSize = 1000
 
 // ReclaimOrphanBlobs removes deduplicated blobs published by writes that never
-// produced a part row. Selecting and claiming share one write transaction, so a
-// concurrent adoption either happens before the claim (and saves the blob) or
-// waits for it. Files are removed only after that transaction commits.
+// produced a part row. Each candidate is locked through its conditional claim
+// and unlink, serializing reclamation against writers publishing references.
 //
 // gracePeriod is how long a tombstone must have existed before it is eligible; it
 // matches the retention CleanDeleted already uses.
@@ -53,40 +52,62 @@ func (uc *Usecase) ReclaimOrphanBlobs(ctx context.Context, gracePeriod time.Dura
 
 	log := contextlib.Logger(ctx)
 
-	var claimed []string
-	err := uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
-		ids, err := repos.Message().OrphanExternalIDs(ctx,
-			time.Now().Add(-gracePeriod), reclaimBatchSize)
+	ids, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(-gracePeriod), reclaimBatchSize)
+	if err != nil {
+		return fmt.Errorf("fetch orphan blobs: %w", err)
+	}
+	claimed, removed := 0, 0
+	for _, id := range ids {
+		wasClaimed, wasRemoved, err := uc.reclaimOrphanBlob(ctx, id)
 		if err != nil {
-			return fmt.Errorf("fetch orphan blobs: %w", err)
+			return err
 		}
-		if len(ids) == 0 {
-			return nil
+		if wasClaimed {
+			claimed++
 		}
-		claimed, err = repos.Message().ClaimUnreferencedExternalIDs(ctx, ids)
-		if err != nil {
-			return fmt.Errorf("claim orphan blobs: %w", err)
+		if wasRemoved {
+			removed++
+		}
+	}
+	if claimed > 0 {
+		log.Info("reclaimed orphan blobs", zap.Int("claimed", claimed), zap.Int("removed", removed))
+	}
+	return nil
+}
+
+func (uc *Usecase) reclaimOrphanBlob(ctx context.Context, id string) (claimed, removed bool, err error) {
+	release, err := uc.blobLocker.Lock(ctx, id)
+	if err != nil {
+		return false, false, fmt.Errorf("lock blob %s: %w", id, err)
+	}
+	defer func() { err = errors.Join(err, release()) }()
+
+	var ids []string
+	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
+		var claimErr error
+		ids, claimErr = repos.Message().ClaimUnreferencedExternalIDs(ctx, []string{id})
+		if claimErr != nil {
+			return fmt.Errorf("claim orphan blobs: %w", claimErr)
 		}
 		return nil
 	})
 	if err != nil {
-		return err
+		return false, false, err
 	}
-	if len(claimed) == 0 {
-		return nil
-	}
-
-	removed := 0
-	for _, id := range claimed {
-		if err := uc.blobStore.Delete(ctx, id); err != nil && !blob.IsNotFound(err) {
-			log.Error("failed to delete orphan blob", zap.String("external_id", id), zap.Error(err))
-			continue
+	for _, claimedID := range ids {
+		if claimedID == id {
+			claimed = true
+			break
 		}
-		removed++
 	}
-
-	log.Info("reclaimed orphan blobs", zap.Int("claimed", len(claimed)), zap.Int("removed", removed))
-	return nil
+	if !claimed {
+		return false, false, nil
+	}
+	if deleteErr := uc.blobStore.Delete(ctx, id); deleteErr != nil && !blob.IsNotFound(deleteErr) {
+		contextlib.Logger(ctx).Error("failed to delete orphan blob", zap.String("external_id", id), zap.Error(deleteErr))
+		return true, false, nil
+	}
+	return true, true, nil
 }
 
 func (uc *Usecase) deleteNewPart(ctx context.Context, p *message.NewPart) error {

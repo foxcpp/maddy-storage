@@ -14,6 +14,7 @@ import (
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-imap/v2/imapserver"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
@@ -21,6 +22,7 @@ import (
 	recentsqlcommon "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/sqlite"
 	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	metaonlysqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
@@ -67,7 +69,9 @@ type Server struct {
 	// container before any usecase or the IMAP backend is constructed.
 	// It is applied to the container returned by TestServer, including
 	// repositories created for transactions.
-	ReposWrap func(repos.Container) repos.Container
+	ReposWrap     func(repos.Container) repos.Container
+	blobStoreWrap func(blob.Store) blob.Store
+	lockerWrap    func(locker.Locker) locker.Locker
 
 	// BlobStore is the store holding message part blobs. Tests inspect it to see
 	// what deduplication published or reclaimed.
@@ -210,6 +214,14 @@ func (s *Server) Client(handler *UnilateralRecorder) *imapclient.Client {
 
 type TestServerOption func(*Server)
 
+func BlobStoreWrap(wrap func(blob.Store) blob.Store) TestServerOption {
+	return func(s *Server) { s.blobStoreWrap = wrap }
+}
+
+func LockerWrap(wrap func(locker.Locker) locker.Locker) TestServerOption {
+	return func(s *Server) { s.lockerWrap = wrap }
+}
+
 func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	tempBlobStore := storememory.New()
 	blobStore := storememory.New()
@@ -277,15 +289,23 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		repos,
 		s.Searcher,
 	)
-	blobLocker, err := flock.New(filepath.Join(t.TempDir(), "locks"))
+	fileLocker, err := flock.New(filepath.Join(t.TempDir(), "locks"))
 	if err != nil {
 		t.Fatalf("create blob locker: %v", err)
+	}
+	var blobLocker locker.Locker = fileLocker
+	if s.lockerWrap != nil {
+		blobLocker = s.lockerWrap(blobLocker)
+	}
+	var messageBlobs blob.Store = blobStore
+	if s.blobStoreWrap != nil {
+		messageBlobs = s.blobStoreWrap(messageBlobs)
 	}
 	msgUC, err := messageusecase.New(
 		messageusecase.Config{Deduplicate: s.dedupConfig},
 		repos,
 		s.Searcher,
-		blobStore,
+		messageBlobs,
 		tempBlobStore,
 		blobLocker,
 	)
