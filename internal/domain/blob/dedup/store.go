@@ -63,18 +63,45 @@ func New(cfg Config, blobStore, tempStore blob.Store) (Service, error) {
 
 // stageDirect retains the writer so the unique name is not published until Close.
 func stageDirect(ctx context.Context, store blob.Store, name string, r io.Reader) (Staged, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	w, err := store.Create(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("dedup: create %s: %w", name, err)
 	}
 
-	if _, err := io.Copy(w, r); err != nil {
+	if _, err := copyContext(ctx, w, r); err != nil {
 		if aerr := w.Abort(); aerr != nil {
 			err = errors.Join(err, fmt.Errorf("dedup: abort %s: %w", name, aerr))
 		}
 		return nil, err
 	}
 	return &stagedBlob{id: name, writer: w}, nil
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := r.r.Read(p)
+	if cerr := r.ctx.Err(); cerr != nil {
+		return 0, cerr
+	}
+	return n, err
+}
+
+func copyContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
+	n, err := io.Copy(dst, contextReader{ctx: ctx, r: src})
+	if err == nil {
+		err = ctx.Err()
+	}
+	return n, err
 }
 
 type stagedBlob struct {
@@ -108,6 +135,12 @@ func (s *stagedBlob) Discard() error {
 }
 
 func (s *stagedBlob) Publish(ctx context.Context) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		if derr := s.Discard(); derr != nil {
+			err = errors.Join(err, fmt.Errorf("dedup: discard: %w", derr))
+		}
+		return false, err
+	}
 	if s.writer != nil {
 		w := s.writer
 		s.writer = nil
@@ -127,6 +160,9 @@ func (s *stagedBlob) Publish(ctx context.Context) (bool, error) {
 	}
 	if err := d.rename.Rename(ctx, s.uniqueID, s.id); err != nil {
 		if errors.Is(err, blob.ErrExists) {
+			if cerr := ctx.Err(); cerr != nil {
+				return false, cerr
+			}
 			return false, nil
 		}
 		if derr := s.Discard(); derr != nil {
@@ -176,6 +212,9 @@ func (d *dedupStore) Store(ctx context.Context, uniqueID string, r io.Reader, el
 }
 
 func (d *dedupStore) Stage(ctx context.Context, uniqueID string, r io.Reader, eligible bool) (Staged, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !eligible {
 		return stageDirect(ctx, d.blobStore, uniqueID, r)
 	}
@@ -192,7 +231,7 @@ func (d *dedupStore) stageByRename(ctx context.Context, uniqueID string, r io.Re
 	}
 
 	h := d.newHasher()
-	size, err := io.Copy(io.MultiWriter(w, h), r)
+	size, err := copyContext(ctx, io.MultiWriter(w, h), r)
 	if err != nil {
 		// Nothing has been published yet, so the staged bytes are discarded
 		// rather than deleted: Delete would target a name no reader can see.
@@ -207,6 +246,12 @@ func (d *dedupStore) stageByRename(ctx context.Context, uniqueID string, r io.Re
 	if err := w.Close(); err != nil {
 		return nil, fmt.Errorf("dedup: close %s: %w", uniqueID, err)
 	}
+	if err := ctx.Err(); err != nil {
+		if derr := d.blobStore.Delete(context.WithoutCancel(ctx), uniqueID); derr != nil {
+			err = errors.Join(err, fmt.Errorf("dedup: delete %s: %w", uniqueID, derr))
+		}
+		return nil, err
+	}
 	return &stagedBlob{id: nameFor(h), uniqueID: uniqueID, dedup: true, store: d, cleanup: context.WithoutCancel(ctx)}, nil
 }
 
@@ -217,13 +262,19 @@ func (d *dedupStore) stageByCopy(ctx context.Context, uniqueID string, r io.Read
 		return nil, fmt.Errorf("dedup: create %s: %w", uniqueID, err)
 	}
 
-	size, err := io.Copy(io.MultiWriter(w, h), r)
+	size, err := copyContext(ctx, io.MultiWriter(w, h), r)
 	if err != nil {
 		_ = w.Abort()
 		return nil, err
 	}
 	if err := w.Close(); err != nil {
 		return nil, fmt.Errorf("dedup: close %s: %w", uniqueID, err)
+	}
+	if err := ctx.Err(); err != nil {
+		if derr := d.tempStore.Delete(context.WithoutCancel(ctx), uniqueID); derr != nil {
+			err = errors.Join(err, fmt.Errorf("dedup: delete %s: %w", uniqueID, derr))
+		}
+		return nil, err
 	}
 	id := uniqueID
 	deduplicated := size >= d.cfg.MinSize
@@ -247,15 +298,21 @@ func (d *dedupStore) copyTo(ctx context.Context, dst, src string) (bool, error) 
 		_ = rc.Close()
 	}()
 
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	w, err := d.blobStore.Create(ctx, dst)
 	if err != nil {
 		if errors.Is(err, blob.ErrExists) {
+			if cerr := ctx.Err(); cerr != nil {
+				return false, cerr
+			}
 			return false, nil
 		}
 		return false, fmt.Errorf("dedup: create %s: %w", dst, err)
 	}
 
-	if _, err := io.Copy(w, rc); err != nil {
+	if _, err := copyContext(ctx, w, rc); err != nil {
 		if aerr := w.Abort(); aerr != nil {
 			err = errors.Join(err, fmt.Errorf("dedup: abort %s: %w", dst, aerr))
 		}
@@ -266,6 +323,9 @@ func (d *dedupStore) copyTo(ctx context.Context, dst, src string) (bool, error) 
 	// Close fails, and deleting by name would hit whatever object is there.
 	if err := w.Close(); err != nil {
 		if errors.Is(err, blob.ErrExists) {
+			if cerr := ctx.Err(); cerr != nil {
+				return false, cerr
+			}
 			return false, nil
 		}
 		return false, fmt.Errorf("dedup: close %s: %w", dst, err)

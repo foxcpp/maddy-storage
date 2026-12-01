@@ -242,6 +242,336 @@ func TestStageDiscardUniqueName(t *testing.T) {
 	})
 }
 
+type cancelReader struct {
+	r      io.Reader
+	cancel context.CancelFunc
+	read   bool
+}
+
+func (r *cancelReader) Read(p []byte) (int, error) {
+	if !r.read {
+		r.read = true
+		return r.r.Read(p[:1])
+	}
+	n, err := r.r.Read(p)
+	r.cancel()
+	return n, err
+}
+
+func TestCancellationDuringStage(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		for _, tc := range []struct {
+			name     string
+			eligible bool
+			disabled bool
+		}{
+			{name: "direct"},
+			{name: "deduplicated", eligible: true},
+			{name: "disabled", disabled: true, eligible: true},
+		} {
+			for _, timing := range []string{"before", "during"} {
+				t.Run(tc.name+"/"+timing, func(t *testing.T) {
+					svc := e.svc
+					if tc.disabled {
+						var err error
+						svc, err = dedup.New(dedup.Config{}, e.blobs, e.temp)
+						require.NoError(t, err)
+					}
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					var r io.Reader = strings.NewReader(strings.Repeat("a", 20000))
+					if timing == "before" {
+						cancel()
+					} else {
+						r = &cancelReader{r: r, cancel: cancel}
+					}
+					staged, err := svc.Stage(ctx, "cancel-stage", r, tc.eligible)
+					if staged != nil {
+						defer func() { _ = staged.Discard() }()
+					}
+					require.ErrorIs(t, err, context.Canceled)
+					require.Nil(t, staged)
+					if e.wantTemp {
+						require.Zero(t, memLen(t, e.blobs))
+						require.Zero(t, memLen(t, e.temp))
+					} else {
+						require.Zero(t, countFiles(t, e.blobRoot))
+						require.Zero(t, countFiles(t, e.tempRoot))
+					}
+				})
+			}
+		}
+	})
+}
+
+func TestCancellationBeforePublish(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		for _, eligible := range []bool{false, true} {
+			t.Run(fmt.Sprintf("eligible-%t", eligible), func(t *testing.T) {
+				ctx := context.Background()
+				content := strings.Repeat("p", 20000)
+				name := fmt.Sprintf("cancel-publish-%t", eligible)
+				staged, err := e.svc.Stage(ctx, name, strings.NewReader(content), eligible)
+				require.NoError(t, err)
+				defer func() { _ = staged.Discard() }()
+				cancelled, cancel := context.WithCancel(ctx)
+				cancel()
+				created, err := staged.Publish(cancelled)
+				require.ErrorIs(t, err, context.Canceled)
+				require.False(t, created)
+				_, err = e.blobs.Open(ctx, staged.ID())
+				require.True(t, blob.IsNotFound(err))
+				if e.wantTemp {
+					require.Zero(t, memLen(t, e.temp))
+					require.Zero(t, memLen(t, e.blobs))
+				} else {
+					require.Zero(t, countFiles(t, e.blobRoot))
+				}
+			})
+		}
+	})
+}
+
+func TestCancellationBeforeAdoptionPreservesSharedBlob(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		ctx := context.Background()
+		content := strings.Repeat("shared", 4000)
+		id, _ := store(t, e, "shared-existing", content, true)
+		staged, err := e.svc.Stage(ctx, "cancel-adoption", strings.NewReader(content), true)
+		require.NoError(t, err)
+		defer func() { _ = staged.Discard() }()
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		created, err := staged.Publish(cancelled)
+		require.ErrorIs(t, err, context.Canceled)
+		require.False(t, created)
+		require.Equal(t, content, read(t, e, id))
+		if e.wantTemp {
+			require.Zero(t, memLen(t, e.temp))
+		} else {
+			_, err := e.blobs.Open(ctx, "cancel-adoption")
+			require.True(t, blob.IsNotFound(err))
+		}
+	})
+}
+
+type cancelWriteStore struct {
+	blob.Store
+	cancel context.CancelFunc
+}
+
+func (s cancelWriteStore) Create(ctx context.Context, name string) (blob.Writer, error) {
+	w, err := s.Store.Create(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return cancelWriteWriter{Writer: w, cancel: s.cancel}, nil
+}
+
+type cancelWriteWriter struct {
+	blob.Writer
+	cancel context.CancelFunc
+}
+
+func (w cancelWriteWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	w.cancel()
+	return n, err
+}
+
+func TestCancellationDuringCopyPublish(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	blobs := storememory.New()
+	temp := storememory.New()
+	svc, err := dedup.New(dedup.DefaultConfig(true), cancelWriteStore{Store: blobs, cancel: cancel}, temp)
+	require.NoError(t, err)
+	staged, err := svc.Stage(ctx, "copy-cancel", strings.NewReader(strings.Repeat("c", 20000)), true)
+	require.NoError(t, err)
+	defer func() { _ = staged.Discard() }()
+	created, err := staged.Publish(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, created)
+	require.Zero(t, blobs.Len())
+	require.Zero(t, temp.Len())
+}
+
+type cancelCloseStore struct {
+	blob.Store
+	cancel context.CancelFunc
+}
+
+func (s cancelCloseStore) Create(ctx context.Context, name string) (blob.Writer, error) {
+	w, err := s.Store.Create(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return cancelCloseWriter{Writer: w, cancel: s.cancel}, nil
+}
+
+type cancelCloseWriter struct {
+	blob.Writer
+	cancel context.CancelFunc
+}
+
+func (w cancelCloseWriter) Close() error {
+	err := w.Writer.Close()
+	w.cancel()
+	return err
+}
+
+func TestCancellationAfterCommitReportsSuccess(t *testing.T) {
+	for _, eligible := range []bool{false, true} {
+		t.Run(fmt.Sprintf("eligible-%t", eligible), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			blobs := storememory.New()
+			temp := storememory.New()
+			svc, err := dedup.New(dedup.DefaultConfig(true), cancelCloseStore{Store: blobs, cancel: cancel}, temp)
+			require.NoError(t, err)
+			content := strings.Repeat("committed", 3000)
+			staged, err := svc.Stage(ctx, "committed", strings.NewReader(content), eligible)
+			require.NoError(t, err)
+			created, err := staged.Publish(ctx)
+			require.NoError(t, err)
+			require.True(t, created)
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			require.NoError(t, staged.Discard())
+			require.Equal(t, content, readFrom(t, blobs, staged.ID()))
+			require.Zero(t, temp.Len())
+		})
+	}
+}
+
+type cancelRenameStore struct {
+	blob.Store
+	rename blob.RenameStore
+	cancel context.CancelFunc
+}
+
+func (s cancelRenameStore) Rename(ctx context.Context, oldName, newName string) error {
+	err := s.rename.Rename(ctx, oldName, newName)
+	s.cancel()
+	return err
+}
+
+func TestCancellationDuringRenamePublish(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing-%t", existing), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			blobs := storefs.New(t.TempDir())
+			wrapped := cancelRenameStore{Store: blobs, rename: blobs.(blob.RenameStore), cancel: cancel}
+			svc, err := dedup.New(dedup.DefaultConfig(true), wrapped, nil)
+			require.NoError(t, err)
+			content := strings.Repeat("rename", 4000)
+			if existing {
+				first, err := dedup.New(dedup.DefaultConfig(true), blobs, nil)
+				require.NoError(t, err)
+				_, _, err = stageAndPublish(context.Background(), first, "rename-existing", strings.NewReader(content), true)
+				require.NoError(t, err)
+			}
+			staged, err := svc.Stage(ctx, "rename-cancel", strings.NewReader(content), true)
+			require.NoError(t, err)
+			created, err := staged.Publish(ctx)
+			if existing {
+				require.ErrorIs(t, err, context.Canceled)
+				require.False(t, created)
+			} else {
+				require.NoError(t, err)
+				require.True(t, created)
+			}
+			require.NoError(t, staged.Discard())
+			require.Equal(t, content, readFrom(t, blobs, staged.ID()))
+			_, err = blobs.Open(context.Background(), "rename-cancel")
+			require.True(t, blob.IsNotFound(err))
+		})
+	}
+}
+
+type cancelStageRenameStore struct {
+	cancelCloseStore
+	rename blob.RenameStore
+}
+
+func (s cancelStageRenameStore) Rename(ctx context.Context, oldName, newName string) error {
+	return s.rename.Rename(ctx, oldName, newName)
+}
+
+func TestCancellationAfterPrivateStageClose(t *testing.T) {
+	for _, strategy := range []string{"rename", "copy"} {
+		t.Run(strategy, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var blobs, temp blob.Store
+			if strategy == "rename" {
+				root := t.TempDir()
+				fs := storefs.New(root)
+				blobs = cancelStageRenameStore{
+					cancelCloseStore: cancelCloseStore{Store: fs, cancel: cancel},
+					rename:           fs.(blob.RenameStore),
+				}
+				defer func() { require.Zero(t, countFiles(t, root)) }()
+			} else {
+				blobs = storememory.New()
+				memory := storememory.New()
+				temp = cancelCloseStore{Store: memory, cancel: cancel}
+				defer func() { require.Zero(t, memory.Len()) }()
+			}
+			svc, err := dedup.New(dedup.DefaultConfig(true), blobs, temp)
+			require.NoError(t, err)
+			staged, err := svc.Stage(ctx, "private-close", strings.NewReader(strings.Repeat("s", 20000)), true)
+			if staged != nil {
+				defer func() { _ = staged.Discard() }()
+			}
+			require.ErrorIs(t, err, context.Canceled)
+			require.Nil(t, staged)
+		})
+	}
+}
+
+type cancelOnExistsStore struct {
+	blob.Store
+	cancel context.CancelFunc
+}
+
+func (s cancelOnExistsStore) Create(ctx context.Context, name string) (blob.Writer, error) {
+	w, err := s.Store.Create(ctx, name)
+	if errors.Is(err, blob.ErrExists) {
+		s.cancel()
+	}
+	return w, err
+}
+
+func TestCancellationDuringCopyAdoption(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	blobs := storememory.New()
+	temp := storememory.New()
+	svc, err := dedup.New(dedup.DefaultConfig(true), cancelOnExistsStore{Store: blobs, cancel: cancel}, temp)
+	require.NoError(t, err)
+	content := strings.Repeat("existing", 3000)
+	id, _, err := stageAndPublish(ctx, svc, "existing", strings.NewReader(content), true)
+	require.NoError(t, err)
+	staged, err := svc.Stage(ctx, "adopt-cancel", strings.NewReader(content), true)
+	require.NoError(t, err)
+	created, err := staged.Publish(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, created)
+	require.Equal(t, content, readFrom(t, blobs, id))
+	require.Zero(t, temp.Len())
+}
+
+func TestExpiredStageDeadline(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		staged, err := e.svc.Stage(ctx, "expired", strings.NewReader("data"), true)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Nil(t, staged)
+	})
+}
+
 // memLen asserts s is the memory store and reports how many entries it holds.
 func memLen(t *testing.T, s blob.Store) int {
 	t.Helper()
