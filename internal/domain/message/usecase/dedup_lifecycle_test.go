@@ -783,6 +783,49 @@ func TestDedup_SweepPreservesRefreshedTombstone(t *testing.T) {
 	require.Equal(t, []string{id}, fresh)
 }
 
+type beforeSweepSelection struct {
+	repos.Container
+	before func(context.Context, time.Time)
+}
+
+func (r beforeSweepSelection) Message() message.Repo {
+	return beforeSweepSelectionMessage{Repo: r.Container.Message(), before: r.before}
+}
+
+type beforeSweepSelectionMessage struct {
+	message.Repo
+	before func(context.Context, time.Time)
+}
+
+func (r beforeSweepSelectionMessage) OrphanExternalIDs(ctx context.Context, cutoff time.Time, limit int) ([]string, error) {
+	r.before(ctx, cutoff)
+	return r.Repo.OrphanExternalIDs(ctx, cutoff, limit)
+}
+
+func TestDedup_SweepPositiveSubsecondGrace(t *testing.T) {
+	uc, blobs, _, acct, container, db := initDedupTestUsecaseDB(t, dedup.DefaultConfig(true))
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("a", 20000)))
+	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("b", 20000)))
+	ids := dedupStoreNames(blobs)
+	require.Len(t, ids, 2)
+	uc.repos = beforeSweepSelection{Container: container, before: func(ctx context.Context, cutoff time.Time) {
+		for i, id := range ids {
+			// The second tombstone is in the cutoff second; it could have
+			// been stamped after the actual cutoff despite comparing equal.
+			stamp := cutoff.Unix() - 1 + int64(i)
+			_, err := db.Exec(ctx, table.MessagesExternalIDCounters.UPDATE().
+				SET(table.MessagesExternalIDCounters.PendingSince.SET(j.Int(stamp))).
+				WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))))
+			require.NoError(t, err)
+		}
+	}}
+	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 200*time.Millisecond))
+	_, err := blobs.Open(ctx, ids[0])
+	require.ErrorIs(t, err, blob.ErrNotFound, "the older tombstone must be reclaimed")
+	require.NotEmpty(t, readBlob(t, blobs, ids[1]), "positive grace must protect the cutoff second")
+}
+
 func TestDedup_SweepReturnsUnlinkCancellation(t *testing.T) {
 	for _, tc := range []struct {
 		name string

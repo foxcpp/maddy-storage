@@ -516,7 +516,7 @@ func (r repo) claimExternalIDs(ctx context.Context, ids []string, olderThan *tim
 		AND(table.MessagesExternalIDCounters.Copies.EQ(j.Int(0)))
 	if olderThan != nil {
 		condition = condition.AND(table.MessagesExternalIDCounters.PendingSince.IS_NOT_NULL()).
-			AND(table.MessagesExternalIDCounters.PendingSince.LT_EQ(j.Int(olderThan.Unix())))
+			AND(table.MessagesExternalIDCounters.PendingSince.LT(j.Int(olderThan.Unix())))
 	}
 	stmt := table.MessagesExternalIDCounters.DELETE().
 		WHERE(condition).
@@ -552,15 +552,14 @@ func (r repo) OrphanExternalIDs(ctx context.Context, olderThan time.Time, limit 
 	// NULLs left are those cancelled tombstones. Such rows are excluded;
 	// reclaiming them could delete a live blob.
 	//
-	// The comparison is inclusive because both sides have one-second resolution:
-	// with a strict LT, a zero grace period would not reclaim a tombstone
-	// written in the current second, so a sweep immediately after a failed write
-	// would repeatedly find nothing.
+	// The stamp represents an entire second; exclude the cutoff second because
+	// its actual timestamp could be newer than the cutoff. The claim uses the
+	// same strict comparison so a refreshed tombstone cannot bypass the grace.
 	stmt := j.SELECT(table.MessagesExternalIDCounters.ExternalID).
 		FROM(table.MessagesExternalIDCounters).
 		WHERE(table.MessagesExternalIDCounters.Copies.EQ(j.Int(0)).
 			AND(table.MessagesExternalIDCounters.PendingSince.IS_NOT_NULL()).
-			AND(table.MessagesExternalIDCounters.PendingSince.LT_EQ(
+			AND(table.MessagesExternalIDCounters.PendingSince.LT(
 				j.Int(olderThan.Unix()),
 			))).
 		ORDER_BY(table.MessagesExternalIDCounters.ExternalID.ASC()).

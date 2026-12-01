@@ -46,15 +46,20 @@ const reclaimBatchSize = 1000
 // and unlink, serializing reclamation against writers publishing references.
 //
 // gracePeriod is how long a tombstone must have existed before it is eligible; it
-// matches the retention CleanDeleted already uses. Cancellation during unlink
-// is returned, although the preceding committed claim cannot be rolled back and
-// the file may remain without a tombstone.
+// matches the retention CleanDeleted already uses. With second-resolution
+// tombstones, positive grace periods may be extended by up to one second.
+// Cancellation during unlink is returned, although the preceding committed
+// claim cannot be rolled back and the file may remain without a tombstone.
 func (uc *Usecase) ReclaimOrphanBlobs(ctx context.Context, gracePeriod time.Duration) error {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.ReclaimOrphanBlobs").End()
 
 	log := contextlib.Logger(ctx)
 
 	cutoff := time.Now().Add(-gracePeriod)
+	if gracePeriod == 0 {
+		// With no grace, include the current second despite its unknown fraction.
+		cutoff = cutoff.Add(time.Second)
+	}
 	ids, err := uc.repos.Message().OrphanExternalIDs(ctx, cutoff, reclaimBatchSize)
 	if err != nil {
 		return fmt.Errorf("fetch orphan blobs: %w", err)

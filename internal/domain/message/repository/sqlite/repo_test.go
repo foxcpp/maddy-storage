@@ -508,13 +508,78 @@ func TestMessage_ClaimExpiredOrphanExternalIDs(t *testing.T) {
 	ids := []string{"old", "boundary", "fresh", "unstamped", "referenced", "missing"}
 	claimed, err := f.repo.ClaimExpiredOrphanExternalIDs(f.ctx, ids, cutoff)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"old", "boundary"}, claimed)
+	require.Equal(t, []string{"old"}, claimed)
 	claimed, err = f.repo.ClaimExpiredOrphanExternalIDs(f.ctx, ids, cutoff.Add(time.Second))
+	require.NoError(t, err)
+	require.Equal(t, []string{"boundary"}, claimed)
+	claimed, err = f.repo.ClaimExpiredOrphanExternalIDs(f.ctx, ids, cutoff.Add(2*time.Second))
 	require.NoError(t, err)
 	require.Equal(t, []string{"fresh"}, claimed)
 	claimed, err = f.repo.ClaimExpiredOrphanExternalIDs(f.ctx, nil, cutoff)
 	require.NoError(t, err)
 	require.Empty(t, claimed)
+}
+
+func TestMessage_OrphanCutoffSecondIsConservative(t *testing.T) {
+	for _, operation := range []string{"select", "claim"} {
+		t.Run(operation, func(t *testing.T) {
+			for _, tc := range []struct {
+				name  string
+				nanos int64
+			}{
+				{"exact second", 0},
+				{"fractional second", 200000000},
+				{"end of second", 999999999},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					f := newFixture(t)
+					cutoff := time.Unix(1700000000, tc.nanos)
+					for id, stamp := range map[string]int64{"old": cutoff.Unix() - 1, "same-second": cutoff.Unix()} {
+						require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, id))
+						_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.UPDATE().
+							SET(table.MessagesExternalIDCounters.PendingSince.SET(j.Int(stamp))).
+							WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))))
+						require.NoError(t, err)
+					}
+					var got []string
+					var err error
+					if operation == "select" {
+						got, err = f.repo.OrphanExternalIDs(f.ctx, cutoff, 10)
+					} else {
+						got, err = f.repo.ClaimExpiredOrphanExternalIDs(f.ctx, []string{"old", "same-second"}, cutoff)
+					}
+					require.NoError(t, err)
+					require.Equal(t, []string{"old"}, got, "the timestamp represents the entire cutoff second")
+				})
+			}
+		})
+	}
+}
+
+func TestMessage_ClaimRetainsSameSecondRefreshedTombstone(t *testing.T) {
+	f := newFixture(t)
+	id := "dedup/refreshed"
+	require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, id))
+	_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.UPDATE().
+		SET(table.MessagesExternalIDCounters.PendingSince.SET(j.Int(1))).
+		WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))))
+	require.NoError(t, err)
+	selected, err := f.repo.OrphanExternalIDs(f.ctx, time.Now(), 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{id}, selected)
+
+	msgID := f.storeExternal(id)
+	require.NoError(t, f.repo.DeleteByID(f.ctx, msgID))
+	var row model.MessagesExternalIDCounters
+	err = f.db.Query(f.ctx, j.SELECT(table.MessagesExternalIDCounters.AllColumns).
+		FROM(table.MessagesExternalIDCounters).
+		WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))), &row)
+	require.NoError(t, err)
+	require.NotNil(t, row.PendingSince)
+	cutoff := time.Unix(*row.PendingSince, 200000000)
+	claimed, err := f.repo.ClaimExpiredOrphanExternalIDs(f.ctx, selected, cutoff)
+	require.NoError(t, err)
+	require.Empty(t, claimed, "a refreshed timestamp in the cutoff second may be newer than the cutoff")
 }
 
 func TestMessage_ClaimAfterDeleteFiresTriggers(t *testing.T) {
@@ -646,15 +711,14 @@ func TestMessage_OrphanExternalIDsNonPositiveLimit(t *testing.T) {
 	require.Empty(t, got)
 }
 
-func TestMessage_OrphanExternalIDsZeroGraceReclaims(t *testing.T) {
+func TestMessage_OrphanExternalIDsIncludesPriorSecond(t *testing.T) {
 	f := newFixture(t)
 	msgID := f.storeExternal("gen-3")
 
 	require.NoError(t, f.repo.DeleteByID(f.ctx, msgID))
 
-	// Stamps have one-second resolution, so a zero grace period must still see a
-	// tombstone written in the current second.
-	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now(), 10)
+	// A cutoff at the next second includes the current second's stamp.
+	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(time.Second), 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{"gen-3"}, got)
 }

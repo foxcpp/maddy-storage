@@ -37,11 +37,13 @@ type Repo interface {
 	ClaimUnreferencedExternalIDs(ctx context.Context, ids []string) ([]string, error)
 
 	// ClaimExpiredOrphanExternalIDs atomically claims only zero-reference rows
-	// whose non-null tombstone timestamp is at or before olderThan.
+	// whose non-null tombstone timestamp is definitely before olderThan.
+	// Timestamp precision may conservatively delay eligibility.
 	ClaimExpiredOrphanExternalIDs(ctx context.Context, ids []string, olderThan time.Time) ([]string, error)
 
 	// OrphanExternalIDs returns tombstoned ids (copies = 0) whose grace period
-	// started before olderThan, up to limit.
+	// started definitely before olderThan, up to limit. Timestamp precision may
+	// conservatively delay eligibility.
 	OrphanExternalIDs(ctx context.Context, olderThan time.Time, limit int) ([]string, error)
 
 	// RegisterOrphanBlob records id as an unreferenced deduplicated blob so the
