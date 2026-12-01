@@ -1207,21 +1207,6 @@ func TestDisabledConfigIsNoOp(t *testing.T) {
 	require.Zero(t, temp.Len(), "the disabled service must not touch the temp store")
 }
 
-func TestStoreCompatibilityAdapter(t *testing.T) {
-	forEachStrategy(t, func(t *testing.T, e env) {
-		ctx := context.Background()
-		content := strings.Repeat("adapter", 3000)
-		id, created, err := e.svc.Store(ctx, "adapter-one", strings.NewReader(content), true)
-		require.NoError(t, err)
-		require.True(t, created)
-		again, created, err := e.svc.Store(ctx, "adapter-two", strings.NewReader(content), true)
-		require.NoError(t, err)
-		require.False(t, created)
-		require.Equal(t, id, again)
-		require.Equal(t, content, read(t, e, id))
-	})
-}
-
 func TestUnknownHashIsRejectedByNew(t *testing.T) {
 	svc, err := dedup.New(dedup.Config{Enabled: true, Hash: "md5"}, storememory.New(), storememory.New())
 	require.ErrorContains(t, err, "md5")

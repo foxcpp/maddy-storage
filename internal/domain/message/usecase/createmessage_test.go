@@ -125,7 +125,8 @@ func TestMessage_ExternalPartAccountingCountLinesFalse(t *testing.T) {
 	body := strings.Repeat(strings.Repeat("a", 99)+"\r\n", lines)
 
 	msgID := uuid.NewV7()
-	blob, err := uc.storePartBlob(ctx, acct.ID, msgID, uuid.NewV7(),
+	stager := &partStager{Usecase: &uc}
+	blob, err := stager.storePartBlob(ctx, acct.ID, msgID, uuid.NewV7(),
 		strings.NewReader(body), false, false)
 	require.NoError(t, err)
 	require.NotEmpty(t, blob.ExternalID, "the body must be big enough to be external")
@@ -137,6 +138,7 @@ func TestMessage_ExternalPartAccountingCountLinesFalse(t *testing.T) {
 	// anyway contradicts storedBlob's documented invariant.
 	require.Zero(t, blob.Lines)
 	require.Zero(t, blob.LastByte)
+	require.NoError(t, stager.discard())
 }
 
 // TestMessage_ExternalPartAccounting pins the size and line accounting of a part

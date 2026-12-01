@@ -5,9 +5,12 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
@@ -66,6 +69,107 @@ func initTestContainer(t *testing.T) (*Container, *storememory.Store) {
 	)
 
 	return c, blobStore
+}
+
+func TestDelivery_PreparedGuardSurvivesPartialCommit(t *testing.T) {
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+	blobs, temp := storememory.New(), storememory.New()
+	locks := lockmemory.New()
+	db, repos := testrepos.Sqlite(t)
+	searcher := searchersqlcommon.New(db, searchersqlcommon.Cfg{})
+	accounts := accountusecase.NewAccount(accountusecase.Cfg{}, repos, accountusecase.StubAuth{})
+	msg, err := messageusecase.New(messageusecase.Config{Deduplicate: dedup.DefaultConfig(true)}, repos, searcher, blobs, temp, locks)
+	require.NoError(t, err)
+	c := NewContainer(Config{}, zaptest.NewLogger(t), accounts, folderusecase.New(repos, searcher), msg)
+	first, err := accounts.Create(ctx, "first")
+	require.NoError(t, err)
+	_, err = accounts.Create(ctx, "second")
+	require.NoError(t, err)
+	d, err := c.StartDelivery(ctx, "partial")
+	require.NoError(t, err)
+	require.NoError(t, d.AddRcpt(ctx, "first", RcptOpts{}))
+	require.NoError(t, d.AddRcpt(ctx, "second", RcptOpts{}))
+	require.NoError(t, d.SelectFolders(ctx, folder.RoleInbox, nil))
+
+	raw := "Content-Type: multipart/mixed; boundary=x\r\n\r\n" +
+		"--x\r\nContent-Type: text/plain\r\n\r\n" + strings.Repeat("u", 20000) + "\r\n" +
+		"--x\r\nContent-Disposition: attachment\r\n\r\n" + strings.Repeat("d", 20000) + "\r\n--x--\r\n"
+	require.NoError(t, d.PrepareBody(ctx, int64(len(raw)), strings.NewReader(raw)))
+	var uniqueID, sharedID string
+	for _, part := range d.msg.Message.Parts {
+		if part.ExternalID != "" && part.Deduped {
+			sharedID = part.ExternalID
+		} else if part.ExternalID != "" {
+			uniqueID = part.ExternalID
+		}
+	}
+	require.NotEmpty(t, uniqueID)
+	require.NotEmpty(t, sharedID)
+	wait, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer cancel()
+	_, err = locks.Lock(wait, sharedID)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	d.rcpts[1].folder = &folder.Folder{ID: uuid.NewV7()}
+	require.Error(t, d.Commit(ctx))
+	require.NoError(t, d.Close(ctx))
+	info, err := c.msg.FetchFolderInfo(ctx, first.ID, folder.FolderINBOX, messageusecase.InfoOpts{ReturnMaxUID: true})
+	require.NoError(t, err)
+	fetched, err := c.msg.Fetch(ctx, first.ID, info.Folder.ID, folder.Range{Values: []uint32{info.MaxUID}}, 0, false, message.PartialMsgFull)
+	require.NoError(t, err)
+	require.Len(t, fetched, 1)
+	var contents string
+	for _, part := range fetched[0].Msg.Parts {
+		if part.ExternalBlobID == "" {
+			continue
+		}
+		var data bytes.Buffer
+		require.NoError(t, c.msg.WritePart(ctx, &fetched[0].Msg, part.Path, &data, messageusecase.WriteOptions{Specifier: messageusecase.PartMIME | messageusecase.PartBody}))
+		contents += data.String()
+	}
+	require.Contains(t, contents, strings.Repeat("u", 20000))
+	require.Contains(t, contents, strings.Repeat("d", 20000))
+	for _, id := range []string{uniqueID, sharedID} {
+		r, err := blobs.Open(ctx, id)
+		require.NoError(t, err)
+		require.NoError(t, r.Close())
+	}
+	release, err := locks.Lock(ctx, sharedID)
+	require.NoError(t, err)
+	require.NoError(t, release())
+
+	aborted, err := c.StartDelivery(ctx, "aborted")
+	require.NoError(t, err)
+	require.NoError(t, aborted.AddRcpt(ctx, "first", RcptOpts{}))
+	require.NoError(t, aborted.PrepareBody(ctx, int64(len(raw)), strings.NewReader(raw)))
+	var abortedUnique string
+	for _, part := range aborted.msg.Message.Parts {
+		if part.ExternalID != "" && !part.Deduped {
+			abortedUnique = part.ExternalID
+		}
+	}
+	require.NotEmpty(t, abortedUnique)
+	require.NoError(t, aborted.Close(ctx))
+	_, err = blobs.Open(ctx, abortedUnique)
+	require.Error(t, err)
+	reader, err := blobs.Open(ctx, sharedID)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	release, err = locks.Lock(ctx, sharedID)
+	require.NoError(t, err)
+	require.NoError(t, release())
+}
+
+func TestDelivery_PrepareAfterCloseRejected(t *testing.T) {
+	ctx := context.Background()
+	c, _ := initTestContainer(t)
+	_, err := c.acct.Create(ctx, "closed")
+	require.NoError(t, err)
+	d, err := c.StartDelivery(ctx, "closed")
+	require.NoError(t, err)
+	require.NoError(t, d.AddRcpt(ctx, "closed", RcptOpts{}))
+	require.NoError(t, d.Close(ctx))
+	require.Error(t, d.PrepareBody(ctx, int64(len(testMessageNoCT)), strings.NewReader(testMessageNoCT)))
 }
 
 func TestDeliverySimple(t *testing.T) {

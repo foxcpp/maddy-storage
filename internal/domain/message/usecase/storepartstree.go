@@ -19,7 +19,7 @@ import (
 	"go.uber.org/zap"
 )
 
-func (uc *Usecase) storePartsTree(
+func (uc *partStager) storePartsTree(
 	ctx context.Context,
 	accountID, msgID uuid.UUID,
 	path message.Path, header textproto.Header, reader *bufio.Reader,
@@ -42,7 +42,7 @@ func (uc *Usecase) storePartsTree(
 	return uc.storeLeafPart(ctx, accountID, msgID, path, header, reader, orderOffset, isMIMEPart)
 }
 
-func (uc *Usecase) storeLeafPart(
+func (uc *partStager) storeLeafPart(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
@@ -79,13 +79,6 @@ func (uc *Usecase) storeLeafPart(
 	if err != nil {
 		return nil, fmt.Errorf("store leaf part %v blob: %w", path, err)
 	}
-	defer func() {
-		if err != nil {
-			if derr := uc.releaseBlob(ctx, blob.ExternalID, blob.Deduped, blob.Created); derr != nil {
-				log.Error("failed to release part blob", zap.Error(derr), zap.String("external_id", blob.ExternalID))
-			}
-		}
-	}()
 
 	if blob.Lines == 0 && blob.Size > 0 {
 		blob.Lines = 1
@@ -122,7 +115,7 @@ func (uc *Usecase) storeLeafPart(
 	}}, nil
 }
 
-func (uc *Usecase) storeMultipart(
+func (uc *partStager) storeMultipart(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
@@ -165,15 +158,6 @@ func (uc *Usecase) storeMultipart(
 	if err != nil {
 		return nil, fmt.Errorf("store multipart root part %vblob: %w", path, err)
 	}
-	// The header blob is written before the subparts are even parsed, so a
-	// failure in storeMultipartSubparts would otherwise leak it.
-	defer func() {
-		if err != nil {
-			if derr := uc.releaseBlob(ctx, blob.ExternalID, blob.Deduped, blob.Created); derr != nil {
-				log.Error("failed to release part blob", zap.Error(derr), zap.String("external_id", blob.ExternalID))
-			}
-		}
-	}()
 
 	parts := []message.NewPart{{
 		ID:         partID,
@@ -214,25 +198,12 @@ func (uc *Usecase) storeMultipart(
 	return parts, nil
 }
 
-func (uc *Usecase) storeMultipartSubparts(
+func (uc *partStager) storeMultipartSubparts(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID, path message.Path,
 	reader *bufio.Reader, boundary string, orderOffset int,
 	log *zap.Logger, isDigest bool,
 ) (partsCount int, parts []message.NewPart, err error) {
-	defer func() {
-		if err != nil {
-			for _, p := range parts {
-				log.Debug("deleting nested part",
-					zap.Stringer("nested_part_id", p.ID),
-					zap.Stringer("nested_part_path", p.Path))
-
-				if derr := uc.deleteNewPart(ctx, &p); derr != nil {
-					log.Error("failed to delete new part", zap.Error(derr))
-				}
-			}
-		}
-	}()
 
 	mr := textproto.NewMultipartReader(reader, boundary)
 	var partPath message.Path
@@ -249,9 +220,7 @@ func (uc *Usecase) storeMultipartSubparts(
 			true, isDigest,
 		)
 		if err != nil {
-			// Return the siblings stored so far so the deferred cleanup above can
-			// release them: they are part of the same failed message and nothing
-			// else will ever reference them.
+			// The caller discards every stage when traversal fails.
 			return 0, parts, fmt.Errorf("store multipart part %v (%v): %w", partPath, part.Header.Get("Content-Type"), err)
 		}
 		parts = append(parts, childPart...)
@@ -260,7 +229,7 @@ func (uc *Usecase) storeMultipartSubparts(
 	return partsCount, parts, nil
 }
 
-func (uc *Usecase) storeRFC822InMIME(
+func (uc *partStager) storeRFC822InMIME(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
@@ -337,13 +306,6 @@ func (uc *Usecase) storeRFC822InMIME(
 	if err != nil {
 		return nil, fmt.Errorf("store part header %v blob: %w", path, err)
 	}
-	defer func() {
-		if err != nil {
-			if derr := uc.releaseBlob(ctx, blob.ExternalID, blob.Deduped, blob.Created); derr != nil {
-				log.Error("failed to release part blob", zap.Error(derr), zap.String("external_id", blob.ExternalID))
-			}
-		}
-	}()
 
 	/*
 			--foo
@@ -419,7 +381,7 @@ func (uc *Usecase) storeRFC822InMIME(
 	return parts, nil
 }
 
-func (uc *Usecase) storeRFC822(
+func (uc *partStager) storeRFC822(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
@@ -473,13 +435,6 @@ func (uc *Usecase) storeRFC822(
 	if err != nil {
 		return nil, fmt.Errorf("store part header %v blob: %w", path, err)
 	}
-	defer func() {
-		if err != nil {
-			if derr := uc.releaseBlob(ctx, blob.ExternalID, blob.Deduped, blob.Created); derr != nil {
-				log.Error("failed to release part blob", zap.Error(derr), zap.String("external_id", blob.ExternalID))
-			}
-		}
-	}()
 
 	// Outer message. CT: message/rfc822.
 	parts := []message.NewPart{{

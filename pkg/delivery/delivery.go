@@ -15,7 +15,6 @@ import (
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
-	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"go.uber.org/zap"
@@ -71,9 +70,10 @@ type Delivery struct {
 	rcpts []rcpt
 	flags []string
 
-	msg *message.NewMsg
+	msg *messageusecase.PreparedMessage
 
-	committed bool
+	committed    bool
+	anyCommitted bool
 }
 
 type RcptOpts struct {
@@ -123,6 +123,9 @@ func (d *Delivery) PrepareBodyBuffered(ctx context.Context, buffer messageusecas
 	if len(d.rcpts) == 0 {
 		return fmt.Errorf("need at least one recipient selected for PrepareBody")
 	}
+	if d.committed || d.msg != nil {
+		return fmt.Errorf("delivery is closed or message already prepared")
+	}
 
 	var err error
 	d.msg, err = d.c.msg.PrepareMessageBuffered(
@@ -146,6 +149,9 @@ func (d *Delivery) PrepareBodyWithParsedHeader(ctx context.Context, hdr textprot
 	if len(d.rcpts) == 0 {
 		return fmt.Errorf("need at least one recipient selected for PrepareBody")
 	}
+	if d.committed || d.msg != nil {
+		return fmt.Errorf("delivery is closed or message already prepared")
+	}
 
 	var err error
 	d.msg, err = d.c.msg.PrepareMessageBodyBuffered(
@@ -168,6 +174,9 @@ func (d *Delivery) PrepareBody(ctx context.Context, size int64, r io.Reader) err
 
 	if len(d.rcpts) == 0 {
 		return fmt.Errorf("need at least one recipient selected for PrepareBody")
+	}
+	if d.committed || d.msg != nil {
+		return fmt.Errorf("delivery is closed or message already prepared")
 	}
 
 	var err error
@@ -237,9 +246,14 @@ func (d *Delivery) Close(ctx context.Context) error {
 	ctx = contextlib.WithLogger(ctx, d.c.logger)
 
 	if d.msg != nil {
-		if err := d.c.msg.RemoveDanglingParts(ctx, d.msg); err != nil {
-			return fmt.Errorf("RemoveDanglingParts: %w", err)
+		var err error
+		if d.anyCommitted {
+			err = d.msg.Release()
+		} else {
+			err = d.c.msg.RemoveDanglingParts(ctx, d.msg)
 		}
+		d.committed = true
+		return err
 	}
 	d.committed = true
 	return nil
@@ -264,11 +278,11 @@ func (d *Delivery) Commit(ctx context.Context) error {
 	}
 
 	// There is always part 0.
-	originalPart0Content := d.msg.Parts[0].Content
-	originalPart0Blob := d.msg.Parts[0].InlineBlob
+	originalPart0Content := d.msg.Message.Parts[0].Content
+	originalPart0Blob := d.msg.Message.Parts[0].InlineBlob
 
 	for i, rcpt := range d.rcpts {
-		msg := d.msg
+		msg := d.msg.Message
 
 		if i != 0 {
 			// Store as copy - generate a new ID for each subsequent
@@ -294,10 +308,11 @@ func (d *Delivery) Commit(ctx context.Context) error {
 			msg, rcpt.folder,
 		)
 		if err != nil {
-			return fmt.Errorf("AddMessageToFolder %v: %w", rcpt.folder.ID, err)
+			return errors.Join(fmt.Errorf("AddMessageToFolder %v: %w", rcpt.folder.ID, err), d.Close(ctx))
 		}
+		d.anyCommitted = true
 	}
 
 	d.committed = true
-	return nil
+	return d.msg.Release()
 }

@@ -57,12 +57,11 @@ func TestExpungeKeepsFreshDedupTombstone(t *testing.T) {
 	acct, err := s.Accounts.GetByName(ctx, username)
 	require.NoError(t, err)
 
-	// A failed write publishes the attachment and then dies on the deeply
-	// nested sibling, leaving one deduplicated blob behind as a tombstone.
-	raw := dedupTombstoneRaw(strings.Repeat("a", 20000))
-	_, err = s.Message.CreateMessage(ctx, acct.ID, folder.FolderINBOX, time.Now(), nil,
+	// Folder lookup fails after the attachment has been published.
+	raw := dedupAttachmentRaw(strings.Repeat("a", 20000))
+	_, err = s.Message.CreateMessage(ctx, acct.ID, "missing-folder", time.Now(), nil,
 		int64(len(raw)), strings.NewReader(raw))
-	require.Error(t, err, "the deeply nested sibling must fail the store")
+	require.Error(t, err, "the missing folder must fail the write")
 
 	tombstoned := dedupBlobNames(s.BlobStore)
 	require.Len(t, tombstoned, 1, "the published attachment must be left behind")
@@ -105,10 +104,10 @@ func TestExpungeReclaimsExpiredDedupTombstone(t *testing.T) {
 	acct, err := s.Accounts.GetByName(ctx, username)
 	require.NoError(t, err)
 
-	raw := dedupTombstoneRaw(strings.Repeat("a", 20000))
-	_, err = s.Message.CreateMessage(ctx, acct.ID, folder.FolderINBOX, time.Now(), nil,
+	raw := dedupAttachmentRaw(strings.Repeat("a", 20000))
+	_, err = s.Message.CreateMessage(ctx, acct.ID, "missing-folder", time.Now(), nil,
 		int64(len(raw)), strings.NewReader(raw))
-	require.Error(t, err, "the deeply nested sibling must fail the store")
+	require.Error(t, err, "the missing folder must fail the write")
 
 	tombstoned := dedupBlobNames(s.BlobStore)
 	require.Len(t, tombstoned, 1, "the published attachment must be left behind")

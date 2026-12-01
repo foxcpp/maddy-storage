@@ -105,6 +105,178 @@ func storeNames(store *storememory.Store) []string {
 	return names
 }
 
+type recordingBlobLocker struct {
+	inner           *lockmemory.Locker
+	blobs           *storememory.Store
+	acquired        []string
+	released        []string
+	publishedOnLock [][]string
+	failAt          int
+}
+
+func (l *recordingBlobLocker) Lock(ctx context.Context, name string) (func() error, error) {
+	l.publishedOnLock = append(l.publishedOnLock, dedupStoreNames(l.blobs))
+	if l.failAt > 0 && len(l.acquired)+1 == l.failAt {
+		return nil, context.DeadlineExceeded
+	}
+	release, err := l.inner.Lock(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	l.acquired = append(l.acquired, name)
+	return func() error {
+		l.released = append(l.released, name)
+		return release()
+	}, nil
+}
+
+func multipartAttachments(bodies ...string) string {
+	var b strings.Builder
+	b.WriteString("From: a@example.com\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n")
+	for _, body := range bodies {
+		b.WriteString("--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment\r\n\r\n")
+		b.WriteString(body)
+		b.WriteString("\r\n")
+	}
+	b.WriteString("--x--\r\n")
+	return b.String()
+}
+
+func TestDedup_MultipartLocksAcquireSortedBeforePublish(t *testing.T) {
+	uc, blobs, temp, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
+	uc.blobLocker = l
+	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000), strings.Repeat("c", 20000))
+	_, err := createTestMessageRaw(t, uc, acct, raw)
+	require.NoError(t, err)
+	require.Len(t, l.acquired, 3)
+	require.Equal(t, dedupStoreNames(blobs), l.acquired)
+	for _, published := range l.publishedOnLock {
+		require.Empty(t, published, "publication must wait until all locks are held")
+	}
+	require.Equal(t, []string{l.acquired[2], l.acquired[1], l.acquired[0]}, l.released)
+	require.Empty(t, storeNames(temp))
+}
+
+func TestDedup_DuplicateMultipartNameAcquiresOneLock(t *testing.T) {
+	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
+	uc.blobLocker = l
+	body := strings.Repeat("x", 20000)
+	_, err := createTestMessageRaw(t, uc, acct, multipartAttachments(body, body))
+	require.NoError(t, err)
+	require.Len(t, l.acquired, 1)
+	require.Equal(t, dedupStoreNames(blobs), l.acquired)
+	require.Equal(t, l.acquired, l.released)
+}
+
+func TestDedup_PreparedReleaseIsIdempotent(t *testing.T) {
+	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
+	uc.blobLocker = l
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+	raw := attachmentMessageRaw("a.txt", strings.Repeat("a", 20000))
+	prepared, err := uc.PrepareMessage(ctx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+	require.NoError(t, err)
+	require.NoError(t, uc.RemoveDanglingParts(ctx, prepared))
+	require.NoError(t, prepared.Release())
+	require.Len(t, l.released, 1)
+}
+
+func TestDedup_LockTimeoutDiscardsStagesAndReleasesReverse(t *testing.T) {
+	uc, blobs, temp, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 3}
+	uc.blobLocker = l
+	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000), strings.Repeat("c", 20000))
+	_, err := createTestMessageRaw(t, uc, acct, raw)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Len(t, l.acquired, 2)
+	require.Equal(t, []string{l.acquired[1], l.acquired[0]}, l.released)
+	require.Empty(t, storeNames(blobs))
+	require.Empty(t, storeNames(temp))
+}
+
+var errPublishTest = errors.New("test publication failure")
+
+type failingPublishService struct {
+	dedup.Service
+	count int
+}
+
+func (s *failingPublishService) Stage(ctx context.Context, id string, r io.Reader, eligible bool) (dedup.Staged, error) {
+	stage, err := s.Service.Stage(ctx, id, r, eligible)
+	if err != nil {
+		return nil, err
+	}
+	s.count++
+	return failingPublishStage{Staged: stage, fail: s.count == 2}, nil
+}
+
+type failingPublishStage struct {
+	dedup.Staged
+	fail bool
+}
+
+func (s failingPublishStage) Publish(ctx context.Context) (bool, error) {
+	if s.fail {
+		return false, errPublishTest
+	}
+	return s.Staged.Publish(ctx)
+}
+
+func TestDedup_PublishFailureCleansPublishedAndStagedParts(t *testing.T) {
+	uc, blobs, temp, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
+	uc.blobLocker = l
+	uc.dedup = &failingPublishService{Service: uc.dedup}
+	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000))
+	_, err := createTestMessageRaw(t, uc, acct, raw)
+	require.ErrorIs(t, err, errPublishTest)
+	require.Len(t, l.acquired, 2)
+	require.Equal(t, []string{l.acquired[1], l.acquired[0]}, l.released)
+	require.Empty(t, storeNames(temp))
+	published := dedupStoreNames(blobs)
+	require.Len(t, published, 1)
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Equal(t, published, orphans)
+}
+
+func TestDedup_StagingPreservesNestedPartMetadata(t *testing.T) {
+	body := strings.Repeat("line\r\n", 4000)
+	for _, tc := range []struct{ name, raw string }{
+		{"rfc822", paddedRFC822MessageRaw(20000, "x.bin", body)},
+		{"multipart", paddedMultipartRootRaw(20000, "x.bin", body)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newDedupEnv(t)
+			acct := env.newAccount("metadata")
+			cfg := dedup.DefaultConfig(true)
+			cfg.AttachmentsOnly = false
+			staged := env.usecase(cfg)
+			plain := env.usecase(dedup.Config{})
+			want, err := createTestMessageRaw(t, plain, acct, tc.raw)
+			require.NoError(t, err)
+			got, err := createTestMessageRaw(t, staged, acct, tc.raw)
+			require.NoError(t, err)
+			require.Len(t, got.Parts, len(want.Parts))
+			external := 0
+			for i, part := range got.Parts {
+				require.Equal(t, want.Parts[i].Path, part.Path)
+				require.Equal(t, want.Parts[i].Content, part.Content)
+				if part.ExternalBlobID != "" {
+					external++
+					require.True(t, part.Deduped)
+					require.True(t, part.Created)
+					require.True(t, strings.HasPrefix(part.ExternalBlobID, dedup.NamePrefix))
+				}
+			}
+			require.Equal(t, 2, external)
+		})
+	}
+}
+
 // dedupStoreNames returns the sorted names of the objects under the dedup prefix.
 func dedupStoreNames(store *storememory.Store) []string {
 	names := make([]string, 0, len(store.Blobs))
@@ -227,10 +399,19 @@ func prepareDanglingMessage(t *testing.T, uc Usecase, acct *account.Account, raw
 		int64(len(raw)), strings.NewReader(raw))
 	require.NoError(t, err)
 
-	msg, err := message.New(newMsg, nil)
+	msg, err := message.New(newMsg.Message, nil)
 	require.NoError(t, err)
 	require.NoError(t, uc.repos.Message().Create(ctx, *msg))
+	require.NoError(t, newMsg.Release())
 	return msg
+}
+
+func failAfterPublication(t *testing.T, uc Usecase, acct *account.Account, raw string) {
+	t.Helper()
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+	result, err := uc.CreateMessage(ctx, acct.ID, "missing-folder", time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+	require.Error(t, err)
+	require.Nil(t, result)
 }
 
 func TestDedup_IdenticalAttachmentsShareOneBlob(t *testing.T) {
@@ -279,11 +460,9 @@ func TestDedup_FailedWriteAfterPublicationLeavesTombstone(t *testing.T) {
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
-	msg, err := createTestMessageRaw(t, uc, acct, attachmentWithDeepSiblingRaw(body))
-	require.Error(t, err, "the deeply nested sibling must fail the store")
-	require.Nil(t, msg)
+	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", body))
 
-	// The attachment was published before the sibling failed, so exactly one
+	// The attachment was published before folder lookup failed, so exactly one
 	// deduplicated blob must be left behind.
 	published := dedupStoreNames(blobs)
 	require.Len(t, published, 1, "the published attachment must not be deleted")
@@ -303,13 +482,14 @@ func TestDedup_FailedWriteAfterPublicationLeavesTombstone(t *testing.T) {
 		int64(len(attachmentMessageRaw("a.txt", body))),
 		strings.NewReader(attachmentMessageRaw("a.txt", body)))
 	require.NoError(t, err)
-	adoptedPart := externalNewPart(t, adopted)
+	adoptedPart := externalNewPart(t, adopted.Message)
 	require.Equal(t, publishedID, adoptedPart.ExternalID,
 		"the later write must adopt the tombstoned blob")
 	require.False(t, adoptedPart.Created,
 		"the adopting write must not have published the blob")
 	require.Equal(t, before, readBlob(t, blobs, publishedID))
 	require.Equal(t, []string{publishedID}, dedupStoreNames(blobs))
+	require.NoError(t, uc.RemoveDanglingParts(ctx, adopted))
 }
 
 // TestDedup_FirstWriterCreatedFlag pins the other half of the Created contract:
@@ -325,10 +505,11 @@ func TestDedup_FirstWriterCreatedFlag(t *testing.T) {
 		strings.NewReader(attachmentMessageRaw("a.txt", body)))
 	require.NoError(t, err)
 
-	part := externalNewPart(t, first)
+	part := externalNewPart(t, first.Message)
 	require.True(t, part.Created, "the write that published the blob must report it")
 	require.True(t, part.Deduped, "an external part above the size threshold is deduplicated")
 	require.Equal(t, []string{part.ExternalID}, dedupStoreNames(blobs))
+	require.NoError(t, uc.RemoveDanglingParts(ctx, first))
 }
 
 // TestDedup_AdoptionCancelsTombstone pins the "Adoption cancels the tombstone"
@@ -340,10 +521,8 @@ func TestDedup_AdoptionCancelsTombstone(t *testing.T) {
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
-	// Create the tombstone: the attachment is published, then the sibling fails.
-	msg, err := createTestMessageRaw(t, uc, acct, attachmentWithDeepSiblingRaw(body))
-	require.Error(t, err)
-	require.Nil(t, msg)
+	// Create a tombstone by failing after publication.
+	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", body))
 
 	published := dedupStoreNames(blobs)
 	require.Len(t, published, 1)
@@ -368,11 +547,8 @@ func TestDedup_AdoptionCancelsTombstone(t *testing.T) {
 		"the sweep must leave an adopted blob in place")
 }
 
-// TestDedup_AdoptedBlobSurvivesFailureBeforeOwnerCommits covers the window the
-// created flag exists for. Writer A has published the blob but no part row yet,
-// so no counter row exists. Writer B adopts it (created=false) and then fails.
-// If B tombstoned a blob it did not publish, the sweep would delete A's live
-// blob before A ever lands its row.
+// TestDedup_AdoptedBlobSurvivesFailureBeforeOwnerCommits verifies a second
+// writer cannot adopt until the owner commits and releases its guard.
 func TestDedup_AdoptedBlobSurvivesFailureBeforeOwnerCommits(t *testing.T) {
 	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
@@ -384,18 +560,17 @@ func TestDedup_AdoptedBlobSurvivesFailureBeforeOwnerCommits(t *testing.T) {
 		int64(len(attachmentMessageRaw("a.txt", body))),
 		strings.NewReader(attachmentMessageRaw("a.txt", body)))
 	require.NoError(t, err)
-	publishedID := externalNewPart(t, prepared).ExternalID
+	publishedID := externalNewPart(t, prepared.Message).ExternalID
 
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
 	require.NoError(t, err)
 	require.Empty(t, orphans, "precondition: no counter row exists yet")
 
-	// Writer B: adopts the same content and then fails on a sibling. Its
-	// Created must be false; asserting it here documents the setup.
-	failed, err := uc.PrepareMessage(ctx, acct.ID, time.Now(), nil,
-		int64(len(attachmentWithDeepSiblingRaw(body))),
-		strings.NewReader(attachmentWithDeepSiblingRaw(body)))
-	require.Error(t, err)
+	raw := attachmentMessageRaw("a.txt", body)
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	failed, err := uc.PrepareMessage(waitCtx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Nil(t, failed)
 
 	orphans, err = uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
@@ -407,6 +582,16 @@ func TestDedup_AdoptedBlobSurvivesFailureBeforeOwnerCommits(t *testing.T) {
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
 	_, openErr := blobs.Open(ctx, publishedID)
 	require.NoError(t, openErr, "the blob published by the earlier writer must survive")
+
+	folder, err := uc.repos.Folder().GetByPath(ctx, acct.ID, "INBOX")
+	require.NoError(t, err)
+	_, err = uc.AddMessageToFolder(ctx, acct.ID, prepared.Message, folder)
+	require.NoError(t, err)
+	require.NoError(t, prepared.Release())
+	adopted, err := uc.PrepareMessage(ctx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+	require.NoError(t, err)
+	require.False(t, externalNewPart(t, adopted.Message).Created)
+	require.NoError(t, uc.RemoveDanglingParts(ctx, adopted))
 }
 
 // TestDedup_SweepLeavesBlobWhenClaimRollsBack pins that file removal follows a
@@ -419,9 +604,7 @@ func TestDedup_SweepLeavesBlobWhenClaimRollsBack(t *testing.T) {
 	body := strings.Repeat("a", 20000)
 
 	// Create a tombstone through a failed write.
-	msg, err := createTestMessageRaw(t, uc, acct, attachmentWithDeepSiblingRaw(body))
-	require.Error(t, err)
-	require.Nil(t, msg)
+	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", body))
 
 	published := dedupStoreNames(blobs)
 	require.Len(t, published, 1)
@@ -430,7 +613,7 @@ func TestDedup_SweepLeavesBlobWhenClaimRollsBack(t *testing.T) {
 	// Perform the claim, then fail the callback so the transaction rolls back.
 	uc.repos = rollbackAfterClaim{Container: container}
 
-	err = uc.ReclaimOrphanBlobs(ctx, 0)
+	err := uc.ReclaimOrphanBlobs(ctx, 0)
 	require.Error(t, err, "the aborted transaction must be reported")
 
 	// Neither the file nor the row may be gone: the claim was rolled back.
@@ -472,9 +655,7 @@ func TestDedup_ReusedBlobSurvivesFailedWrite(t *testing.T) {
 	// The second write reuses the blob (created=false), then fails on its other
 	// sibling. Losing a blob this write did not publish would break the first
 	// message.
-	msg, err := createTestMessageRaw(t, uc, acct, attachmentWithDeepSiblingRaw(body))
-	require.Error(t, err)
-	require.Nil(t, msg)
+	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", body))
 
 	require.Equal(t, originalContent, readBlob(t, blobs, originalPart.ExternalBlobID),
 		"a blob the failing write only reused must survive")
@@ -492,9 +673,7 @@ func TestDedup_SweepReclaimsExpiredTombstone(t *testing.T) {
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
-	msg, err := createTestMessageRaw(t, uc, acct, attachmentWithDeepSiblingRaw(body))
-	require.Error(t, err)
-	require.Nil(t, msg)
+	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", body))
 
 	published := dedupStoreNames(blobs)
 	require.Len(t, published, 1)
@@ -502,7 +681,7 @@ func TestDedup_SweepReclaimsExpiredTombstone(t *testing.T) {
 
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
 
-	_, err = blobs.Open(ctx, tombstoned)
+	_, err := blobs.Open(ctx, tombstoned)
 	require.ErrorIs(t, err, blob.ErrNotFound, "the sweep must remove the file")
 
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
@@ -521,9 +700,7 @@ func TestDedup_SweepLeavesFreshTombstone(t *testing.T) {
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
-	msg, err := createTestMessageRaw(t, uc, acct, attachmentWithDeepSiblingRaw(body))
-	require.Error(t, err)
-	require.Nil(t, msg)
+	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", body))
 
 	published := dedupStoreNames(blobs)
 	require.Len(t, published, 1)
@@ -574,10 +751,8 @@ func TestDedup_LastReferenceReleasesBlob(t *testing.T) {
 	require.Empty(t, orphans, "cleanup must consume the counter row")
 }
 
-// TestDedup_RFC822HeaderBlobReleasedOnNestedFailure pins the deferred cleanup in
-// storeRFC822InMIME. Its MIME header is written before the nested tree is walked,
-// so a failure below has to release it. The part is not an attachment, so nothing
-// may be left in the store at all.
+// TestDedup_RFC822HeaderBlobReleasedOnNestedFailure verifies private stages are
+// discarded when traversal fails below an RFC822 header.
 func TestDedup_RFC822HeaderBlobReleasedOnNestedFailure(t *testing.T) {
 	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
@@ -615,11 +790,8 @@ func TestDedup_RFC822HeaderBlobReleasedOnNestedFailure(t *testing.T) {
 	require.Empty(t, orphans)
 }
 
-// TestDedup_MultipartHeaderBlobReleasedOnSubpartFailure pins the deferred cleanup
-// in storeMultipart, the one block Task 5 added and this task converted. Its
-// header blob is written before the children are parsed, so a failure below must
-// release it. Both cleanup branches are covered: a generated name is deleted
-// outright, and a deduplicated one is only tombstoned.
+// TestDedup_MultipartHeaderBlobReleasedOnSubpartFailure verifies that neither
+// generated nor deduplicated header stages survive a traversal failure.
 func TestDedup_MultipartHeaderBlobReleasedOnSubpartFailure(t *testing.T) {
 	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
@@ -640,19 +812,15 @@ func TestDedup_MultipartHeaderBlobReleasedOnSubpartFailure(t *testing.T) {
 	})
 
 	t.Run("deduplicated name", func(t *testing.T) {
-		// Above dedup's 16 KiB MinSize as well, so the header is published under
-		// a content-derived name and cleanup must tombstone rather than delete.
+		// Above the dedup threshold; parse failure must discard its private stage.
 		msg, err := createTestMessageRaw(t, uc, acct, deepMultipartRootRaw(20000, true))
 		require.Error(t, err, "the deeply nested subparts must fail the store")
 		require.Nil(t, msg)
 
-		published := dedupStoreNames(blobs)
-		require.Len(t, published, 1,
-			"a deduplicated header must be tombstoned, not deleted")
+		require.Empty(t, dedupStoreNames(blobs))
 
 		orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
 		require.NoError(t, err)
-		require.Equal(t, published, orphans,
-			"the deduplicated header must be registered as a tombstone")
+		require.Empty(t, orphans)
 	})
 }

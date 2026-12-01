@@ -82,7 +82,7 @@ type storedBlob struct {
 	Created bool
 }
 
-func (uc *Usecase) storePartBlob(
+func (uc *partStager) storePartBlob(
 	ctx context.Context, accountID, msgID, partID uuid.UUID,
 	from io.Reader, countLines, canDeduplicate bool,
 ) (storedBlob, error) {
@@ -134,7 +134,7 @@ func (uc *Usecase) storePartBlob(
 		io.MultiReader(bytes.NewReader(initial[:actualSize]), from), countLines, canDeduplicate)
 }
 
-func (uc *Usecase) storeExternalBlob(
+func (uc *partStager) storeExternalBlob(
 	ctx context.Context, accountID, msgID, partID uuid.UUID,
 	from io.Reader, countLines, canDeduplicate bool,
 ) (storedBlob, error) {
@@ -147,21 +147,22 @@ func (uc *Usecase) storeExternalBlob(
 	// counting is optional.
 	counter := &countingWriter{countLines: countLines}
 
-	externalID, created, err := uc.dedup.Store(ctx, uniqueID, io.TeeReader(from, counter), canDeduplicate)
+	staged, err := uc.dedup.Stage(ctx, uniqueID, io.TeeReader(from, counter), canDeduplicate)
 	if err != nil {
 		return storedBlob{}, storeerrors.InternalError{
 			Reason: fmt.Errorf("store part %v blob: %w", partID, err),
 		}
 	}
 
-	return storedBlob{
-		ExternalID: externalID,
+	result := storedBlob{
+		ExternalID: staged.ID(),
 		Size:       counter.Size,
 		Lines:      counter.Lines,
 		LastByte:   counter.LastByte,
-		Created:    created,
 		// A generated name is private to this part; anything else came from the
 		// content hash and may be shared.
-		Deduped: externalID != uniqueID,
-	}, nil
+		Deduped: staged.IsDeduplicated(),
+	}
+	uc.pending = append(uc.pending, pendingBlob{partID: partID, stage: staged, blob: result})
+	return result, nil
 }

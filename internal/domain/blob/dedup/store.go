@@ -21,16 +21,6 @@ type Staged interface {
 // Service stages external part content and decides the name to record.
 type Service interface {
 	Stage(ctx context.Context, uniqueID string, r io.Reader, eligible bool) (Staged, error)
-
-	// Store is a temporary compatibility adapter for callers not yet migrated.
-	// Store writes r and returns the external blob ID to record.
-	//
-	// eligible tells the service whether the caller's filtering (Content-
-	// Disposition) admits the part at all; size filtering is the service's own
-	// decision, since the final size is only known after the copy. created
-	// reports whether this call published the blob, as opposed to reusing one
-	// that already existed.
-	Store(ctx context.Context, uniqueID string, r io.Reader, eligible bool) (id string, created bool, err error)
 }
 
 // New builds the service. Deduplication disabled yields a no-op service.
@@ -175,19 +165,6 @@ func (s *stagedBlob) Publish(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func storeStaged(ctx context.Context, s Service, uniqueID string, r io.Reader, eligible bool) (string, bool, error) {
-	staged, err := s.Stage(ctx, uniqueID, r, eligible)
-	if err != nil {
-		return "", false, err
-	}
-	defer func() { _ = staged.Discard() }()
-	created, err := staged.Publish(ctx)
-	if err != nil {
-		return "", false, err
-	}
-	return staged.ID(), created, nil
-}
-
 type dedupStore struct {
 	cfg       Config
 	hashName  string
@@ -205,10 +182,6 @@ func (d *dedupStore) newHasher() hash.Hash {
 	// hash.Hash write cannot fail.
 	_, _ = io.WriteString(h, d.pepper)
 	return h
-}
-
-func (d *dedupStore) Store(ctx context.Context, uniqueID string, r io.Reader, eligible bool) (string, bool, error) {
-	return storeStaged(ctx, d, uniqueID, r, eligible)
 }
 
 func (d *dedupStore) Stage(ctx context.Context, uniqueID string, r io.Reader, eligible bool) (Staged, error) {

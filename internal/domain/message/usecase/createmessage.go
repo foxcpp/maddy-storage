@@ -102,7 +102,7 @@ func (uc *Usecase) CreateMessage(
 		return nil, fmt.Errorf("get folder by path %v: %w", folderPath, err)
 	}
 
-	createData, err := uc.AddMessageToFolder(ctx, accountID, newMsg, targetFolder)
+	createData, err := uc.AddMessageToFolder(ctx, accountID, newMsg.Message, targetFolder)
 	if err != nil {
 		if derr := uc.RemoveDanglingParts(ctx, newMsg); derr != nil {
 			contextlib.Logger(ctx).Error("RemoveDanglingParts failed", zap.Error(derr))
@@ -110,19 +110,19 @@ func (uc *Usecase) CreateMessage(
 		return nil, fmt.Errorf("add message to folder: %w", err)
 	}
 
-	return createData, nil
+	return createData, newMsg.Release()
 }
 
-// PrepareMessage will save parts, will not save message, ModSeq is not
-// initialized in returned value. accountID is used to generate
-// temporary identifiers - the resulting parts objects can be
-// saved for multiple accounts just fine.
+// PrepareMessage saves parts without saving the message or initializing ModSeq.
+// The caller must release the guard after committing the message, or call
+// RemoveDanglingParts on failure. accountID generates temporary identifiers;
+// the resulting parts can be saved for multiple accounts.
 func (uc *Usecase) PrepareMessage(
 	ctx context.Context,
 	accountID uuid.UUID,
 	date time.Time, flags []string,
 	size int64, mime io.Reader,
-) (*message.NewMsg, error) {
+) (*PreparedMessage, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.PrepareMessage").End()
 
 	buff, err := uc.tempBuffer(ctx, accountID, size, mime)
@@ -149,7 +149,7 @@ func (uc *Usecase) PrepareMessageBodyBuffered(
 	accountID uuid.UUID,
 	date time.Time, flags []string,
 	header textproto.Header, buffer Buffer,
-) (*message.NewMsg, error) {
+) (*PreparedMessage, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.PrepareMessageBodyBuffered").End()
 
 	msgID := uuid.NewV7()
@@ -162,9 +162,10 @@ func (uc *Usecase) PrepareMessageBodyBuffered(
 	}
 	defer r.Close()
 
-	parts, err := uc.storePartsWithParsedHeader(ctx, accountID, msgID, header, bufio.NewReader(r))
+	stager := &partStager{Usecase: uc}
+	parts, err := stager.storePartsWithParsedHeader(ctx, accountID, msgID, header, bufio.NewReader(r))
 	if err != nil {
-		return nil, fmt.Errorf("PrepareMessage: %w", err)
+		return nil, errors.Join(fmt.Errorf("PrepareMessage: %w", err), stager.discard())
 	}
 
 	contextlib.Logger(ctx).Info("stored message parts",
@@ -173,13 +174,13 @@ func (uc *Usecase) PrepareMessageBodyBuffered(
 		zap.Int("size", buffer.Len()),
 	)
 
-	return &message.NewMsg{
+	return stager.finalize(ctx, &message.NewMsg{
 		ID:      msgID,
 		Date:    date,
 		Flags:   flags,
 		Content: &message.ContentData{},
 		Parts:   parts,
-	}, nil
+	})
 }
 
 func (uc *Usecase) PrepareMessageBuffered(
@@ -187,7 +188,7 @@ func (uc *Usecase) PrepareMessageBuffered(
 	accountID uuid.UUID,
 	date time.Time, flags []string,
 	buffer Buffer,
-) (*message.NewMsg, error) {
+) (*PreparedMessage, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.PrepareMessageBuffered").End()
 
 	msgID := uuid.NewV7()
@@ -200,9 +201,10 @@ func (uc *Usecase) PrepareMessageBuffered(
 	}
 	defer r.Close()
 
-	parts, err := uc.storeParts(ctx, accountID, msgID, bufio.NewReader(r))
+	stager := &partStager{Usecase: uc}
+	parts, err := stager.storeParts(ctx, accountID, msgID, bufio.NewReader(r))
 	if err != nil {
-		return nil, fmt.Errorf("PrepareMessage: %w", err)
+		return nil, errors.Join(fmt.Errorf("PrepareMessage: %w", err), stager.discard())
 	}
 
 	contextlib.Logger(ctx).Info("stored message parts",
@@ -211,31 +213,34 @@ func (uc *Usecase) PrepareMessageBuffered(
 		zap.Int("size", buffer.Len()),
 	)
 
-	return &message.NewMsg{
+	return stager.finalize(ctx, &message.NewMsg{
 		ID:      msgID,
 		Date:    date,
 		Flags:   flags,
 		Content: &message.ContentData{},
 		Parts:   parts,
-	}, nil
+	})
 }
 
-func (uc *Usecase) RemoveDanglingParts(ctx context.Context, m *message.NewMsg) error {
+func (uc *Usecase) RemoveDanglingParts(ctx context.Context, prepared *PreparedMessage) (err error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.RemoveDanglingParts").End()
+	defer func() { err = errors.Join(err, prepared.Release()) }()
+	ctx = context.WithoutCancel(ctx)
 
 	log := contextlib.Logger(ctx)
 
-	for _, p := range m.Parts {
+	for _, p := range prepared.Message.Parts {
 		log.Debug("deleting nested part",
 			zap.Stringer("nested_part_id", p.ID),
 			zap.Stringer("nested_part_path", p.Path))
 
 		if derr := uc.deleteNewPart(ctx, &p); derr != nil {
 			log.Error("failed to delete new part", zap.Error(derr))
+			err = errors.Join(err, derr)
 		}
 	}
 
-	return nil
+	return err
 }
 
 func (uc *Usecase) AddMessageToFolder(
@@ -327,42 +332,52 @@ func (uc *Usecase) bufferStoreMessage(ctx context.Context, accountID uuid.UUID, 
 	defer r.Close()
 
 	bufR := bufio.NewReader(r)
-	parts, err := uc.storeParts(ctx, accountID, msgID, bufR)
+	stager := &partStager{Usecase: uc}
+	parts, err := stager.storeParts(ctx, accountID, msgID, bufR)
 	if err != nil {
+		if discardErr := stager.discard(); discardErr != nil {
+			return nil, errors.Join(err, discardErr)
+		}
+		stager = &partStager{Usecase: uc}
 		log.Error("failed to store as message tree, will try storing as raw", zap.Error(err))
-		part, err := uc.storeRawPart(ctx, accountID, msgID, buff)
+		part, err := stager.storeRawPart(ctx, accountID, msgID, buff)
 		if err != nil {
-			return nil, fmt.Errorf("store raw part: %w", err)
+			return nil, errors.Join(fmt.Errorf("store raw part: %w", err), stager.discard())
 		}
 		parts = []message.NewPart{*part}
 	}
 
-	msg, err := message.New(&message.NewMsg{
+	prepared, err := stager.finalize(ctx, &message.NewMsg{
 		ID:      msgID,
 		ModSeq:  modSeq,
 		Date:    date,
 		Flags:   flags,
 		Content: &message.ContentData{},
 		Parts:   parts,
-	}, contextlib.GetAdditionalMeta(ctx))
+	})
 	if err != nil {
-		return nil, fmt.Errorf("create message object: %v", err)
+		return nil, err
+	}
+	msg, err := message.New(prepared.Message, contextlib.GetAdditionalMeta(ctx))
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("create message object: %w", err), uc.RemoveDanglingParts(ctx, prepared))
 	}
 
 	if err = uc.repos.Message().Create(ctx, *msg); err != nil {
-		return nil, err
+		return nil, errors.Join(err, uc.RemoveDanglingParts(ctx, prepared))
 	}
 
-	return msg, nil
+	return msg, prepared.Release()
 }
 
-func (uc *Usecase) storeRawPart(
+func (uc *partStager) storeRawPart(
 	ctx context.Context, accountID uuid.UUID,
 	msgID uuid.UUID, tempBuf Buffer,
 ) (part *message.NewPart, err error) {
 	var inline []byte
 	var blobID string
 	var blobSize uint32
+	var deduped bool
 	if tempBuf.Len() <= uc.cfg.InlineMaxPartSize {
 		var err error
 		inline, err = tempBuf.ReadBytes(ctx)
@@ -391,6 +406,7 @@ func (uc *Usecase) storeRawPart(
 
 		blobID = blob.ExternalID
 		blobSize = uint32(blob.Size)
+		deduped = blob.Deduped
 	}
 
 	return &message.NewPart{
@@ -401,10 +417,11 @@ func (uc *Usecase) storeRawPart(
 		},
 		InlineBlob: inline,
 		ExternalID: blobID,
+		Deduped:    deduped,
 	}, nil
 }
 
-func (uc *Usecase) storePartsWithParsedHeader(
+func (uc *partStager) storePartsWithParsedHeader(
 	ctx context.Context, accountID uuid.UUID,
 	msgID uuid.UUID, header textproto.Header, bodyReader *bufio.Reader,
 ) ([]message.NewPart, error) {
@@ -422,7 +439,7 @@ func (uc *Usecase) storePartsWithParsedHeader(
 	return parts, nil
 }
 
-func (uc *Usecase) storeParts(ctx context.Context, accountID uuid.UUID, msgID uuid.UUID, reader *bufio.Reader) ([]message.NewPart, error) {
+func (uc *partStager) storeParts(ctx context.Context, accountID uuid.UUID, msgID uuid.UUID, reader *bufio.Reader) ([]message.NewPart, error) {
 	log := contextlib.Logger(ctx)
 
 	header, err := textproto.ReadHeader(reader)
@@ -444,19 +461,14 @@ func (uc *Usecase) storeParts(ctx context.Context, accountID uuid.UUID, msgID uu
 	return parts, nil
 }
 
-func (uc *Usecase) storeMessage(ctx context.Context, accountID uuid.UUID, modSeq folder.ModSeq, msgID uuid.UUID, date time.Time, flags []string, reader *bufio.Reader) (msg *message.Msg, err error) {
+func (uc *partStager) storeMessage(ctx context.Context, accountID uuid.UUID, modSeq folder.ModSeq, msgID uuid.UUID, date time.Time, flags []string, reader *bufio.Reader) (msg *message.Msg, err error) {
 	log := contextlib.Logger(ctx)
 
-	parts, err := uc.storeParts(ctx, accountID, msgID, reader)
+	_, err = uc.storeParts(ctx, accountID, msgID, reader)
 
 	defer func() {
-		if err != nil {
-			for _, p := range parts {
-				log.Debug("deleting part", zap.Stringer("part_id", p.ID))
-				if derr := uc.deleteNewPart(ctx, &p); derr != nil {
-					log.Error("failed to delete new part", zap.Error(derr))
-				}
-			}
+		if derr := uc.discard(); derr != nil {
+			log.Error("failed to discard staged parts", zap.Error(derr))
 		}
 	}()
 
