@@ -99,9 +99,22 @@ func copyEnv(t *testing.T) env {
 
 func store(t *testing.T, e env, uniqueID, content string, eligible bool) (string, bool) {
 	t.Helper()
-	id, created, err := e.svc.Store(context.Background(), uniqueID, strings.NewReader(content), eligible)
+	id, created, err := stageAndPublish(context.Background(), e.svc, uniqueID, strings.NewReader(content), eligible)
 	require.NoError(t, err)
 	return id, created
+}
+
+func stageAndPublish(ctx context.Context, svc dedup.Service, uniqueID string, r io.Reader, eligible bool) (string, bool, error) {
+	staged, err := svc.Stage(ctx, uniqueID, r, eligible)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = staged.Discard() }()
+	created, err := staged.Publish(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	return staged.ID(), created, nil
 }
 
 func readFrom(t *testing.T, blobs blob.Store, id string) string {
@@ -118,6 +131,115 @@ func readFrom(t *testing.T, blobs blob.Store, id string) string {
 func read(t *testing.T, e env, id string) string {
 	t.Helper()
 	return readFrom(t, e.blobs, id)
+}
+
+func TestStageReturnsFinalIDBeforePublish(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		ctx := context.Background()
+		content := strings.Repeat("a", 20000)
+		staged, err := e.svc.Stage(ctx, "stage-first", strings.NewReader(content), true)
+		require.NoError(t, err)
+		require.True(t, staged.IsDeduplicated())
+		require.True(t, strings.HasPrefix(staged.ID(), "dedup/"))
+		_, err = e.blobs.Open(ctx, staged.ID())
+		require.True(t, blob.IsNotFound(err))
+		created, err := staged.Publish(ctx)
+		require.NoError(t, err)
+		require.True(t, created)
+		require.Equal(t, content, read(t, e, staged.ID()))
+	})
+}
+
+func TestStageDiscardRemovesPrivateData(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		ctx := context.Background()
+		staged, err := e.svc.Stage(ctx, "stage-discard", strings.NewReader(strings.Repeat("b", 20000)), true)
+		require.NoError(t, err)
+		require.NoError(t, staged.Discard())
+		_, err = e.blobs.Open(ctx, staged.ID())
+		require.True(t, blob.IsNotFound(err))
+		if e.wantTemp {
+			require.Zero(t, memLen(t, e.temp))
+			require.Zero(t, memLen(t, e.blobs))
+		} else {
+			require.Zero(t, countFiles(t, e.blobRoot))
+			require.Zero(t, countFiles(t, e.tempRoot))
+		}
+	})
+}
+
+func TestStagePublishAdoptsExisting(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		ctx := context.Background()
+		content := strings.Repeat("c", 20000)
+		id, _ := store(t, e, "stage-existing", content, true)
+		staged, err := e.svc.Stage(ctx, "stage-adopt", strings.NewReader(content), true)
+		require.NoError(t, err)
+		require.Equal(t, id, staged.ID())
+		created, err := staged.Publish(ctx)
+		require.NoError(t, err)
+		require.False(t, created)
+		require.Equal(t, content, read(t, e, id))
+		if e.wantTemp {
+			require.Zero(t, memLen(t, e.temp))
+		} else {
+			_, err := e.blobs.Open(ctx, "stage-adopt")
+			require.True(t, blob.IsNotFound(err))
+		}
+	})
+}
+
+func TestStageUniqueNamesRemainPrivate(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		for _, tc := range []struct {
+			name     string
+			content  string
+			eligible bool
+			disabled bool
+		}{
+			{name: "ineligible", content: strings.Repeat("d", 20000)},
+			{name: "below-minimum", content: "small", eligible: true},
+			{name: "disabled", content: "disabled", eligible: true, disabled: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc := e.svc
+				if tc.disabled {
+					var err error
+					svc, err = dedup.New(dedup.Config{}, e.blobs, e.temp)
+					require.NoError(t, err)
+				}
+				ctx := context.Background()
+				staged, err := svc.Stage(ctx, tc.name, strings.NewReader(tc.content), tc.eligible)
+				require.NoError(t, err)
+				require.Equal(t, tc.name, staged.ID())
+				require.False(t, staged.IsDeduplicated())
+				_, err = e.blobs.Open(ctx, tc.name)
+				require.True(t, blob.IsNotFound(err))
+				created, err := staged.Publish(ctx)
+				require.NoError(t, err)
+				require.True(t, created)
+				require.NoError(t, staged.Discard())
+				require.Equal(t, tc.content, read(t, e, tc.name))
+			})
+		}
+	})
+}
+
+func TestStageDiscardUniqueName(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		ctx := context.Background()
+		staged, err := e.svc.Stage(ctx, "private-unique", strings.NewReader("content"), false)
+		require.NoError(t, err)
+		require.NoError(t, staged.Discard())
+		require.NoError(t, staged.Discard())
+		_, err = e.blobs.Open(ctx, "private-unique")
+		require.True(t, blob.IsNotFound(err))
+		if e.wantTemp {
+			require.Zero(t, memLen(t, e.blobs))
+		} else {
+			require.Zero(t, countFiles(t, e.blobRoot))
+		}
+	})
 }
 
 // memLen asserts s is the memory store and reports how many entries it holds.
@@ -158,7 +280,7 @@ func (f *failingReader) Read(p []byte) (int, error) {
 
 func TestBrokenInputLeavesNothingBehind(t *testing.T) {
 	forEachStrategy(t, func(t *testing.T, e env) {
-		id, created, err := e.svc.Store(context.Background(), "broken", &failingReader{}, true)
+		id, created, err := stageAndPublish(context.Background(), e.svc, "broken", &failingReader{}, true)
 		require.Error(t, err)
 		require.Empty(t, id)
 		require.False(t, created)
@@ -253,7 +375,7 @@ func TestMinSizeZeroAdmitsAnyExternalPart(t *testing.T) {
 		require.NoError(t, err)
 
 		content := "tiny"
-		id, created, err := svc.Store(context.Background(), "tiny-part", strings.NewReader(content), true)
+		id, created, err := stageAndPublish(context.Background(), svc, "tiny-part", strings.NewReader(content), true)
 		require.NoError(t, err)
 		require.True(t, created)
 		require.True(t, strings.HasPrefix(id, "dedup/"),
@@ -304,7 +426,7 @@ func TestKnownContentYieldsKnownName(t *testing.T) {
 				svc, err := dedup.New(cfg, e.blobs, e.temp)
 				require.NoError(t, err)
 
-				id, created, err := svc.Store(context.Background(), "golden-"+tc.hash,
+				id, created, err := stageAndPublish(context.Background(), svc, "golden-"+tc.hash,
 					strings.NewReader("content"), true)
 				require.NoError(t, err)
 				require.True(t, created)
@@ -319,7 +441,7 @@ func TestIneligiblePartNeverTouchesTempStore(t *testing.T) {
 	require.NoError(t, err)
 
 	content := strings.Repeat("g", 20000)
-	id, created, err := svc.Store(context.Background(), "plain", strings.NewReader(content), false)
+	id, created, err := stageAndPublish(context.Background(), svc, "plain", strings.NewReader(content), false)
 	require.NoError(t, err)
 	require.Equal(t, "plain", id)
 	require.True(t, created)
@@ -357,7 +479,7 @@ func TestCreateErrorFailsStore(t *testing.T) {
 	require.NoError(t, err)
 
 	content := strings.Repeat("m", 20000)
-	id, created, err := svc.Store(context.Background(), "create-fails", strings.NewReader(content), true)
+	id, created, err := stageAndPublish(context.Background(), svc, "create-fails", strings.NewReader(content), true)
 	require.ErrorIs(t, err, backendErr, "the store error must reach the caller")
 	require.Empty(t, id, "a failed create must not yield an id to record")
 	require.False(t, created)
@@ -421,7 +543,7 @@ func TestConcurrentCopyPublishCreatesOneObject(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			ids[i], created[i], errs[i] = svc.Store(context.Background(),
+			ids[i], created[i], errs[i] = stageAndPublish(context.Background(), svc,
 				fmt.Sprintf("blocking-%d", i), strings.NewReader(content), true)
 		}()
 	}
@@ -490,7 +612,7 @@ func runConcurrent(t *testing.T, a, b dedup.Service, blobs blob.Store) {
 		go func() {
 			defer wg.Done()
 			<-start
-			ids[i], created[i], errs[i] = svc.Store(context.Background(),
+			ids[i], created[i], errs[i] = stageAndPublish(context.Background(), svc,
 				fmt.Sprintf("concurrent-%d", i), strings.NewReader(content), true)
 		}()
 	}
@@ -616,7 +738,7 @@ func TestPublishCopyFailureLeavesNothingBehind(t *testing.T) {
 	require.NoError(t, err)
 
 	content := strings.Repeat("i", 20000)
-	id, created, err := svc.Store(context.Background(), "publish-fails", strings.NewReader(content), true)
+	id, created, err := stageAndPublish(context.Background(), svc, "publish-fails", strings.NewReader(content), true)
 	require.Error(t, err)
 	require.Empty(t, id)
 	require.False(t, created)
@@ -659,7 +781,7 @@ func TestCloseFailureFailsTheWrite(t *testing.T) {
 	svc, err := dedup.New(dedup.Config{}, blobs, nil)
 	require.NoError(t, err)
 
-	id, created, err := svc.Store(context.Background(), "close-fails", strings.NewReader("content"), true)
+	id, created, err := stageAndPublish(context.Background(), svc, "close-fails", strings.NewReader("content"), true)
 	require.ErrorContains(t, err, "close")
 	require.Empty(t, id)
 	require.False(t, created)
@@ -682,7 +804,7 @@ func TestPublishCloseFailureFailsTheWrite(t *testing.T) {
 	require.NoError(t, err)
 
 	content := strings.Repeat("j", 20000)
-	id, created, err := svc.Store(context.Background(), "publish-close-fails", strings.NewReader(content), true)
+	id, created, err := stageAndPublish(context.Background(), svc, "publish-close-fails", strings.NewReader(content), true)
 	require.ErrorContains(t, err, "close")
 	require.Empty(t, id)
 	require.False(t, created)
@@ -724,7 +846,7 @@ func TestPublishSourceCloseFailureLeavesNothingBehind(t *testing.T) {
 	require.NoError(t, err)
 
 	content := strings.Repeat("k", 20000)
-	id, created, err := svc.Store(context.Background(), "source-close-fails", strings.NewReader(content), true)
+	id, created, err := stageAndPublish(context.Background(), svc, "source-close-fails", strings.NewReader(content), true)
 	require.NoError(t, err, "an unreadable temp close must not fail a published write")
 	require.True(t, created)
 	require.True(t, strings.HasPrefix(id, "dedup/"), "id %q must live in the dedup namespace", id)
@@ -744,7 +866,7 @@ func TestDisabledConfigIsNoOp(t *testing.T) {
 
 	for _, eligible := range []bool{false, true} {
 		uniqueID := fmt.Sprintf("disabled-%t", eligible)
-		id, created, err := svc.Store(context.Background(), uniqueID,
+		id, created, err := stageAndPublish(context.Background(), svc, uniqueID,
 			strings.NewReader("content"), eligible)
 		require.NoError(t, err)
 		require.Equal(t, uniqueID, id, "the disabled service must record the generated name")
@@ -753,6 +875,21 @@ func TestDisabledConfigIsNoOp(t *testing.T) {
 	}
 
 	require.Zero(t, temp.Len(), "the disabled service must not touch the temp store")
+}
+
+func TestStoreCompatibilityAdapter(t *testing.T) {
+	forEachStrategy(t, func(t *testing.T, e env) {
+		ctx := context.Background()
+		content := strings.Repeat("adapter", 3000)
+		id, created, err := e.svc.Store(ctx, "adapter-one", strings.NewReader(content), true)
+		require.NoError(t, err)
+		require.True(t, created)
+		again, created, err := e.svc.Store(ctx, "adapter-two", strings.NewReader(content), true)
+		require.NoError(t, err)
+		require.False(t, created)
+		require.Equal(t, id, again)
+		require.Equal(t, content, read(t, e, id))
+	})
 }
 
 func TestUnknownHashIsRejectedByNew(t *testing.T) {

@@ -11,8 +11,9 @@ import (
 type noop struct{ blobStore blob.Store }
 
 func (n noop) Store(ctx context.Context, uniqueID string, r io.Reader, _ bool) (string, bool, error) {
-	if err := storeDirect(ctx, n.blobStore, uniqueID, r); err != nil {
-		return "", false, err
-	}
-	return uniqueID, true, nil
+	return storeStaged(ctx, n, uniqueID, r, false)
+}
+
+func (n noop) Stage(ctx context.Context, uniqueID string, r io.Reader, _ bool) (Staged, error) {
+	return stageDirect(ctx, n.blobStore, uniqueID, r)
 }
