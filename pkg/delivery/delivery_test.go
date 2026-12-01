@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -21,6 +22,7 @@ import (
 	searchersqlcommon "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/foxcpp/maddy-storage/tests/imap2/utils"
 	"github.com/stretchr/testify/assert"
@@ -76,6 +78,249 @@ func initTestContainer(t *testing.T) (*Container, *storememory.Store) {
 }
 
 var errTestUnlock = errors.New("test lock release failed")
+
+var errTestCreate = errors.New("test recipient create failed")
+
+// deliveryRepos gates after the first real transaction has committed and can
+// inject a failure at a particular transactional message create.
+type deliveryRepos struct {
+	repos.Container
+	creates int
+	failAt  int
+	settled chan struct{}
+	resume  chan struct{}
+}
+
+func (r *deliveryRepos) Tx(ctx context.Context, opts *repos.TxOptions, fn func(context.Context, repos.Repos) error) error {
+	if r.creates == 1 && r.settled != nil {
+		close(r.settled)
+		select {
+		case <-r.resume:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return r.Container.Tx(ctx, opts, func(ctx context.Context, tx repos.Repos) error {
+		return fn(ctx, deliveryTx{Repos: tx, owner: r})
+	})
+}
+
+type deliveryTx struct {
+	repos.Repos
+	owner *deliveryRepos
+}
+
+func (r deliveryTx) Message() message.Repo {
+	return deliveryMessageRepo{Repo: r.Repos.Message(), owner: r.owner}
+}
+
+type deliveryMessageRepo struct {
+	message.Repo
+	owner *deliveryRepos
+}
+
+func (r deliveryMessageRepo) Create(ctx context.Context, msgs ...message.Msg) error {
+	r.owner.creates++
+	if r.owner.creates == r.owner.failAt {
+		return errTestCreate
+	}
+	return r.Repo.Create(ctx, msgs...)
+}
+
+type deliveryLocker struct {
+	inner              *lockmemory.Locker
+	mu                 sync.Mutex
+	acquired, released []string
+	releaseErr         error
+}
+
+func (l *deliveryLocker) Lock(ctx context.Context, name string) (func() error, error) {
+	release, err := l.inner.Lock(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	l.acquired = append(l.acquired, name)
+	l.mu.Unlock()
+	return func() error {
+		l.mu.Lock()
+		l.released = append(l.released, name)
+		l.mu.Unlock()
+		return errors.Join(release(), l.releaseErr)
+	}, nil
+}
+
+func (l *deliveryLocker) snapshot() ([]string, []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.acquired...), append([]string(nil), l.released...)
+}
+
+func deliveryFixture(t *testing.T, failAt int, gate bool, releaseErr error) (*Container, *Delivery, *deliveryRepos, *deliveryLocker, *storememory.Store, []*account.Account) {
+	t.Helper()
+	ctx := context.Background()
+	blobs, temp := storememory.New(), storememory.New()
+	locks := &deliveryLocker{inner: lockmemory.New(), releaseErr: releaseErr}
+	db, base := testrepos.Sqlite(t)
+	r := &deliveryRepos{Container: base, failAt: failAt}
+	if gate {
+		r.settled, r.resume = make(chan struct{}), make(chan struct{})
+	}
+	searcher := searchersqlcommon.New(db, searchersqlcommon.Cfg{})
+	accounts := accountusecase.NewAccount(accountusecase.Cfg{}, base, accountusecase.StubAuth{})
+	msg, err := messageusecase.New(messageusecase.Config{Deduplicate: dedup.DefaultConfig(true)}, r, searcher, blobs, temp, locks)
+	require.NoError(t, err)
+	c := NewContainer(Config{}, zaptest.NewLogger(t), accounts, folderusecase.New(base, searcher), msg)
+	d, err := c.StartDelivery(ctx, "guard-test")
+	require.NoError(t, err)
+	var recipients []*account.Account
+	for _, name := range []string{"first", "second"} {
+		acct, err := accounts.Create(ctx, name)
+		require.NoError(t, err)
+		recipients = append(recipients, acct)
+		require.NoError(t, d.AddRcpt(ctx, name, RcptOpts{}))
+	}
+	require.NoError(t, d.SelectFolders(ctx, folder.RoleInbox, nil))
+	raw := "Content-Type: multipart/mixed; boundary=x\r\n\r\n" +
+		"--x\r\nContent-Type: text/plain\r\n\r\n" + strings.Repeat("u", 20000) + "\r\n" +
+		"--x\r\nContent-Disposition: attachment\r\n\r\n" + strings.Repeat("a", 20000) + "\r\n" +
+		"--x\r\nContent-Disposition: attachment\r\n\r\n" + strings.Repeat("b", 20000) + "\r\n--x--\r\n"
+	require.NoError(t, d.PrepareBody(ctx, int64(len(raw)), strings.NewReader(raw)))
+	return c, d, r, locks, blobs, recipients
+}
+
+func requireDeliveryReleased(t *testing.T, d *Delivery, locks *deliveryLocker) {
+	t.Helper()
+	acquired, released := locks.snapshot()
+	require.Len(t, acquired, 2)
+	require.Equal(t, []string{acquired[1], acquired[0]}, released)
+	require.NoError(t, d.Close(context.Background()))
+	_, releasedAgain := locks.snapshot()
+	require.Equal(t, released, releasedAgain, "Close must not release any guard twice")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, name := range acquired {
+		release, err := locks.inner.Lock(ctx, name)
+		require.NoError(t, err)
+		require.NoError(t, release())
+	}
+}
+
+func requireDeliveryBody(t *testing.T, c *Container, acct *account.Account) {
+	t.Helper()
+	ctx := context.Background()
+	info, err := c.msg.FetchFolderInfo(ctx, acct.ID, folder.FolderINBOX, messageusecase.InfoOpts{ReturnMaxUID: true, CountMsgs: true})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, info.Msgs)
+	fetched, err := c.msg.Fetch(ctx, acct.ID, info.Folder.ID, folder.Range{Values: []uint32{info.MaxUID}}, 0, false, message.PartialMsgFull)
+	require.NoError(t, err)
+	require.Len(t, fetched, 1)
+	var contents strings.Builder
+	for _, part := range fetched[0].Msg.Parts {
+		if part.ExternalBlobID == "" {
+			continue
+		}
+		require.NoError(t, c.msg.WritePart(ctx, &fetched[0].Msg, part.Path, &contents, messageusecase.WriteOptions{Specifier: messageusecase.PartMIME | messageusecase.PartBody}))
+	}
+	for _, text := range []string{strings.Repeat("u", 20000), strings.Repeat("a", 20000), strings.Repeat("b", 20000)} {
+		require.Contains(t, contents.String(), text)
+	}
+}
+
+func TestDelivery_HoldsLocksThroughAllRecipients(t *testing.T) {
+	c, d, r, locks, _, recipients := deliveryFixture(t, 0, true, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- d.Commit(ctx) }()
+	var resume sync.Once
+	finished := false
+	defer func() {
+		resume.Do(func() { close(r.resume) })
+		if !finished {
+			<-done
+		}
+	}()
+	select {
+	case <-r.settled:
+	case <-ctx.Done():
+		t.Fatal("first recipient transaction did not settle", ctx.Err())
+	}
+	// This signal occurs on entry to the second transaction, after the first
+	// transaction returned successfully to Delivery.
+	requireDeliveryBody(t, c, recipients[0])
+	acquired, released := locks.snapshot()
+	require.Len(t, acquired, 2)
+	require.Empty(t, released)
+	for _, name := range acquired {
+		contended, stop := context.WithCancel(context.Background())
+		stop()
+		_, err := locks.inner.Lock(contended, name)
+		require.ErrorIs(t, err, context.Canceled, "blob lock %s must remain held between commits", name)
+	}
+	resume.Do(func() { close(r.resume) })
+	err := <-done
+	finished = true
+	require.NoError(t, err)
+	requireDeliveryReleased(t, d, locks)
+	for _, acct := range recipients {
+		requireDeliveryBody(t, c, acct)
+	}
+}
+
+func TestDelivery_CloseBeforeCommitReleasesGuard(t *testing.T) {
+	_, d, _, locks, blobs, _ := deliveryFixture(t, 0, false, nil)
+	var uniqueID string
+	for _, part := range d.msg.Message.Parts {
+		if part.ExternalID != "" && !part.Deduped {
+			uniqueID = part.ExternalID
+		}
+	}
+	require.NotEmpty(t, uniqueID)
+	require.NoError(t, d.Close(context.Background()))
+	_, err := blobs.Open(context.Background(), uniqueID)
+	require.Error(t, err, "abort must remove its unreferenced unique blob")
+	requireDeliveryReleased(t, d, locks)
+}
+
+func TestDelivery_RecipientCreateFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failAt    int
+		committed bool
+	}{{"all fail", 1, false}, {"partial success", 2, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, d, r, locks, blobs, recipients := deliveryFixture(t, tc.failAt, false, errTestUnlock)
+			var uniqueID string
+			for _, part := range d.msg.Message.Parts {
+				if part.ExternalID != "" && !part.Deduped {
+					uniqueID = part.ExternalID
+				}
+			}
+			require.NotEmpty(t, uniqueID)
+			err := d.Commit(context.Background())
+			require.ErrorIs(t, err, errTestCreate)
+			require.ErrorIs(t, err, errTestUnlock)
+			require.Equal(t, tc.failAt, r.creates)
+			info, err := c.msg.FetchFolderInfo(context.Background(), recipients[1].ID, folder.FolderINBOX, messageusecase.InfoOpts{CountMsgs: true})
+			require.NoError(t, err)
+			require.Zero(t, info.Msgs, "failed recipient must have no committed message")
+			if tc.committed {
+				requireDeliveryBody(t, c, recipients[0])
+				reader, err := blobs.Open(context.Background(), uniqueID)
+				require.NoError(t, err)
+				require.NoError(t, reader.Close())
+			} else {
+				info, err := c.msg.FetchFolderInfo(context.Background(), recipients[0].ID, folder.FolderINBOX, messageusecase.InfoOpts{CountMsgs: true})
+				require.NoError(t, err)
+				require.Zero(t, info.Msgs, "failed first transaction must not commit a message")
+				_, err = blobs.Open(context.Background(), uniqueID)
+				require.Error(t, err, "failed first transaction must clean the unique blob")
+			}
+			requireDeliveryReleased(t, d, locks)
+		})
+	}
+}
 
 type failingReleaseLocker struct {
 	inner    *lockmemory.Locker
