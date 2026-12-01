@@ -27,6 +27,12 @@ type messagesTable struct {
 	UpdatedAt       sqlite.ColumnInteger
 	Meta            sqlite.ColumnBlob
 	Content         sqlite.ColumnBlob
+	EnvelopeDate    sqlite.ColumnTimestamp
+	FromAddr        sqlite.ColumnString
+	FromName        sqlite.ColumnString
+	ToAddr          sqlite.ColumnString
+	ToName          sqlite.ColumnString
+	CcAddr          sqlite.ColumnString
 
 	AllColumns     sqlite.ColumnList
 	MutableColumns sqlite.ColumnList
@@ -78,9 +84,15 @@ func newMessagesTableImpl(schemaName, tableName, alias string) messagesTable {
 		UpdatedAtColumn       = sqlite.IntegerColumn("updated_at")
 		MetaColumn            = sqlite.BlobColumn("meta")
 		ContentColumn         = sqlite.BlobColumn("content")
-		allColumns            = sqlite.ColumnList{IDColumn, DateColumn, ReceivedAtColumn, TotalSizeColumn, ModseqColumn, CreatedAtModseqColumn, CreatedAtColumn, UpdatedAtColumn, MetaColumn, ContentColumn}
-		mutableColumns        = sqlite.ColumnList{DateColumn, ReceivedAtColumn, TotalSizeColumn, ModseqColumn, CreatedAtModseqColumn, CreatedAtColumn, UpdatedAtColumn, MetaColumn, ContentColumn}
-		defaultColumns        = sqlite.ColumnList{DateColumn, ReceivedAtColumn, TotalSizeColumn, CreatedAtColumn, UpdatedAtColumn, MetaColumn, ContentColumn}
+		EnvelopeDateColumn    = sqlite.TimestampColumn("envelope_date")
+		FromAddrColumn        = sqlite.StringColumn("from_addr")
+		FromNameColumn        = sqlite.StringColumn("from_name")
+		ToAddrColumn          = sqlite.StringColumn("to_addr")
+		ToNameColumn          = sqlite.StringColumn("to_name")
+		CcAddrColumn          = sqlite.StringColumn("cc_addr")
+		allColumns            = sqlite.ColumnList{IDColumn, DateColumn, ReceivedAtColumn, TotalSizeColumn, ModseqColumn, CreatedAtModseqColumn, CreatedAtColumn, UpdatedAtColumn, MetaColumn, ContentColumn, EnvelopeDateColumn, FromAddrColumn, FromNameColumn, ToAddrColumn, ToNameColumn, CcAddrColumn}
+		mutableColumns        = sqlite.ColumnList{DateColumn, ReceivedAtColumn, TotalSizeColumn, ModseqColumn, CreatedAtModseqColumn, CreatedAtColumn, UpdatedAtColumn, MetaColumn, ContentColumn, EnvelopeDateColumn, FromAddrColumn, FromNameColumn, ToAddrColumn, ToNameColumn, CcAddrColumn}
+		defaultColumns        = sqlite.ColumnList{DateColumn, ReceivedAtColumn, TotalSizeColumn, CreatedAtColumn, UpdatedAtColumn, MetaColumn, ContentColumn, EnvelopeDateColumn, FromAddrColumn, FromNameColumn, ToAddrColumn, ToNameColumn, CcAddrColumn}
 	)
 
 	return messagesTable{
@@ -97,6 +109,12 @@ func newMessagesTableImpl(schemaName, tableName, alias string) messagesTable {
 		UpdatedAt:       UpdatedAtColumn,
 		Meta:            MetaColumn,
 		Content:         ContentColumn,
+		EnvelopeDate:    EnvelopeDateColumn,
+		FromAddr:        FromAddrColumn,
+		FromName:        FromNameColumn,
+		ToAddr:          ToAddrColumn,
+		ToName:          ToNameColumn,
+		CcAddr:          CcAddrColumn,
 
 		AllColumns:     allColumns,
 		MutableColumns: mutableColumns,

@@ -31,22 +31,25 @@ type Searcher struct {
 }
 
 var (
-	sentDateOnlyExpr = j.StringExp(j.COALESCE(
-		j.NULLIF(
-			j.SUBSTR(j.StringExp(j.Func("json_extract", table.Messages.Content, j.String("$.envelope.date"))), j.Int(1), j.Int(10)),
-			j.String("0001-01-01"),
-		),
-		j.SUBSTR(j.StringExp(table.Messages.ReceivedAt), j.Int(1), j.Int(10)),
-		j.String("0001-01-01"),
-	))
-	sentTimestampExpr = j.TimestampExp(j.COALESCE(
-		j.NULLIF(
-			j.Func("json_extract", table.Messages.Content, j.String("$.envelope.date")),
-			j.String("0001-01-01T00:00:00Z"),
-		),
+	// sentDate is the parsed envelope date, falling back to received_at when the
+	// envelope carried no usable date.
+	//
+	// The envelope_date column stores a zero date verbatim (the sent-date sort
+	// needs to order it first, exactly as the JSON text did), so filters must
+	// explicitly discard it here. Binding the sentinel as a parameter keeps the
+	// comparison in jet's timestamp representation instead of relying on how
+	// SQLite happens to render year 1.
+	sentDate = j.TimestampExp(j.COALESCE(
+		j.NULLIF(table.Messages.EnvelopeDate, zeroTimestamp),
 		table.Messages.ReceivedAt,
 	))
 )
+
+// zeroTimestamp is time.Time{} as written by the repository, used to recognise
+// an unparsed envelope date.
+var zeroTimestamp = func() j.TimestampExpression {
+	return sqlite.Timestamp(time.Time{})
+}()
 
 func New(db sqlcommon.DB, cfg Cfg) *Searcher {
 	return &Searcher{
@@ -226,22 +229,24 @@ func joinConds(ctx context.Context, filter *searcher.Cond, seqNumColumn j.Column
 	}
 
 	if filter.SentDateOnly {
+		// Compare whole days: DATE() keeps the comparison independent of the
+		// stored time of day, which is what SENTSINCE/SENTBEFORE mean.
 		if !filter.SentAfter.IsZero() {
-			res = append(res, sentDateOnlyExpr.GT_EQ(j.String(filter.SentAfter.Format(time.DateOnly))))
+			res = append(res, j.DATE(sentDate).GT_EQ(j.DATE(sqlite.Timestamp(filter.SentAfter))))
 		}
 		if !filter.SentBefore.IsZero() {
-			res = append(res, sentDateOnlyExpr.LT(j.String(filter.SentBefore.Format(time.DateOnly))))
+			res = append(res, j.DATE(sentDate).LT(j.DATE(sqlite.Timestamp(filter.SentBefore))))
 		}
 	} else {
 		if !filter.SentAfter.IsZero() {
 			res = append(res,
-				j.IntExp(j.Func("unixepoch", sentTimestampExpr)).
+				j.IntExp(j.Func("unixepoch", sentDate)).
 					GT(j.IntExp(j.Func("unixepoch", sqlite.Timestamp(filter.SentAfter)))),
 			)
 		}
 		if !filter.SentBefore.IsZero() {
 			res = append(res,
-				j.IntExp(j.Func("unixepoch", sentTimestampExpr)).
+				j.IntExp(j.Func("unixepoch", sentDate)).
 					LT(j.IntExp(j.Func("unixepoch", sqlite.Timestamp(filter.SentBefore)))),
 			)
 		}

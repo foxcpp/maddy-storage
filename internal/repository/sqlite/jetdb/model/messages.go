@@ -22,4 +22,10 @@ type Messages struct {
 	UpdatedAt       int64
 	Meta            []byte
 	Content         []byte
+	EnvelopeDate    *time.Time
+	FromAddr        *string
+	FromName        *string
+	ToAddr          *string
+	ToName          *string
+	CcAddr          *string
 }

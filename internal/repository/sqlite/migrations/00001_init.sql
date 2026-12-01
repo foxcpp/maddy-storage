@@ -58,11 +58,41 @@ CREATE TABLE messages (
       created_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
       updated_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
       meta BLOB NOT NULL DEFAULT x'7b7d', -- {}
-      content BLOB NOT NULL DEFAULT x'7b7d'
+      content BLOB NOT NULL DEFAULT x'7b7d',
+
+    -- Denormalized copy of the root part envelope, extracted from content.
+    -- Searcher queries and sorts reference these columns directly instead of
+    -- calling json_extract(content, ...), which requires reading the blob.
+    --
+    -- These mirror json_extract's NULL-vs-value behaviour exactly: NULL means
+    -- the JSON path is absent (no envelope, or an empty address list), while an
+    -- empty string is a value that exists. The distinction is load-bearing --
+    -- the searcher orders these NULLS FIRST, so collapsing "" into NULL would
+    -- merge two sort groups.
+    --
+    -- envelope_date also keeps a zero date verbatim rather than dropping it:
+    -- the sent-date sort must order it first, as the JSON text did. Filters
+    -- NULLIF it away in favour of received_at.
+    envelope_date TIMESTAMP DEFAULT NULL,
+    from_addr TEXT DEFAULT NULL,
+    from_name TEXT DEFAULT NULL,
+    to_addr TEXT DEFAULT NULL,
+    to_name TEXT DEFAULT NULL,
+    cc_addr TEXT DEFAULT NULL
 ) WITHOUT ROWID;
 
 -- Covering index for metadata lookups that allows skipping reading large columns meta and content.
 CREATE INDEX messages_metadata_cover ON messages(id, modseq, total_size, updated_at);
+
+-- Lets a sent-date filtered query be answered from the index alone. Without
+-- it the planner still has to visit the messages row (and therefore the
+-- content blob page), which makes reading envelope_date no cheaper than the
+-- json_extract it replaced.
+CREATE INDEX messages_envelope_date ON messages(envelope_date);
+
+-- Sort keys for the envelope address fields. The searcher orders these with
+-- NULLS FIRST, which SQLite serves directly from an ASC index.
+CREATE INDEX messages_from_addr ON messages(from_addr);
 
 CREATE TABLE folder_entries (
     folder_id BLOB NOT NULL

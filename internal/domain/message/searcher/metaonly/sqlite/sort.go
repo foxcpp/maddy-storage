@@ -13,13 +13,10 @@ func orderBy(e j.Expression, reverse bool) j.OrderByClause {
 	return e.ASC()
 }
 
-// envelopeKey sorts by a JSON path in the message envelope, messages without
-// the value go first regardless of the direction.
-func envelopeKey(path string, reverse bool) j.OrderByClause {
-	return orderBy(
-		j.StringExp(j.Func("json_extract", table.Messages.Content, j.String("$.envelope."+path))),
-		reverse,
-	).NULLS_FIRST()
+// envelopeKey sorts by a denormalized envelope column, messages without the
+// value go first regardless of the direction.
+func envelopeKey(column j.Column, reverse bool) j.OrderByClause {
+	return orderBy(column, reverse).NULLS_FIRST()
 }
 
 func sortKeyAsOrderBy(key searcher.SortKey) j.OrderByClause {
@@ -27,21 +24,18 @@ func sortKeyAsOrderBy(key searcher.SortKey) j.OrderByClause {
 	case searcher.SortReceivedAt:
 		return orderBy(table.Messages.ReceivedAt, key.Reverse)
 	case searcher.SortCC:
-		return envelopeKey("cc[0].Address", key.Reverse)
+		return envelopeKey(table.Messages.CcAddr, key.Reverse)
 	case searcher.SortFrom:
-		return envelopeKey("from[0].Address", key.Reverse)
+		return envelopeKey(table.Messages.FromAddr, key.Reverse)
 	case searcher.SortTo:
-		return envelopeKey("to[0].Address", key.Reverse)
+		return envelopeKey(table.Messages.ToAddr, key.Reverse)
 	case searcher.SortDisplayFrom:
-		return envelopeKey("from[0].Name", key.Reverse)
+		return envelopeKey(table.Messages.FromName, key.Reverse)
 	case searcher.SortDisplayTo:
-		return envelopeKey("to[0].Name", key.Reverse)
+		return envelopeKey(table.Messages.ToName, key.Reverse)
 	case searcher.SortDate:
 		return orderBy(
-			j.COALESCE(
-				j.StringExp(j.Func("json_extract", table.Messages.Content, j.String("$.envelope.date"))),
-				table.Messages.ReceivedAt,
-			),
+			j.COALESCE(table.Messages.EnvelopeDate, table.Messages.ReceivedAt),
 			key.Reverse,
 		)
 	case searcher.SortSize:
