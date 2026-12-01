@@ -152,3 +152,6 @@ cmd/imapctl/imapctl
 cmd/imapd/imapd
 
 bin/
+
+# Agent worktrees
+/.worktrees/
