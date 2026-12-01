@@ -3,6 +3,8 @@ package messageusecase
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
@@ -20,7 +23,9 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func initMessageTestUsecase(t *testing.T) (Usecase, *storememory.Store, *account.Account) {
@@ -96,6 +101,70 @@ func createTestMessageRaw(t *testing.T, uc Usecase, acct *account.Account, raw s
 		return nil, err
 	}
 	return data.Msg, nil
+}
+
+var errTestUnlock = errors.New("test lock release failed")
+
+type failingReleaseLocker struct {
+	inner    *lockmemory.Locker
+	released []string
+}
+
+func (l *failingReleaseLocker) Lock(ctx context.Context, name string) (func() error, error) {
+	release, err := l.inner.Lock(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		l.released = append(l.released, name)
+		return errors.Join(release(), errTestUnlock)
+	}, nil
+}
+
+func TestMessage_ReleaseFailureAfterCommit(t *testing.T) {
+	for _, path := range []string{"folder", "direct repository"} {
+		t.Run(path, func(t *testing.T) {
+			uc, _, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+			locks := &failingReleaseLocker{inner: lockmemory.New()}
+			uc.blobLocker = locks
+			core, logs := observer.New(zap.ErrorLevel)
+			ctx := contextlib.WithLogger(context.Background(), zap.New(core))
+			raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000))
+
+			var msg *message.Msg
+			var err error
+			if path == "folder" {
+				var data *CreateData
+				data, err = uc.CreateMessage(ctx, acct.ID, "INBOX", time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+				require.NotNil(t, data)
+				msg = data.Msg
+			} else {
+				msg, err = uc.bufferStoreMessage(ctx, acct.ID, 0, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+			}
+			require.NotNil(t, msg)
+			stored, readErr := uc.repos.Message().GetByIDs(ctx, 0, message.PartialMsgFull, msg.ID)
+			require.NoError(t, readErr)
+			require.Len(t, stored, 1, "the message was already durably stored")
+			require.Len(t, locks.released, 2, "all acquired locks must be released")
+			require.NoError(t, err, "a release failure after commit must not cause a retry")
+			entries := logs.FilterMessage("failed to release blob locks after commit").All()
+			require.Len(t, entries, 1)
+			require.Contains(t, fmt.Sprint(entries[0].ContextMap()["error"]), errTestUnlock.Error())
+			require.Equal(t, msg.ID.String(), entries[0].ContextMap()["message_id"])
+		})
+	}
+}
+
+func TestMessage_ReleaseFailureDuringAbort(t *testing.T) {
+	uc, _, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	locks := &failingReleaseLocker{inner: lockmemory.New()}
+	uc.blobLocker = locks
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000))
+	prepared, err := uc.PrepareMessage(ctx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+	require.NoError(t, err)
+	require.ErrorIs(t, uc.RemoveDanglingParts(ctx, prepared), errTestUnlock)
+	require.Len(t, locks.released, 2, "abort must attempt every release")
 }
 
 func TestMessage_DisabledDeduplicationUsesGeneratedNames(t *testing.T) {

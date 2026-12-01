@@ -3,6 +3,8 @@ package delivery
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +25,9 @@ import (
 	"github.com/foxcpp/maddy-storage/tests/imap2/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 var testMessageNoCT = utils.CRLF(`From: User4 <user4@domain.org>
@@ -69,6 +73,72 @@ func initTestContainer(t *testing.T) (*Container, *storememory.Store) {
 	)
 
 	return c, blobStore
+}
+
+var errTestUnlock = errors.New("test lock release failed")
+
+type failingReleaseLocker struct {
+	inner    *lockmemory.Locker
+	released []string
+}
+
+func (l *failingReleaseLocker) Lock(ctx context.Context, name string) (func() error, error) {
+	release, err := l.inner.Lock(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		l.released = append(l.released, name)
+		return errors.Join(release(), errTestUnlock)
+	}, nil
+}
+
+func TestDelivery_ReleaseFailureAfterCommit(t *testing.T) {
+	ctx := context.Background()
+	blobs, temp := storememory.New(), storememory.New()
+	locks := &failingReleaseLocker{inner: lockmemory.New()}
+	db, repos := testrepos.Sqlite(t)
+	searcher := searchersqlcommon.New(db, searchersqlcommon.Cfg{})
+	accounts := accountusecase.NewAccount(accountusecase.Cfg{}, repos, accountusecase.StubAuth{})
+	msg, err := messageusecase.New(messageusecase.Config{Deduplicate: dedup.DefaultConfig(true)}, repos, searcher, blobs, temp, locks)
+	require.NoError(t, err)
+	core, logs := observer.New(zap.ErrorLevel)
+	c := NewContainer(Config{}, zap.New(core), accounts, folderusecase.New(repos, searcher), msg)
+	acct, err := accounts.Create(ctx, "recipient")
+	require.NoError(t, err)
+	d, err := c.StartDelivery(ctx, "release-failure")
+	require.NoError(t, err)
+	require.NoError(t, d.AddRcpt(ctx, "recipient", RcptOpts{}))
+	require.NoError(t, d.SelectFolders(ctx, folder.RoleInbox, nil))
+	raw := "Content-Type: multipart/mixed; boundary=x\r\n\r\n" +
+		"--x\r\nContent-Disposition: attachment\r\n\r\n" + strings.Repeat("a", 20000) + "\r\n" +
+		"--x\r\nContent-Disposition: attachment\r\n\r\n" + strings.Repeat("b", 20000) + "\r\n--x--\r\n"
+	require.NoError(t, d.PrepareBody(ctx, int64(len(raw)), strings.NewReader(raw)))
+	messageID := d.msg.Message.ID
+	commitErr := d.Commit(ctx)
+	info, err := c.msg.FetchFolderInfo(ctx, acct.ID, folder.FolderINBOX, messageusecase.InfoOpts{ReturnMaxUID: true, CountMsgs: true})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, info.Msgs, "the message was already durably delivered")
+	fetched, err := c.msg.Fetch(ctx, acct.ID, info.Folder.ID, folder.Range{Values: []uint32{info.MaxUID}}, 0, false, message.PartialMsgFull)
+	require.NoError(t, err)
+	require.Len(t, fetched, 1)
+	require.Equal(t, messageID, fetched[0].Msg.ID)
+	require.Len(t, locks.released, 2, "all acquired locks must be released")
+	require.NoError(t, commitErr, "a release failure after commit must not cause a retry")
+	require.NoError(t, d.Close(ctx))
+	entries := logs.FilterMessage("failed to release blob locks after commit").All()
+	require.Len(t, entries, 1)
+	require.Contains(t, fmt.Sprint(entries[0].ContextMap()["error"]), errTestUnlock.Error())
+	require.Equal(t, messageID.String(), entries[0].ContextMap()["message_id"])
+	require.Equal(t, "release-failure", entries[0].ContextMap()["delivery_id"])
+
+	aborted, err := c.StartDelivery(ctx, "abort-release-failure")
+	require.NoError(t, err)
+	require.NoError(t, aborted.AddRcpt(ctx, "recipient", RcptOpts{}))
+	require.NoError(t, aborted.PrepareBody(ctx, int64(len(raw)), strings.NewReader(raw)))
+	require.ErrorIs(t, aborted.Close(ctx), errTestUnlock, "abort cleanup must still report release failure")
+	require.Len(t, locks.released, 4, "abort must attempt every release")
+	require.NoError(t, aborted.Close(ctx))
 }
 
 func TestDelivery_PreparedGuardSurvivesPartialCommit(t *testing.T) {

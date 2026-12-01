@@ -314,5 +314,9 @@ func (d *Delivery) Commit(ctx context.Context) error {
 	}
 
 	d.committed = true
-	return d.msg.Release()
+	if err := d.msg.Release(); err != nil {
+		contextlib.Logger(ctx).Error("failed to release blob locks after commit",
+			zap.String("delivery_id", d.id), zap.Stringer("message_id", d.msg.Message.ID), zap.Error(err))
+	}
+	return nil
 }

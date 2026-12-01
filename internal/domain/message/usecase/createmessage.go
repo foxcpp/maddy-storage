@@ -110,7 +110,11 @@ func (uc *Usecase) CreateMessage(
 		return nil, fmt.Errorf("add message to folder: %w", err)
 	}
 
-	return createData, newMsg.Release()
+	if err := newMsg.Release(); err != nil {
+		contextlib.Logger(ctx).Error("failed to release blob locks after commit",
+			zap.Stringer("message_id", newMsg.Message.ID), zap.Stringer("account_id", accountID), zap.Error(err))
+	}
+	return createData, nil
 }
 
 // PrepareMessage saves parts without saving the message or initializing ModSeq.
@@ -367,7 +371,10 @@ func (uc *Usecase) bufferStoreMessage(ctx context.Context, accountID uuid.UUID, 
 		return nil, errors.Join(err, uc.RemoveDanglingParts(ctx, prepared))
 	}
 
-	return msg, prepared.Release()
+	if err := prepared.Release(); err != nil {
+		log.Error("failed to release blob locks after commit", zap.Stringer("account_id", accountID), zap.Error(err))
+	}
+	return msg, nil
 }
 
 func (uc *partStager) storeRawPart(
