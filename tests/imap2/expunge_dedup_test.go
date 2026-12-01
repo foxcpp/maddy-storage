@@ -417,6 +417,13 @@ func (m probedMessageRepo) OrphanExternalIDs(ctx context.Context, olderThan time
 	return m.Repo.OrphanExternalIDs(ctx, olderThan, limit)
 }
 
+func (m probedMessageRepo) ClaimExpiredOrphanExternalIDs(ctx context.Context, ids []string, olderThan time.Time) ([]string, error) {
+	if m.threshold != nil {
+		olderThan = m.threshold(olderThan)
+	}
+	return m.Repo.ClaimExpiredOrphanExternalIDs(ctx, ids, olderThan)
+}
+
 // dedupAttachmentRaw builds a multipart message with one 20 KiB attachment,
 // which is above the deduplication size threshold and explicitly listed as an
 // attachment, so it would be deduplicated if the feature were enabled.

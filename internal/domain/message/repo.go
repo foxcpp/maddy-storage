@@ -36,6 +36,10 @@ type Repo interface {
 	// ownership rather than a read followed by a write.
 	ClaimUnreferencedExternalIDs(ctx context.Context, ids []string) ([]string, error)
 
+	// ClaimExpiredOrphanExternalIDs atomically claims only zero-reference rows
+	// whose non-null tombstone timestamp is at or before olderThan.
+	ClaimExpiredOrphanExternalIDs(ctx context.Context, ids []string, olderThan time.Time) ([]string, error)
+
 	// OrphanExternalIDs returns tombstoned ids (copies = 0) whose grace period
 	// started before olderThan, up to limit.
 	OrphanExternalIDs(ctx context.Context, olderThan time.Time, limit int) ([]string, error)

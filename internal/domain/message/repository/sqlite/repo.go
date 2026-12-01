@@ -498,15 +498,28 @@ func (r repo) TouchMsgs(ctx context.Context, ids []uuid.UUID, newModSeq folder.M
 
 func (r repo) ClaimUnreferencedExternalIDs(ctx context.Context, ids []string) ([]string, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.ClaimUnreferencedExternalIDs").End()
+	return r.claimExternalIDs(ctx, ids, nil)
+}
 
+func (r repo) ClaimExpiredOrphanExternalIDs(ctx context.Context, ids []string, olderThan time.Time) ([]string, error) {
+	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.ClaimExpiredOrphanExternalIDs").End()
+	return r.claimExternalIDs(ctx, ids, &olderThan)
+}
+
+func (r repo) claimExternalIDs(ctx context.Context, ids []string, olderThan *time.Time) ([]string, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 
 	var dtos []model.MessagesExternalIDCounters
+	condition := table.MessagesExternalIDCounters.ExternalID.IN(sqlite.StringValues(ids)...).
+		AND(table.MessagesExternalIDCounters.Copies.EQ(j.Int(0)))
+	if olderThan != nil {
+		condition = condition.AND(table.MessagesExternalIDCounters.PendingSince.IS_NOT_NULL()).
+			AND(table.MessagesExternalIDCounters.PendingSince.LT_EQ(j.Int(olderThan.Unix())))
+	}
 	stmt := table.MessagesExternalIDCounters.DELETE().
-		WHERE(table.MessagesExternalIDCounters.ExternalID.IN(sqlite.StringValues(ids)...).
-			AND(table.MessagesExternalIDCounters.Copies.EQ(j.Int(0)))).
+		WHERE(condition).
 		RETURNING(table.MessagesExternalIDCounters.ExternalID)
 	if err := r.executor.Query(ctx, stmt, &dtos); err != nil {
 		return nil, storeerrors.InternalError{Reason: fmt.Errorf("claim external ids: %w", err)}

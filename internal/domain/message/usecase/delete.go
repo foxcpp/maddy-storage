@@ -46,19 +46,22 @@ const reclaimBatchSize = 1000
 // and unlink, serializing reclamation against writers publishing references.
 //
 // gracePeriod is how long a tombstone must have existed before it is eligible; it
-// matches the retention CleanDeleted already uses.
+// matches the retention CleanDeleted already uses. Cancellation during unlink
+// is returned, although the preceding committed claim cannot be rolled back and
+// the file may remain without a tombstone.
 func (uc *Usecase) ReclaimOrphanBlobs(ctx context.Context, gracePeriod time.Duration) error {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.ReclaimOrphanBlobs").End()
 
 	log := contextlib.Logger(ctx)
 
-	ids, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(-gracePeriod), reclaimBatchSize)
+	cutoff := time.Now().Add(-gracePeriod)
+	ids, err := uc.repos.Message().OrphanExternalIDs(ctx, cutoff, reclaimBatchSize)
 	if err != nil {
 		return fmt.Errorf("fetch orphan blobs: %w", err)
 	}
 	claimed, removed := 0, 0
 	for _, id := range ids {
-		wasClaimed, wasRemoved, err := uc.reclaimOrphanBlob(ctx, id)
+		wasClaimed, wasRemoved, err := uc.reclaimOrphanBlob(ctx, id, cutoff)
 		if err != nil {
 			return err
 		}
@@ -75,7 +78,7 @@ func (uc *Usecase) ReclaimOrphanBlobs(ctx context.Context, gracePeriod time.Dura
 	return nil
 }
 
-func (uc *Usecase) reclaimOrphanBlob(ctx context.Context, id string) (claimed, removed bool, err error) {
+func (uc *Usecase) reclaimOrphanBlob(ctx context.Context, id string, cutoff time.Time) (claimed, removed bool, err error) {
 	release, err := uc.blobLocker.Lock(ctx, id)
 	if err != nil {
 		return false, false, fmt.Errorf("lock blob %s: %w", id, err)
@@ -85,7 +88,7 @@ func (uc *Usecase) reclaimOrphanBlob(ctx context.Context, id string) (claimed, r
 	var ids []string
 	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
 		var claimErr error
-		ids, claimErr = repos.Message().ClaimUnreferencedExternalIDs(ctx, []string{id})
+		ids, claimErr = repos.Message().ClaimExpiredOrphanExternalIDs(ctx, []string{id}, cutoff)
 		if claimErr != nil {
 			return fmt.Errorf("claim orphan blobs: %w", claimErr)
 		}
@@ -103,7 +106,9 @@ func (uc *Usecase) reclaimOrphanBlob(ctx context.Context, id string) (claimed, r
 	if !claimed {
 		return false, false, nil
 	}
-	if deleteErr := uc.blobStore.Delete(ctx, id); deleteErr != nil && !blob.IsNotFound(deleteErr) {
+	if deleteErr := uc.blobStore.Delete(ctx, id); errors.Is(deleteErr, context.Canceled) || errors.Is(deleteErr, context.DeadlineExceeded) {
+		return true, false, fmt.Errorf("delete orphan blob %s: %w", id, deleteErr)
+	} else if deleteErr != nil && !blob.IsNotFound(deleteErr) {
 		contextlib.Logger(ctx).Error("failed to delete orphan blob", zap.String("external_id", id), zap.Error(deleteErr))
 		return true, false, nil
 	}

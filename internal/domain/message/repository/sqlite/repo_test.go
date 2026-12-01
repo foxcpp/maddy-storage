@@ -486,6 +486,37 @@ func TestMessage_ClaimUnreferencedExternalIDsNoIDs(t *testing.T) {
 	require.Empty(t, got)
 }
 
+func TestMessage_ClaimExpiredOrphanExternalIDs(t *testing.T) {
+	f := newFixture(t)
+	cutoff := time.Unix(1700000000, 0)
+	for _, id := range []string{"old", "boundary", "fresh"} {
+		require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, id))
+	}
+	for id, stamp := range map[string]int64{"old": cutoff.Unix() - 1, "boundary": cutoff.Unix(), "fresh": cutoff.Unix() + 1} {
+		_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.UPDATE().
+			SET(table.MessagesExternalIDCounters.PendingSince.SET(j.Int(stamp))).
+			WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))))
+		require.NoError(t, err)
+	}
+	_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.INSERT(
+		table.MessagesExternalIDCounters.ExternalID,
+		table.MessagesExternalIDCounters.Copies,
+	).VALUES("unstamped", 0))
+	require.NoError(t, err)
+	f.storeExternal("referenced")
+
+	ids := []string{"old", "boundary", "fresh", "unstamped", "referenced", "missing"}
+	claimed, err := f.repo.ClaimExpiredOrphanExternalIDs(f.ctx, ids, cutoff)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"old", "boundary"}, claimed)
+	claimed, err = f.repo.ClaimExpiredOrphanExternalIDs(f.ctx, ids, cutoff.Add(time.Second))
+	require.NoError(t, err)
+	require.Equal(t, []string{"fresh"}, claimed)
+	claimed, err = f.repo.ClaimExpiredOrphanExternalIDs(f.ctx, nil, cutoff)
+	require.NoError(t, err)
+	require.Empty(t, claimed)
+}
+
 func TestMessage_ClaimAfterDeleteFiresTriggers(t *testing.T) {
 	f := newFixture(t)
 	msgID := f.storeExternal("gen-1")
