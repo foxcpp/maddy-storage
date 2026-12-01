@@ -331,3 +331,172 @@ func TestCleanDeletedKeepsBlobSharedWithSurvivingMessage(t *testing.T) {
 	require.Contains(t, writePartBody(t, uc, reloaded, externalPart(t, reloaded).Path), body,
 		"the surviving message must still read the shared blob back")
 }
+
+func TestCleanDeletedPreservesOtherEntriesUntilTheirRetentionExpires(t *testing.T) {
+	env := newDedupEnv(t)
+	uc := env.usecase(dedup.DefaultConfig(true))
+	owner := env.newAccount("owner")
+	other := env.newAccount("other")
+	body := strings.Repeat("r", 20000)
+	msg := createTestMessageWithAttachment(t, uc, owner, "a.txt", body)
+	id := externalPart(t, msg).ExternalBlobID
+	source, err := env.container.Folder().GetByPath(env.ctx, owner.ID, folder.FolderINBOX)
+	require.NoError(t, err)
+	otherInbox, err := env.container.Folder().GetByPath(env.ctx, other.ID, folder.FolderINBOX)
+	require.NoError(t, err)
+	fresh, err := env.folders().Create(env.ctx, owner.ID, "fresh", folder.RoleNone, false)
+	require.NoError(t, err)
+	for _, target := range []*folder.Folder{otherInbox, fresh} {
+		uids, err := env.container.IMAPFolder().NextUID(env.ctx, target.ID, 1)
+		require.NoError(t, err)
+		require.NoError(t, env.container.Folder().CreateEntry(env.ctx, folder.NewEntry(target.ID, msg.ID, uids[0], msg.ModSeq, time.Now())))
+	}
+	_, err = uc.DeleteByIDs(env.ctx, owner.ID, source.ID, []uuid.UUID{msg.ID})
+	require.NoError(t, err)
+	expireEntry(t, env, source.ID, msg.ID)
+	_, err = uc.DeleteByIDs(env.ctx, owner.ID, fresh.ID, []uuid.UUID{msg.ID})
+	require.NoError(t, err)
+	require.NoError(t, uc.CleanDeleted(env.ctx, owner.ID, source.ID))
+	require.NoError(t, uc.CleanDeleted(env.ctx, owner.ID, source.ID))
+	processed, err := env.container.Folder().DeletedEntries(env.ctx, source.ID, time.Now(), 100)
+	require.NoError(t, err)
+	require.Empty(t, processed, "expired entry must make progress")
+	freshEntries, err := env.container.Folder().DeletedEntries(env.ctx, fresh.ID, time.Now().Add(time.Hour), 100)
+	require.NoError(t, err)
+	require.Len(t, freshEntries, 1, "unexpired deletion must stay attached")
+	require.Equal(t, msg.ID, freshEntries[0].MsgID)
+	require.NotEmpty(t, readBlob(t, env.blobs, id))
+	retained := reloadMessage(t, uc, msg.ID)
+	require.Contains(t, writePartBody(t, uc, retained, externalPart(t, retained).Path), body,
+		"the retained message's parts must stay intact while an unexpired entry references it")
+
+	_, err = uc.DeleteByIDs(env.ctx, other.ID, otherInbox.ID, []uuid.UUID{msg.ID})
+	require.NoError(t, err)
+	expireEntry(t, env, otherInbox.ID, msg.ID)
+	require.NoError(t, uc.CleanDeleted(env.ctx, other.ID, otherInbox.ID))
+	require.NotEmpty(t, readBlob(t, env.blobs, id), "unexpired deleted entry still retains the message")
+
+	expireEntry(t, env, fresh.ID, msg.ID)
+	require.NoError(t, uc.CleanDeleted(env.ctx, owner.ID, fresh.ID))
+	_, err = env.blobs.Open(env.ctx, id)
+	require.ErrorIs(t, err, blob.ErrNotFound, "the final expired reference releases the blob")
+}
+
+// TestCleanDeletedPurgesEntryWithNulledMessage covers the pre-existing cascade
+// damage: deleting a message while a folder entry still references it sets
+// folder_entries.message_id to NULL. Such expired rows must still be purged,
+// otherwise DeletedEntries returns them forever and the sweep never progresses.
+func TestCleanDeletedPurgesEntryWithNulledMessage(t *testing.T) {
+	env := newDedupEnv(t)
+	uc := env.usecase(dedup.DefaultConfig(false))
+	acct := env.newAccount("nulled_entry")
+	body := strings.Repeat("n", 20000)
+	msg := createTestMessageWithAttachment(t, uc, acct, "a.txt", body)
+	inbox, err := env.container.Folder().GetByPath(env.ctx, acct.ID, folder.FolderINBOX)
+	require.NoError(t, err)
+	ents, err := env.container.Folder().GetEntryByIDs(env.ctx, inbox.ID, []uuid.UUID{msg.ID})
+	require.NoError(t, err)
+	require.Len(t, ents, 1)
+	_, err = uc.DeleteByIDs(env.ctx, acct.ID, inbox.ID, []uuid.UUID{msg.ID})
+	require.NoError(t, err)
+
+	// Reproduce the pre-existing damage directly: the ON DELETE SET NULL foreign
+	// key clears message_id while the entry survives.
+	_, err = env.db.Exec(env.ctx, table.Messages.DELETE().
+		WHERE(table.Messages.ID.EQ(sqlite.ULID(msg.ID))))
+	require.NoError(t, err)
+	got, err := env.container.Folder().GetEntryByIDs(env.ctx, inbox.ID, []uuid.UUID{msg.ID})
+	require.NoError(t, err)
+	require.Empty(t, got, "precondition: the entry no longer has a message")
+
+	_, err = env.db.Exec(env.ctx, table.FolderEntries.UPDATE().
+		SET(table.FolderEntries.DeletedAt.SET(j.Int64(time.Now().Add(-2*time.Hour).UnixMilli()))).
+		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(inbox.ID)).
+			AND(table.FolderEntries.UID.EQ(j.Int(int64(ents[0].IMAPUID))))))
+	require.NoError(t, err)
+	requireEntryExpiredWithoutMessage(t, env, inbox.ID)
+
+	require.NoError(t, uc.CleanDeleted(env.ctx, acct.ID, inbox.ID))
+
+	for i := 0; i < 2; i++ {
+		left, err := env.container.Folder().DeletedEntries(env.ctx, inbox.ID, time.Now(), 100)
+		require.NoError(t, err)
+		require.Empty(t, left, "a permanently deleted entry must not be selected again")
+		require.NoError(t, uc.CleanDeleted(env.ctx, acct.ID, inbox.ID))
+	}
+}
+
+// requireEntryExpiredWithoutMessage is requireEntryExpired for an entry whose
+// message reference was already cleared, so only its folder and UID remain.
+func requireEntryExpiredWithoutMessage(t *testing.T, env *dedupEnv, folderID uuid.UUID) {
+	t.Helper()
+
+	ents, err := env.container.Folder().DeletedEntries(env.ctx, folderID, time.Now().Add(-time.Hour), 100)
+	require.NoError(t, err)
+	require.Len(t, ents, 1, "precondition: the backdated entry must be past the retention period")
+	require.Equal(t, uuid.UUID{}, ents[0].MsgID)
+}
+
+// adoptAfterSelection wraps the container and inserts a real folder entry for
+// msgID after DanglingMsgIDs has already selected the message, so the delete
+// that follows must re-check the reference rather than trust the selection.
+type adoptAfterSelection struct {
+	repos.Container
+	entry folder.Entry
+	once  bool
+}
+
+func (r *adoptAfterSelection) Message() message.Repo {
+	return adoptAfterSelectionMessage{Repo: r.Container.Message(), outer: r}
+}
+
+type adoptAfterSelectionMessage struct {
+	message.Repo
+	outer *adoptAfterSelection
+}
+
+func (r adoptAfterSelectionMessage) DanglingMsgIDs(ctx context.Context, limit int) ([]uuid.UUID, error) {
+	ids, err := r.Repo.DanglingMsgIDs(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	if !r.outer.once {
+		r.outer.once = true
+		if err := r.outer.Container.Folder().CreateEntry(ctx, r.outer.entry); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
+// TestCleanDanglingMessagesOnlyDeletesUnreferenced covers the dangling cleanup
+// entry point: a message with no folder entry is removed with its blob, while a
+// message that gained an entry after selection survives with its blob.
+func TestCleanDanglingMessagesOnlyDeletesUnreferenced(t *testing.T) {
+	env := newDedupEnv(t)
+	uc := env.usecase(dedup.DefaultConfig(false))
+	acct := env.newAccount("dangling_conditional")
+	inbox, err := env.container.Folder().GetByPath(env.ctx, acct.ID, folder.FolderINBOX)
+	require.NoError(t, err)
+
+	dangling := prepareDanglingMessage(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("d", 20000)))
+	danglingID := externalPart(t, dangling).ExternalBlobID
+	adopted := prepareDanglingMessage(t, uc, acct, attachmentMessageRaw("b.txt", strings.Repeat("e", 20000)))
+	adoptedID := externalPart(t, adopted).ExternalBlobID
+	uids, err := env.container.IMAPFolder().NextUID(env.ctx, inbox.ID, 1)
+	require.NoError(t, err)
+	uc.repos = &adoptAfterSelection{
+		Container: env.container,
+		entry:     folder.NewEntry(inbox.ID, adopted.ID, uids[0], adopted.ModSeq, time.Now()),
+	}
+
+	require.NoError(t, uc.CleanDanglingMessages(env.ctx))
+
+	requireMessageGone(t, env, dangling.ID)
+	_, err = env.blobs.Open(env.ctx, danglingID)
+	require.ErrorIs(t, err, blob.ErrNotFound, "a dangling message's blob must be released")
+	require.Contains(t, writePartBody(t, uc, reloadMessage(t, uc, adopted.ID), externalPart(t, adopted).Path),
+		strings.Repeat("e", 20000), "a message that gained an entry must survive")
+	_, err = env.blobs.Open(env.ctx, adoptedID)
+	require.NoError(t, err, "a referenced message's blob must survive")
+}

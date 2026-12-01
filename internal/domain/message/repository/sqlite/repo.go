@@ -250,20 +250,39 @@ func (r repo) addFlags(ctx context.Context, flags []model.MessageFlags) (bool, e
 	return n > 0, nil
 }
 
-func (r repo) DeleteByID(ctx context.Context, ids ...uuid.UUID) error {
-	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.DeleteByID").End()
+// DeleteUnreferencedByIDs deletes the messages among ids that no folder entry
+// references and returns their IDs. The reference check and the delete are one
+// statement, so a folder entry created concurrently either keeps the message or
+// is already visible here; message_id is never set to NULL by this path.
+func (r repo) DeleteUnreferencedByIDs(ctx context.Context, ids ...uuid.UUID) ([]uuid.UUID, error) {
+	defer trace.StartRegion(ctx, "maddy-storage/message.repository.sqlite.DeleteUnreferencedByIDs").End()
 
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 
-	stmt := table.Messages.DELETE().WHERE(table.Messages.ID.IN(sqlite.ULIDList(ids)...))
-	if _, err := r.executor.Exec(ctx, stmt); err != nil {
-		// TODO: Foreign key constraints, etc.
-		return storeerrors.InternalError{Reason: fmt.Errorf("delete msg: %w", err)}
+	var dtos []model.Messages
+	stmt := table.Messages.DELETE().
+		WHERE(table.Messages.ID.IN(sqlite.ULIDList(ids)...).
+			AND(j.NOT(j.EXISTS(
+				j.SELECT(j.Int(1)).
+					FROM(table.FolderEntries).
+					WHERE(table.FolderEntries.MessageID.EQ(table.Messages.ID)),
+			)))).
+		RETURNING(table.Messages.ID)
+	if err := r.executor.Query(ctx, stmt, &dtos); err != nil {
+		return nil, storeerrors.InternalError{Reason: fmt.Errorf("delete unreferenced msg: %w", err)}
 	}
 
-	return nil
+	deleted := make([]uuid.UUID, len(dtos))
+	for i, d := range dtos {
+		id, err := sqlite.UUIDFromBlob(d.ID)
+		if err != nil {
+			return nil, storeerrors.InternalError{Reason: err}
+		}
+		deleted[i] = id
+	}
+	return deleted, nil
 }
 
 // lockMsgs sets newModSeq for messages having modseq <= modSeqLe and returns

@@ -58,11 +58,6 @@ func (uc *Usecase) Copy(ctx context.Context, accountID uuid.UUID, ids folder.Ran
 		msgIDs = append(msgIDs, sourceEntry.MsgID)
 	}
 
-	msgs, err := uc.repos.Message().GetByIDs(ctx, 0, message.PartialMsgFull, msgIDs...)
-	if err != nil {
-		return nil, err
-	}
-
 	copyData := &CopyData{
 		Source:     sourceFolder,
 		Target:     targetFolder,
@@ -80,7 +75,13 @@ func (uc *Usecase) Copy(ctx context.Context, accountID uuid.UUID, ids folder.Ran
 		}
 		copyData.ModSeq = copyModSeq
 
-		// CONSISTENCY: Some messages might be gone at this point, will skip later.
+		// Read source parts inside the write transaction: cleanup cannot delete
+		// the source between this read and committing the new references.
+		msgs, err := repos.Message().GetByIDs(ctx, 0, message.PartialMsgFull, msgIDs...)
+		if err != nil {
+			return fmt.Errorf("fetch source messages: %w", err)
+		}
+		// Some messages might already have been deleted; skip them below.
 		oldToNewMsgID := make(map[uuid.UUID]uuid.UUID, len(msgs))
 		for i, msg := range msgs {
 			oldID := msg.ID
@@ -107,14 +108,11 @@ func (uc *Usecase) Copy(ctx context.Context, accountID uuid.UUID, ids folder.Ran
 			}
 			targetEntries = append(targetEntries,
 				folder.NewEntry(targetFolder.ID, newMsgID, targetUIDs[i], copyModSeq, time.Now()))
-			sourceToTargetEnt[e.MsgID] = &targetEntries[i]
+			sourceToTargetEnt[e.MsgID] = &targetEntries[len(targetEntries)-1]
 		}
 
 		log.Debug("created target entries", zap.Stringers("entries", targetEntries))
 
-		// CONSISTENCY: Might create dangling messages if next operation fails, will be GC'ed later.
-		// TODO: Might create messages that include missing external parts. Need to figure out
-		// a way to defend against it.
 		// 3. Message.Create
 		if err := repos.Message().Create(ctx, msgs...); err != nil {
 			return err
@@ -147,6 +145,7 @@ func (uc *Usecase) Copy(ctx context.Context, accountID uuid.UUID, ids folder.Ran
 			if !ok {
 				continue
 			}
+			copyData.SourceEntries = append(copyData.SourceEntries, entry)
 			copyData.TargetEntries = append(copyData.TargetEntries, *targetEnt)
 		}
 	}

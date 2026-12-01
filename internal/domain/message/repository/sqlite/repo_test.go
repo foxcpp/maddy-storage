@@ -267,14 +267,16 @@ func TestMessage_GetByIDs(t *testing.T) {
 	})
 }
 
-func TestMessage_DeleteByID(t *testing.T) {
+func TestMessage_DeleteUnreferencedByIDsCascades(t *testing.T) {
 	f := newFixture(t)
 
 	a := f.store(withFlags("a"))
 	b := f.store()
 	keep := f.store(withFlags("keep"))
 
-	require.NoError(t, f.repo.DeleteByID(f.ctx, a.ID, b.ID))
+	deleted, err := f.repo.DeleteUnreferencedByIDs(f.ctx, a.ID, b.ID)
+	require.NoError(t, err)
+	require.Len(t, deleted, 2)
 
 	got, err := f.repo.GetByIDs(f.ctx, 0, message.PartialMsgFull, a.ID, b.ID, keep.ID)
 	require.NoError(t, err)
@@ -283,15 +285,66 @@ func TestMessage_DeleteByID(t *testing.T) {
 	var flags []model.MessageFlags
 	require.NoError(t, f.db.Query(f.ctx, table.MessageFlags.SELECT(table.MessageFlags.AllColumns), &flags))
 	require.Len(t, flags, 1, "flags of deleted messages must be cascaded")
+
+	none, err := f.repo.DeleteUnreferencedByIDs(f.ctx)
+	require.NoError(t, err)
+	require.Empty(t, none)
+	f.get(keep.ID)
 }
 
-func TestMessage_DeleteByIDNoIDs(t *testing.T) {
+// TestMessage_DeleteUnreferencedByIDs covers the ownership decision cleanup
+// makes: a message is deleted only when no folder entry still references it, and
+// the ids actually removed are reported so only their blobs may be reclaimed.
+func TestMessage_DeleteUnreferencedByIDs(t *testing.T) {
 	f := newFixture(t)
 
-	m := f.store()
+	fldID := insertFolder(t, f)
+	referenced := f.store(withParts(externalPart(0, message.Path{1}, "keep")))
+	orphan := f.store(withParts(externalPart(0, message.Path{1}, "free")))
+	insertEntry(t, f, fldID, referenced.ID, 1)
 
-	require.NoError(t, f.repo.DeleteByID(f.ctx))
-	f.get(m.ID)
+	deleted, err := f.repo.DeleteUnreferencedByIDs(f.ctx, referenced.ID, orphan.ID)
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{orphan.ID}, deleted,
+		"a referenced message must not be deleted or reported")
+
+	got, err := f.repo.GetByIDs(f.ctx, 0, message.PartialMsgFull, referenced.ID, orphan.ID)
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{referenced.ID}, ids(got))
+
+	// The decrement trigger fired only for the deleted message, so only its
+	// blob may be reclaimed.
+	claimed, err := f.repo.ClaimUnreferencedExternalIDs(f.ctx, []string{"keep", "free"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"free"}, claimed)
+
+	empty, err := f.repo.DeleteUnreferencedByIDs(f.ctx)
+	require.NoError(t, err)
+	require.Empty(t, empty)
+}
+
+// TestMessage_DeleteUnreferencedByIDsSoftDeletedEntryPinsMessage verifies that
+// an unexpired soft-deleted entry still pins its message. Cleanup purges expired
+// entries in the same transaction before deciding ownership, so only entries
+// that were just removed stop pinning.
+func TestMessage_DeleteUnreferencedByIDsSoftDeletedEntryPinsMessage(t *testing.T) {
+	f := newFixture(t)
+
+	fldID := insertFolder(t, f)
+	msg := f.store()
+	insertEntry(t, f, fldID, msg.ID, 1)
+	_, err := f.db.Exec(f.ctx, table.FolderEntries.UPDATE().
+		SET(table.FolderEntries.DeletedAt.SET(j.Int64(time.Now().UnixMilli()))).
+		WHERE(table.FolderEntries.MessageID.EQ(j.Blob(msg.ID[:]))))
+	require.NoError(t, err)
+
+	deleted, err := f.repo.DeleteUnreferencedByIDs(f.ctx, msg.ID)
+	require.NoError(t, err)
+	require.Empty(t, deleted, "a soft-deleted entry still references its message")
+
+	var entries []model.FolderEntries
+	require.NoError(t, f.db.Query(f.ctx, table.FolderEntries.SELECT(table.FolderEntries.AllColumns), &entries))
+	require.Len(t, entries, 1, "the message must not be deleted behind a remaining entry")
 }
 
 func TestMessage_AddFlags(t *testing.T) {
@@ -569,7 +622,8 @@ func TestMessage_ClaimRetainsSameSecondRefreshedTombstone(t *testing.T) {
 	require.Equal(t, []string{id}, selected)
 
 	msgID := f.storeExternal(id)
-	require.NoError(t, f.repo.DeleteByID(f.ctx, msgID))
+	_, err = f.repo.DeleteUnreferencedByIDs(f.ctx, msgID)
+	require.NoError(t, err)
 	var row model.MessagesExternalIDCounters
 	err = f.db.Query(f.ctx, j.SELECT(table.MessagesExternalIDCounters.AllColumns).
 		FROM(table.MessagesExternalIDCounters).
@@ -588,7 +642,7 @@ func TestMessage_ClaimAfterDeleteFiresTriggers(t *testing.T) {
 
 	err := f.db.Tx(f.ctx, false, func(tx sqlcommon.Tx) error {
 		repo := messagesqlite.NewTx(tx)
-		if err := repo.DeleteByID(f.ctx, msgID); err != nil {
+		if _, err := repo.DeleteUnreferencedByIDs(f.ctx, msgID); err != nil {
 			return err
 		}
 		claimed, err := repo.ClaimUnreferencedExternalIDs(f.ctx, []string{"gen-1"})
@@ -663,7 +717,8 @@ func TestMessage_DeleteStampsPendingSince(t *testing.T) {
 	f := newFixture(t)
 	msgID := f.storeExternal("gen-2")
 
-	require.NoError(t, f.repo.DeleteByID(f.ctx, msgID))
+	_, err := f.repo.DeleteUnreferencedByIDs(f.ctx, msgID)
+	require.NoError(t, err)
 
 	// The decrement trigger starts the grace period, so a cutoff before now must
 	// not see the row. Without a stamp the row would be reclaimed without ever
@@ -715,7 +770,8 @@ func TestMessage_OrphanExternalIDsIncludesPriorSecond(t *testing.T) {
 	f := newFixture(t)
 	msgID := f.storeExternal("gen-3")
 
-	require.NoError(t, f.repo.DeleteByID(f.ctx, msgID))
+	_, err := f.repo.DeleteUnreferencedByIDs(f.ctx, msgID)
+	require.NoError(t, err)
 
 	// A cutoff at the next second includes the current second's stamp.
 	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(time.Second), 10)

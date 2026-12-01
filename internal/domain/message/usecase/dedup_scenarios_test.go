@@ -469,10 +469,11 @@ func TestDedup_SameAttachmentInTwoAccounts(t *testing.T) {
 	content := readBlob(t, env.blobs, primaryPart.ExternalBlobID)
 
 	// Release the first account's message through the same path deletion uses.
-	require.NoError(t, uc.deleteMessagesWithBlobs(env.ctx,
-		[]uuid.UUID{primaryMsg.ID}, []string{primaryPart.ExternalBlobID}))
+	deleted, _, _, err := uc.deleteMessagesWithBlobs(env.ctx, []uuid.UUID{primaryMsg.ID})
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{primaryMsg.ID}, deleted)
 
-	_, err := env.blobs.Open(env.ctx, secondaryPart.ExternalBlobID)
+	_, err = env.blobs.Open(env.ctx, secondaryPart.ExternalBlobID)
 	require.NoError(t, err,
 		"deleting one account's message must not release a blob another account references")
 	require.Equal(t, content, readBlob(t, env.blobs, secondaryPart.ExternalBlobID))

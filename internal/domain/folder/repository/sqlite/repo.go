@@ -859,6 +859,36 @@ func (r repo) DeletedEntries(ctx context.Context, folderID uuid.UUID, deletedLt 
 	return entriesAsModels(rows)
 }
 
+// PurgeDeletedEntries permanently removes the tombstones of the given UIDs that
+// are still deleted and older than deletedLt. The cutoff guards against removing
+// an entry that was re-created and deleted again after the caller inspected it,
+// which would drop a message reference the caller never saw.
+func (r repo) PurgeDeletedEntries(ctx context.Context, folderID uuid.UUID, uids []uint32, deletedLt time.Time) ([]folder.Entry, error) {
+	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.PurgeDeletedEntries").End()
+
+	if len(uids) == 0 {
+		return []folder.Entry{}, nil
+	}
+
+	uidExprs := make([]j.Expression, len(uids))
+	for i, uid := range uids {
+		uidExprs[i] = j.Int(int64(uid))
+	}
+
+	var rows []entryRow
+	stmt := table.FolderEntries.DELETE().
+		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)).
+			AND(table.FolderEntries.UID.IN(uidExprs...)).
+			AND(table.FolderEntries.DeletedAt.IS_NOT_NULL()).
+			AND(table.FolderEntries.DeletedAt.LT(j.Int64(deletedLt.UnixMilli())))).
+		RETURNING(table.FolderEntries.AllColumns)
+	if err := r.executor.Query(ctx, stmt, &rows); err != nil {
+		return nil, err
+	}
+
+	return entriesAsModels(rows)
+}
+
 func (r repo) TouchEntries(ctx context.Context, folderID uuid.UUID, ids []uuid.UUID, modSeq folder.ModSeq) (map[uuid.UUID]folder.ModSeq, error) {
 	resMap := make(map[uuid.UUID]folder.ModSeq, len(ids))
 	if len(ids) == 0 {

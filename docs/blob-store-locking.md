@@ -7,13 +7,38 @@ Writers hold those locks through reference commits; the orphan sweeper holds one
 through its claim and unlink. Lock acquisition errors fail the operation rather
 than allowing it to proceed without the lock.
 
-**Current limitation:** message cleanup (`CleanDeleted` and
-`CleanDanglingMessages`) also claims and deletes blobs, but its
-`deleteMessagesWithBlobs` path does not acquire these locks. It can therefore
-race a concurrent deduplicated write even when all processes use the same lock
-directory. Do not rely on the locking protocol as a complete protection against
-concurrent cleanup until that path is made lock-aware. Disabling deduplication
-for new writes does not remove existing deduplicated blobs.
+Message cleanup (`CleanDeleted`, reached through EXPUNGE, and
+`CleanDanglingMessages`) follows the same protocol. It first commits message
+deletion, leaving the reference counters as tombstones, and only then locks each
+distinct external name, claims it with a single conditional delete that requires
+`copies = 0`, and unlinks the file while still holding that lock. A concurrent
+writer that adopts the name after the claim sees no counter row to adopt, and one
+that adopted it earlier keeps `copies > 0`, so the claim matches nothing. Neither
+case unlinks a blob a committed message still references.
+
+## What cleanup can and cannot guarantee
+
+- Cleanup deletes a message only when no `folder_entries` row references it.
+  Expiring one folder's soft-deleted entry never removes a message still used by
+  another folder or account, so `MOVE` and `COPY` results survive the expiry of
+  their source entry.
+- Expiring entries and message ownership are decided in one write transaction:
+  the expired tombstones are purged and only then are unreferenced messages
+  deleted. Rows whose `message_id` was already cleared by earlier damage are
+  still purged, so a sweep always makes progress.
+- Blob reclamation covers only the parts of messages that transaction actually
+  deleted. A message kept alive by another entry keeps its blob.
+- The claim is committed before the unlink. If the process dies between the two,
+  or the unlink itself fails and restoring the tombstone also fails, the file
+  can remain on disk with no counter row. It is then untracked: no later sweep
+  will find it. Monitor reclamation errors; a committed claim is not a guarantee
+  that the file was removed.
+- Cleanup also cannot undo a successful unlink. If another message's reference
+  to the same blob existed but was not visible to the conditional claim — for
+  example because a writer published a reference without taking the lock — the
+  file is gone while the reference remains. Correctness relies on every writer
+  taking the locks described here.
+
 
 ## Configuration and deployment
 
@@ -73,8 +98,10 @@ inodes and defeat mutual exclusion. Clean up lock files only after *all* writers
 reclaimers, and other participating processes have stopped; do not restart them
 until cleanup is complete.
 
-The IMAP orphan sweep uses a one-hour grace period. SQLite tombstones have
-one-second precision, so positive grace periods can be extended by up to one
-second; actual deletion can happen later, when a sweep runs. A failed unlink
-after a committed claim can leave an orphaned file without a tombstone; monitor
-reclamation errors rather than assuming every claimed file was removed.
+The IMAP orphan sweep uses a one-hour grace period, the same retention
+`CleanDeleted` applies to expired folder entries before they are purged. SQLite
+tombstones have one-second precision, so positive grace periods can be extended
+by up to one second; actual deletion can happen later, when a sweep runs. A
+failed unlink after a committed claim can leave an orphaned file without a
+tombstone; monitor reclamation errors rather than assuming every claimed file
+was removed.

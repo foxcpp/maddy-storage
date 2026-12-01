@@ -27,6 +27,7 @@ import (
 	j "github.com/go-jet/jet/v2/sqlite"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
+	"uuid"
 )
 
 // initDedupTestUsecase is initMessageTestUsecase with deduplication enabled. It
@@ -766,7 +767,9 @@ func TestDedup_SweepPreservesRefreshedTombstone(t *testing.T) {
 	uc.blobLocker = beforeSweepLock{Locker: writer.blobLocker, before: func() {
 		msg := prepareDanglingMessage(t, writer, acct, raw)
 		require.Equal(t, id, externalPart(t, msg).ExternalBlobID)
-		require.NoError(t, container.Message().DeleteByID(ctx, msg.ID))
+		deleted, err := container.Message().DeleteUnreferencedByIDs(ctx, msg.ID)
+		require.NoError(t, err)
+		require.Equal(t, []uuid.UUID{msg.ID}, deleted)
 		old, err := container.Message().OrphanExternalIDs(ctx, time.Now().Add(-time.Hour), 10)
 		require.NoError(t, err)
 		require.Empty(t, old, "decrement trigger must refresh the grace period")
@@ -995,7 +998,9 @@ func TestDedup_LastReferenceReleasesBlob(t *testing.T) {
 
 	// First release: dropping one message removes its part rows, but the other
 	// message still references the blob.
-	require.NoError(t, uc.repos.Message().DeleteByID(ctx, second.ID))
+	deleted, err := uc.repos.Message().DeleteUnreferencedByIDs(ctx, second.ID)
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{second.ID}, deleted)
 	require.NotEmpty(t, readBlob(t, blobs, deduped),
 		"the blob must survive while a reference remains")
 

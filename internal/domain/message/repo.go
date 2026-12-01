@@ -22,7 +22,16 @@ type Repo interface {
 	GetByID(ctx context.Context, partial PartialMsgMask, id uuid.UUID) (*Msg, error)
 	GetByIDs(ctx context.Context, modSeqGt folder.ModSeq, partial PartialMsgMask, ids ...uuid.UUID) ([]Msg, error)
 	Create(ctx context.Context, m ...Msg) error
-	DeleteByID(ctx context.Context, id ...uuid.UUID) error
+
+	// DeleteUnreferencedByIDs deletes the messages among ids that no folder
+	// entry references anymore and returns their IDs. Message parts and flags
+	// cascade with the row. Callers must only reclaim blobs of the returned
+	// messages: an id left out is still owned by a folder entry, which a
+	// unconditional delete would silently detach (message_id becomes NULL).
+	//
+	// This is the only message deletion path on purpose. Removing a message behind
+	// a live folder entry destroys data for every other folder referencing it.
+	DeleteUnreferencedByIDs(ctx context.Context, ids ...uuid.UUID) ([]uuid.UUID, error)
 
 	AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[uuid.UUID]MsgFlags, error)
 	ReplaceFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[uuid.UUID]MsgFlags, error)

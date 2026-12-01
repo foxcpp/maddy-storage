@@ -41,6 +41,11 @@ func (uc *Usecase) releaseBlob(ctx context.Context, id string, deduped, created 
 // reclaimBatchSize bounds one sweep so it cannot hold the write lock for long.
 const reclaimBatchSize = 1000
 
+// deletedEntryRetention is how long a soft-deleted folder entry keeps its
+// message alive after EXPUNGE before cleanup may remove the entry and, if
+// nothing else references it, the message.
+const deletedEntryRetention = time.Hour
+
 // ReclaimOrphanBlobs removes deduplicated blobs published by writes that never
 // produced a part row. Each candidate is locked through its conditional claim
 // and unlink, serializing reclamation against writers publishing references.
@@ -233,27 +238,89 @@ func (uc *Usecase) Delete(
 	return deleted, nil
 }
 
-// deleteMessagesWithBlobs deletes message rows first, leaving zero-reference
-// tombstones, then claims and unlinks each name under its lock. An interrupted
-// claim leaves its tombstone available to a later orphan sweep.
-func (uc *Usecase) deleteMessagesWithBlobs(ctx context.Context, msgIDs []uuid.UUID, externalIDs []string) error {
+// deleteMessagesWithBlobs deletes the message rows that no folder entry
+// references anymore, leaving zero-reference tombstones, then claims and unlinks
+// each name belonging to a deleted message under its lock. An interrupted claim
+// leaves its tombstone available to a later orphan sweep.
+func (uc *Usecase) deleteMessagesWithBlobs(ctx context.Context, msgIDs []uuid.UUID) (
+	deleted []uuid.UUID, totalSize, externalSize uint64, err error,
+) {
 	if len(msgIDs) == 0 {
-		return nil
+		return nil, 0, 0, nil
 	}
 
-	err := uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
-		if err := repos.Message().DeleteByID(ctx, msgIDs...); err != nil {
-			return fmt.Errorf("failed to delete messages from db: %w", err)
-		}
-		return nil
+	var externalIDs []string
+	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
+		var err error
+		deleted, externalIDs, totalSize, externalSize, err = deleteUnreferencedMessages(ctx, repos, msgIDs)
+		return err
 	})
 	if err != nil {
-		return err
+		return nil, 0, 0, err
+	}
+	if len(deleted) < len(msgIDs) {
+		contextlib.Logger(ctx).Debug("kept messages still referenced by a folder entry",
+			zap.Int("selected", len(msgIDs)),
+			zap.Int("deleted", len(deleted)))
 	}
 
+	// Only the blobs of messages this pass really deleted may go away.
+	if err := uc.deleteBlobs(ctx, externalIDs); err != nil {
+		return deleted, totalSize, externalSize, err
+	}
+	return deleted, totalSize, externalSize, nil
+}
+
+// deleteUnreferencedMessages removes, on the given transaction, the messages
+// among msgIDs that no folder entry references anymore. It returns their IDs
+// together with the external blob names and total sizes they owned. Parts are
+// read before the delete because the cascade removes them.
+func deleteUnreferencedMessages(ctx context.Context, repos repos.Repos, msgIDs []uuid.UUID) (
+	deleted []uuid.UUID, externalIDs []string, totalSize, externalSize uint64, err error,
+) {
+	if len(msgIDs) == 0 {
+		return nil, nil, 0, 0, nil
+	}
+
+	msgs, err := repos.Message().GetByIDs(ctx, 0, message.PartialMsgParts, msgIDs...)
+	if err != nil {
+		return nil, nil, 0, 0, fmt.Errorf("failed to fetch messages for deletion: %w", err)
+	}
+	msgByID := make(map[uuid.UUID]*message.Msg, len(msgs))
+	for i := range msgs {
+		msgByID[msgs[i].ID] = &msgs[i]
+	}
+
+	deleted, err = repos.Message().DeleteUnreferencedByIDs(ctx, msgIDs...)
+	if err != nil {
+		return nil, nil, 0, 0, fmt.Errorf("failed to delete messages from db: %w", err)
+	}
+	for _, id := range deleted {
+		msg, ok := msgByID[id]
+		if !ok {
+			continue
+		}
+		for _, p := range msg.Parts {
+			totalSize += uint64(p.TotalSize())
+			if p.ExternalBlobID == "" {
+				continue
+			}
+			externalSize += uint64(p.TotalSize())
+			externalIDs = append(externalIDs, p.ExternalBlobID)
+		}
+	}
+	return deleted, externalIDs, totalSize, externalSize, nil
+}
+
+// deleteBlobs claims and unlinks each distinct name in turn under its lock,
+// continuing past individual failures.
+func (uc *Usecase) deleteBlobs(ctx context.Context, externalIDs []string) error {
 	var deleteErrs error
 	seen := make(map[string]struct{}, len(externalIDs))
 	for _, id := range externalIDs {
+		if id == "" {
+			continue
+		}
 		if _, ok := seen[id]; ok {
 			continue
 		}
@@ -298,6 +365,9 @@ func (uc *Usecase) claimAndDeleteBlob(ctx context.Context, id string) (err error
 	return nil
 }
 
+// CleanDanglingMessages removes messages that no folder entry references and
+// reclaims their blobs. The delete is conditional, so a message that gained an
+// entry between the selection and the deletion survives.
 func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {
 	msgIDs, err := uc.repos.Message().DanglingMsgIDs(ctx, 1000)
 	if err != nil {
@@ -306,35 +376,14 @@ func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {
 	if len(msgIDs) == 0 {
 		return nil
 	}
-	msgs, err := uc.repos.Message().GetByIDs(ctx, 0, message.PartialMsgParts, msgIDs...)
+
+	deleted, removedSize, removedSizeExternal, err := uc.deleteMessagesWithBlobs(ctx, msgIDs)
 	if err != nil {
-		return fmt.Errorf("failed to fetch messages for deletion: %w", err)
-	}
-	if len(msgs) == 0 {
-		return nil
-	}
-
-	removedSize := uint64(0)
-	removedSizeExternal := uint64(0)
-
-	externalIDs := make([]string, 0, len(msgs)*2)
-	for _, msg := range msgs {
-		for _, p := range msg.Parts {
-			removedSize += uint64(p.TotalSize())
-			if p.ExternalBlobID == "" {
-				continue
-			}
-			removedSizeExternal += uint64(p.TotalSize())
-			externalIDs = append(externalIDs, p.ExternalBlobID)
-		}
-	}
-
-	if err := uc.deleteMessagesWithBlobs(ctx, msgIDs, externalIDs); err != nil {
 		return err
 	}
 
 	contextlib.Logger(ctx).Info("dangling messages deleted from db and storage",
-		zap.Int("count", len(msgIDs)),
+		zap.Int("count", len(deleted)),
 		zap.Uint64("size", removedSize),
 		zap.Uint64("external_size", removedSizeExternal),
 	)
@@ -342,8 +391,19 @@ func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {
 	return nil
 }
 
+// CleanDeleted permanently removes expired soft-deleted entries of one folder
+// and the messages nothing references anymore, then reclaims the blobs of the
+// deleted messages.
+//
+// Entry removal and the message delete share one write transaction on purpose: a
+// moved message is referenced by both the moved-from and the destination entry,
+// so deleting it unconditionally while the moved-from entry expires would detach
+// the live destination (message_id becomes NULL) and its parts. Likewise, an
+// entry the sweep has not purged yet still pins its message, whatever state it
+// is in, so it must disappear in the same commit that decides message ownership.
 func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID uuid.UUID) error {
-	ents, err := uc.repos.Folder().DeletedEntries(ctx, folderID, time.Now().Add(-time.Hour), 100)
+	cutoff := time.Now().Add(-deletedEntryRetention)
+	ents, err := uc.repos.Folder().DeletedEntries(ctx, folderID, cutoff, 100)
 	if err != nil {
 		return fmt.Errorf("failed to fetch deleted entries for folder %v: %w", folderID, err)
 	}
@@ -351,41 +411,57 @@ func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID uuid.UU
 		return nil
 	}
 
+	uids := make([]uint32, len(ents))
 	msgIDs := make([]uuid.UUID, 0, len(ents))
+	seenMsg := make(map[uuid.UUID]struct{}, len(ents))
 	for _, ent := range ents {
+		uids = append(uids, ent.IMAPUID)
+		// Pre-existing cascade damage can leave message_id unset; the entry must
+		// still be purged so the sweep makes progress.
+		if ent.MsgID == (uuid.UUID{}) {
+			continue
+		}
+		if _, ok := seenMsg[ent.MsgID]; ok {
+			continue
+		}
+		seenMsg[ent.MsgID] = struct{}{}
 		msgIDs = append(msgIDs, ent.MsgID)
 	}
-	msgs, err := uc.repos.Message().GetByIDs(ctx, 0, message.PartialMsgParts, msgIDs...)
-	if err != nil {
-		return fmt.Errorf("failed to fetch messages for deletion: %w", err)
-	}
-	if len(msgs) == 0 {
-		return nil
-	}
 
-	removedSize := uint64(0)
-	removedSizeExternal := uint64(0)
-
-	externalIDs := make([]string, 0, len(msgs)*2)
-	for _, msg := range msgs {
-		for _, p := range msg.Parts {
-			removedSize += uint64(p.TotalSize())
-			if p.ExternalBlobID == "" {
-				continue
-			}
-			removedSizeExternal += uint64(p.TotalSize())
-			externalIDs = append(externalIDs, p.ExternalBlobID)
+	// Parts are read inside the same write transaction, before the message delete
+	// that cascades them away.
+	var (
+		removed             []uuid.UUID
+		externalIDs         []string
+		removedSize         uint64
+		removedSizeExternal uint64
+	)
+	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
+		if _, err := repos.Folder().PurgeDeletedEntries(ctx, folderID, uids, cutoff); err != nil {
+			return fmt.Errorf("failed to purge deleted entries: %w", err)
 		}
+		var err error
+		removed, externalIDs, removedSize, removedSizeExternal, err = deleteUnreferencedMessages(ctx, repos, msgIDs)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if len(removed) < len(msgIDs) {
+		contextlib.Logger(ctx).Debug("kept messages still referenced by a folder entry",
+			zap.Int("selected", len(msgIDs)),
+			zap.Int("deleted", len(removed)))
 	}
 
-	if err := uc.deleteMessagesWithBlobs(ctx, msgIDs, externalIDs); err != nil {
+	// Only the blobs of messages this sweep really deleted may go away.
+	if err := uc.deleteBlobs(ctx, externalIDs); err != nil {
 		return err
 	}
 
 	contextlib.Logger(ctx).Info("messages deleted from db and storage",
 		zap.Stringer("account_id", accountID),
 		zap.Stringer("folder_id", folderID),
-		zap.Int("count", len(msgIDs)),
+		zap.Int("count", len(removed)),
 		zap.Uint64("size", removedSize),
 		zap.Uint64("external_size", removedSizeExternal),
 	)

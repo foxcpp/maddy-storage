@@ -982,6 +982,60 @@ func TestEntry_DeletedEntries(t *testing.T) {
 	require.Empty(t, none, "only tombstones older than the threshold")
 }
 
+// TestEntry_PurgeDeletedEntries covers the permanent removal of expired
+// tombstones that the cleanup sweep performs. It must remove exactly the rows
+// matching folder, UID and cutoff, and report the rows it removed so the caller
+// can decide message ownership from the same decision.
+func TestEntry_PurgeDeletedEntries(t *testing.T) {
+	f := newFixture(t)
+
+	fld := f.mkFolder(f.acct, nil, folder.FolderINBOX)
+	other := f.mkFolder(f.acct, nil, "other")
+	ids := f.mkEntries(fld, 4)
+	otherIDs := f.mkEntries(other, 1)
+
+	_, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, ids[:3], 9)
+	require.NoError(t, err)
+	_, err = f.repo.DeleteEntryByIDs(f.ctx, other.ID, otherIDs, 9)
+	require.NoError(t, err)
+
+	old, err := f.repo.DeletedEntries(f.ctx, fld.ID, time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Len(t, old, 3)
+
+	// Move one tombstone past the retention while leaving the rest fresh.
+	_, err = f.db.Exec(f.ctx, table.FolderEntries.UPDATE().
+		SET(table.FolderEntries.DeletedAt.SET(j.Int64(time.Now().Add(-2*time.Hour).UnixMilli()))).
+		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(fld.ID)).
+			AND(table.FolderEntries.UID.EQ(j.Int(int64(old[0].IMAPUID))))))
+	require.NoError(t, err)
+
+	cutoff := time.Now().Add(-time.Hour)
+	got, err := f.repo.PurgeDeletedEntries(f.ctx, fld.ID, []uint32{old[0].IMAPUID, old[1].IMAPUID}, cutoff)
+	require.NoError(t, err)
+	require.Len(t, got, 1, "only the expired tombstone is purged")
+	require.Equal(t, old[0].IMAPUID, got[0].IMAPUID)
+	require.Equal(t, fld.ID, got[0].FolderID)
+	require.Equal(t, ids[0], got[0].MsgID)
+
+	left, err := f.repo.DeletedEntries(f.ctx, fld.ID, time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Equal(t, []uint32{old[1].IMAPUID, old[2].IMAPUID}, uids(left),
+		"fresh tombstones must be preserved")
+
+	otherLeft, err := f.repo.DeletedEntries(f.ctx, other.ID, time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Len(t, otherLeft, 1, "another folder's tombstones must not be touched")
+
+	purged, err := f.repo.PurgeDeletedEntries(f.ctx, fld.ID, []uint32{old[0].IMAPUID}, cutoff)
+	require.NoError(t, err)
+	require.Empty(t, purged, "a purged entry is gone for good")
+
+	empty, err := f.repo.PurgeDeletedEntries(f.ctx, fld.ID, nil, cutoff)
+	require.NoError(t, err)
+	require.Empty(t, empty)
+}
+
 func TestEntry_UsedFlags(t *testing.T) {
 	f := newFixture(t)
 

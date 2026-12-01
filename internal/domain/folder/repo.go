@@ -228,6 +228,12 @@ type Repo interface {
 	CurrentModSeq(ctx context.Context, folderID uuid.UUID) (ModSeqState, error)
 	DeletedEntries(ctx context.Context, folderID uuid.UUID, deletedLt time.Time, limit int) ([]Entry, error)
 
+	// PurgeDeletedEntries permanently removes the tombstones of the given UIDs
+	// that are still deleted and whose deletion is older than deletedLt, and
+	// returns them. Expired tombstones have to disappear eventually: keeping
+	// them makes DeletedEntries select the same rows forever.
+	PurgeDeletedEntries(ctx context.Context, folderID uuid.UUID, uids []uint32, deletedLt time.Time) ([]Entry, error)
+
 	UsedFlags(ctx context.Context, folderID uuid.UUID, at *ModSeqState) ([]string, error)
 
 	Tx(ctx context.Context, readOnly bool, f func(r Repo) error) error
