@@ -8,9 +8,15 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 )
 
-// Locker retains a gate for each name for the lifetime of the locker.
+// Locker serializes access to each name within a process.
 type Locker struct {
+	mu    sync.Mutex
 	gates sync.Map
+}
+
+type gate struct {
+	ch   chan struct{}
+	refs int
 }
 
 var _ locker.Locker = (*Locker)(nil)
@@ -21,20 +27,40 @@ func (l *Locker) Lock(ctx context.Context, name string) (func() error, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	gate, _ := l.gates.LoadOrStore(name, make(chan struct{}, 1))
-	ch := gate.(chan struct{})
+	// Registration and deletion share a mutex so no caller can retain a gate
+	// that has been removed and replaced by another gate for the same name.
+	l.mu.Lock()
+	value, _ := l.gates.LoadOrStore(name, &gate{ch: make(chan struct{}, 1)})
+	g := value.(*gate)
+	g.refs++
+	l.mu.Unlock()
+
 	select {
-	case ch <- struct{}{}:
+	case g.ch <- struct{}{}:
 		if err := ctx.Err(); err != nil {
-			<-ch
+			<-g.ch
+			l.drop(name, g)
 			return nil, err
 		}
 	case <-ctx.Done():
+		l.drop(name, g)
 		return nil, ctx.Err()
 	}
 	var once sync.Once
 	return func() error {
-		once.Do(func() { <-ch })
+		once.Do(func() {
+			<-g.ch
+			l.drop(name, g)
+		})
 		return nil
 	}, nil
+}
+
+func (l *Locker) drop(name string, g *gate) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	g.refs--
+	if g.refs == 0 {
+		l.gates.Delete(name)
+	}
 }
