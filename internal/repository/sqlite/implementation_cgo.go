@@ -1,4 +1,4 @@
-//go:build cgo && !no_sqlite && !turso
+//go:build cgo && !no_sqlite && !turso && !modernc
 
 package sqlite
 
