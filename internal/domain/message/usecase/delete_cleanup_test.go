@@ -3,6 +3,7 @@ package messageusecase
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -435,6 +436,76 @@ func requireEntryExpiredWithoutMessage(t *testing.T, env *dedupEnv, folderID uui
 	require.NoError(t, err)
 	require.Len(t, ents, 1, "precondition: the backdated entry must be past the retention period")
 	require.Equal(t, uuid.UUID{}, ents[0].MsgID)
+}
+
+// purgeUIDProbe records the exact UID list CleanDeleted passes to
+// PurgeDeletedEntries, so a wrong-length or padded argument list cannot pass
+// unnoticed: uid 0 matches nothing thanks to CHECK(uid > 0), which would hide
+// such a bug from any behavioural assertion.
+type purgeUIDProbe struct {
+	repos.Container
+	calls *[][]uint32
+}
+
+func (r purgeUIDProbe) Tx(ctx context.Context, opts *repos.TxOptions, f func(context.Context, repos.Repos) error) error {
+	return r.Container.Tx(ctx, opts, func(ctx context.Context, tx repos.Repos) error {
+		return f(ctx, purgeUIDProbeTx{Repos: tx, calls: r.calls})
+	})
+}
+
+type purgeUIDProbeTx struct {
+	repos.Repos
+	calls *[][]uint32
+}
+
+func (r purgeUIDProbeTx) Folder() folder.Repo {
+	return purgeUIDProbeFolder{Repo: r.Repos.Folder(), calls: r.calls}
+}
+
+type purgeUIDProbeFolder struct {
+	folder.Repo
+	calls *[][]uint32
+}
+
+func (r purgeUIDProbeFolder) PurgeDeletedEntries(ctx context.Context, folderID uuid.UUID, uids []uint32, deletedLt time.Time) ([]folder.Entry, error) {
+	*r.calls = append(*r.calls, slices.Clone(uids))
+	return r.Repo.PurgeDeletedEntries(ctx, folderID, uids, deletedLt)
+}
+
+// TestCleanDeletedPurgesExactlyInspectedUIDs pins the UID argument CleanDeleted
+// builds from the inspected entries. A slice sized with len(ents) and then
+// appended to doubles its length with leading zeros; uid 0 matches no row, so
+// the sweep still works and only the argument list reveals the bug.
+func TestCleanDeletedPurgesExactlyInspectedUIDs(t *testing.T) {
+	env := newDedupEnv(t)
+	uc := env.usecase(dedup.DefaultConfig(false))
+	acct := env.newAccount("purge_uids")
+	inbox, err := env.container.Folder().GetByPath(env.ctx, acct.ID, folder.FolderINBOX)
+	require.NoError(t, err)
+
+	var want []uint32
+	for _, value := range []string{"a", "b"} {
+		msg := createTestMessageWithAttachment(t, uc, acct, "a.txt", strings.Repeat(value, 20000))
+		ents, err := env.container.Folder().GetEntryByIDs(env.ctx, inbox.ID, []uuid.UUID{msg.ID})
+		require.NoError(t, err)
+		require.Len(t, ents, 1)
+		want = append(want, ents[0].IMAPUID)
+
+		_, err = uc.DeleteByIDs(env.ctx, acct.ID, inbox.ID, []uuid.UUID{msg.ID})
+		require.NoError(t, err)
+		expireEntry(t, env, inbox.ID, msg.ID)
+	}
+	slices.Sort(want)
+
+	var calls [][]uint32
+	uc.repos = purgeUIDProbe{Container: env.container, calls: &calls}
+
+	require.NoError(t, uc.CleanDeleted(env.ctx, acct.ID, inbox.ID))
+
+	require.Len(t, calls, 1, "one sweep must issue exactly one purge")
+	got := slices.Clone(calls[0])
+	slices.Sort(got)
+	require.Equal(t, want, got, "the purge must receive exactly the inspected UIDs, with no padding")
 }
 
 // adoptAfterSelection wraps the container and inserts a real folder entry for

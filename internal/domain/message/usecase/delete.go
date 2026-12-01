@@ -411,7 +411,7 @@ func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID uuid.UU
 		return nil
 	}
 
-	uids := make([]uint32, len(ents))
+	uids := make([]uint32, 0, len(ents))
 	msgIDs := make([]uuid.UUID, 0, len(ents))
 	seenMsg := make(map[uuid.UUID]struct{}, len(ents))
 	for _, ent := range ents {
@@ -431,21 +431,38 @@ func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID uuid.UU
 	// Parts are read inside the same write transaction, before the message delete
 	// that cascades them away.
 	var (
+		purged              []folder.Entry
 		removed             []uuid.UUID
 		externalIDs         []string
 		removedSize         uint64
 		removedSizeExternal uint64
 	)
 	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
-		if _, err := repos.Folder().PurgeDeletedEntries(ctx, folderID, uids, cutoff); err != nil {
+		var err error
+		purged, err = repos.Folder().PurgeDeletedEntries(ctx, folderID, uids, cutoff)
+		if err != nil {
 			return fmt.Errorf("failed to purge deleted entries: %w", err)
 		}
-		var err error
 		removed, externalIDs, removedSize, removedSizeExternal, err = deleteUnreferencedMessages(ctx, repos, msgIDs)
 		return err
 	})
 	if err != nil {
 		return err
+	}
+
+	// The purge re-checks the cutoff, so a row could have changed between
+	// inspection and the transaction. Every purged entry must still be one that
+	// was inspected; anything else would mean the two decisions disagree.
+	inspected := make(map[uint32]struct{}, len(uids))
+	for _, uid := range uids {
+		inspected[uid] = struct{}{}
+	}
+	for _, ent := range purged {
+		if _, ok := inspected[ent.IMAPUID]; !ok {
+			contextlib.Logger(ctx).Warn("purged a folder entry that was not inspected",
+				zap.Stringer("folder_id", folderID),
+				zap.Uint32("uid", ent.IMAPUID))
+		}
 	}
 	if len(removed) < len(msgIDs) {
 		contextlib.Logger(ctx).Debug("kept messages still referenced by a folder entry",
@@ -461,6 +478,7 @@ func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID uuid.UU
 	contextlib.Logger(ctx).Info("messages deleted from db and storage",
 		zap.Stringer("account_id", accountID),
 		zap.Stringer("folder_id", folderID),
+		zap.Int("entries_purged", len(purged)),
 		zap.Int("count", len(removed)),
 		zap.Uint64("size", removedSize),
 		zap.Uint64("external_size", removedSizeExternal),
