@@ -18,8 +18,8 @@ type Messages struct {
 	TotalSize       int64
 	Modseq          int64
 	CreatedAtModseq int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	CreatedAt       int64
+	UpdatedAt       int64
 	Meta            []byte
 	Content         []byte
 }

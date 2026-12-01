@@ -7,10 +7,6 @@
 
 package model
 
-import (
-	"time"
-)
-
 type Folders struct {
 	ID         []byte `sql:"primary_key"`
 	ParentID   *[]byte
@@ -21,6 +17,6 @@ type Folders struct {
 	Subscribed int64
 	SortOrder  int64
 	Meta       []byte
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	CreatedAt  int64
+	UpdatedAt  int64
 }

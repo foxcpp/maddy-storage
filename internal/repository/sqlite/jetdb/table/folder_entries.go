@@ -23,8 +23,8 @@ type folderEntriesTable struct {
 	Modseq          sqlite.ColumnInteger
 	CreatedAtModseq sqlite.ColumnInteger
 	DeletedAtModseq sqlite.ColumnInteger
-	CreatedAt       sqlite.ColumnTimestamp
-	DeletedAt       sqlite.ColumnTimestamp
+	CreatedAt       sqlite.ColumnInteger
+	DeletedAt       sqlite.ColumnInteger
 
 	AllColumns     sqlite.ColumnList
 	MutableColumns sqlite.ColumnList
@@ -72,8 +72,8 @@ func newFolderEntriesTableImpl(schemaName, tableName, alias string) folderEntrie
 		ModseqColumn          = sqlite.IntegerColumn("modseq")
 		CreatedAtModseqColumn = sqlite.IntegerColumn("created_at_modseq")
 		DeletedAtModseqColumn = sqlite.IntegerColumn("deleted_at_modseq")
-		CreatedAtColumn       = sqlite.TimestampColumn("created_at")
-		DeletedAtColumn       = sqlite.TimestampColumn("deleted_at")
+		CreatedAtColumn       = sqlite.IntegerColumn("created_at")
+		DeletedAtColumn       = sqlite.IntegerColumn("deleted_at")
 		allColumns            = sqlite.ColumnList{FolderIDColumn, MessageIDColumn, UIDColumn, ModseqColumn, CreatedAtModseqColumn, DeletedAtModseqColumn, CreatedAtColumn, DeletedAtColumn}
 		mutableColumns        = sqlite.ColumnList{FolderIDColumn, MessageIDColumn, UIDColumn, ModseqColumn, CreatedAtModseqColumn, DeletedAtModseqColumn, CreatedAtColumn, DeletedAtColumn}
 		defaultColumns        = sqlite.ColumnList{MessageIDColumn, DeletedAtModseqColumn, CreatedAtColumn, DeletedAtColumn}

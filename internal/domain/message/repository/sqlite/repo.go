@@ -296,7 +296,7 @@ func (r repo) lockMsgs(ctx context.Context, ids []ulid.ULID, modSeqLe, newModSeq
 	upd := table.Messages.UPDATE().
 		SET(
 			table.Messages.Modseq.SET(j.Int(int64(newModSeq))),
-			table.Messages.UpdatedAt.SET(sqlite.Timestamp(time.Now())),
+			table.Messages.UpdatedAt.SET(j.Int64(time.Now().UnixMilli())),
 		).
 		WHERE(table.Messages.ID.IN(sqlite.ULIDList(ids)...).
 			AND(table.Messages.Modseq.LT_EQ(j.Int(int64(modSeqLe))))).
@@ -486,7 +486,7 @@ func (r repo) TouchMsgs(ctx context.Context, ids []ulid.ULID, newModSeq folder.M
 	stmt := table.Messages.UPDATE().
 		SET(
 			table.Messages.Modseq.SET(j.IntExp(j.Func("max", table.Messages.Modseq, j.Int(int64(newModSeq))))),
-			table.Messages.UpdatedAt.SET(sqlite.Timestamp(time.Now())),
+			table.Messages.UpdatedAt.SET(j.Int64(time.Now().UnixMilli())),
 		).
 		WHERE(table.Messages.ID.IN(sqlite.ULIDList(ids)...))
 	if _, err := r.executor.Exec(ctx, stmt); err != nil {

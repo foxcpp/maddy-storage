@@ -7,12 +7,8 @@
 
 package model
 
-import (
-	"time"
-)
-
 type ChangelogEntries struct {
-	At        time.Time
+	At        int64
 	Type      string
 	AccountID []byte
 	FolderID  *[]byte

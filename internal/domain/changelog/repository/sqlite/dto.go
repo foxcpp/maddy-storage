@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
@@ -41,7 +42,7 @@ func asDTO(ent *changelog.Entry) (*model.ChangelogEntries, error) {
 	}
 
 	return &model.ChangelogEntries{
-		At:        ent.At,
+		At:        ent.At.UnixMilli(),
 		Type:      string(ent.Type),
 		AccountID: ent.AccountID[:],
 		FolderID:  optBlob(ent.FolderID),
@@ -53,7 +54,7 @@ func asDTO(ent *changelog.Entry) (*model.ChangelogEntries, error) {
 
 func asModel(dto *model.ChangelogEntries) (*changelog.Entry, error) {
 	ent := &changelog.Entry{
-		At:       dto.At,
+		At:       time.UnixMilli(dto.At),
 		Type:     changelog.Type(dto.Type),
 		Metadata: metadata.New(),
 	}

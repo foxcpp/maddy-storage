@@ -43,7 +43,7 @@ func (r repo) GetAll(ctx context.Context, createdAtGt time.Time, order account.O
 
 	stmt := j.SELECT(table.Accounts.AllColumns).
 		FROM(table.Accounts).
-		WHERE(table.Accounts.CreatedAt.GT(sqlite.Timestamp(createdAtGt))).
+		WHERE(table.Accounts.CreatedAt.GT(j.Int64(createdAtGt.UnixMilli()))).
 		ORDER_BY(orderKey(order))
 	if err := r.executor.Query(ctx, stmt, &dtos); err != nil {
 		return nil, storeerrors.InternalError{Reason: err}

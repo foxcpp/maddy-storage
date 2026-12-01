@@ -17,9 +17,9 @@ type foundRow struct {
 	UID       uint32
 	Seq       uint32
 	Modseq    int64
-	UpdatedAt time.Time
+	UpdatedAt int64
 	TotalSize int64
-	DeletedAt *time.Time
+	DeletedAt *int64
 }
 
 func (r *foundRow) asModel() (searcher.FoundMsg, error) {
@@ -38,11 +38,11 @@ func (r *foundRow) asModel() (searcher.FoundMsg, error) {
 		SeqNum:    r.Seq,
 		ModSeq:    folder.ModSeq(r.Modseq),
 		MessageID: msgID,
-		UpdatedAt: r.UpdatedAt,
+		UpdatedAt: time.UnixMilli(r.UpdatedAt),
 		TotalSize: r.TotalSize,
 	}
 	if r.DeletedAt != nil {
-		m.DeletedAt = *r.DeletedAt
+		m.DeletedAt = time.UnixMilli(*r.DeletedAt)
 	}
 	return m, nil
 }

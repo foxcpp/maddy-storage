@@ -42,7 +42,7 @@ func (r repo) lastTime(ctx context.Context, idCol j.ColumnBlob, id ulid.ULID) (t
 		return time.Time{}, storeerrors.InternalError{Reason: err}
 	}
 
-	return dto.At, nil
+	return time.UnixMilli(dto.At), nil
 }
 
 // changes returns entries whose idCol equals id, oldest first. Zero atGt and
@@ -52,7 +52,7 @@ func (r repo) changes(ctx context.Context, idCol j.ColumnBlob, id ulid.ULID, atG
 
 	cond := idCol.EQ(sqlite.ULID(id))
 	if !atGt.IsZero() {
-		cond = cond.AND(table.ChangelogEntries.At.GT(sqlite.Timestamp(atGt)))
+		cond = cond.AND(table.ChangelogEntries.At.GT(j.Int64(atGt.UnixMilli())))
 	}
 
 	stmt := j.SELECT(table.ChangelogEntries.AllColumns).

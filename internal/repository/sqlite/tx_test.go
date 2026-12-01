@@ -19,8 +19,8 @@ func insertAccount(ctx context.Context, tx sqlcommon.Tx, id byte, name string) e
 	stmt := table.Accounts.INSERT(table.Accounts.AllColumns).MODEL(model.Accounts{
 		ID:        []byte{id},
 		Name:      name,
-		CreatedAt: now,
-		UpdatedAt: now,
+		CreatedAt: now.UnixMilli(),
+		UpdatedAt: now.UnixMilli(),
 		Namespace: []byte("{}"),
 	})
 	_, err := tx.Exec(ctx, stmt)

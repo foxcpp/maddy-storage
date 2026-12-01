@@ -147,16 +147,16 @@ func requireSameMsg(t *testing.T, want message.Msg, got *message.Msg) {
 	t.Helper()
 
 	require.Equal(t, want.ID, got.ID)
-	require.WithinDuration(t, want.ReceivedAt, got.ReceivedAt, 0)
-	require.WithinDuration(t, want.CreatedAt, got.CreatedAt, 0)
-	require.WithinDuration(t, want.UpdatedAt, got.UpdatedAt, 0)
+	require.WithinDuration(t, want.ReceivedAt, got.ReceivedAt, time.Millisecond)
+	require.WithinDuration(t, want.CreatedAt, got.CreatedAt, time.Millisecond)
+	require.WithinDuration(t, want.UpdatedAt, got.UpdatedAt, time.Millisecond)
 	require.Equal(t, want.CreatedAtModSeq, got.CreatedAtModSeq)
 	require.Equal(t, want.ModSeq, got.ModSeq)
 	require.Equal(t, want.TotalSize, got.TotalSize)
 	require.Equal(t, want.Meta, got.Meta)
 	require.Equal(t, sorted(want.Flags), sorted(got.Flags))
 	require.Equal(t, want.Content.Envelope.Subject, got.Content.Envelope.Subject)
-	require.WithinDuration(t, want.Content.Envelope.Date, got.Content.Envelope.Date, 0)
+	require.WithinDuration(t, want.Content.Envelope.Date, got.Content.Envelope.Date, time.Millisecond)
 
 	require.Len(t, got.Parts, len(want.Parts))
 	for i, wp := range want.Parts {
@@ -490,13 +490,13 @@ func insertFolder(t *testing.T, f *fixture) ulid.ULID {
 	acctID, fldID := ulid.Make(), ulid.Make()
 
 	_, err := f.db.Exec(f.ctx, table.Accounts.INSERT(table.Accounts.AllColumns).MODEL(model.Accounts{
-		ID: acctID[:], Name: "test", CreatedAt: now, UpdatedAt: now, Namespace: []byte("{}"),
+		ID: acctID[:], Name: "test", CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(), Namespace: []byte("{}"),
 	}))
 	require.NoError(t, err)
 
 	_, err = f.db.Exec(f.ctx, table.Folders.INSERT(table.Folders.AllColumns).MODEL(model.Folders{
 		ID: fldID[:], AccountID: acctID[:], Name: "INBOX", Path: "INBOX",
-		Subscribed: 1, SortOrder: 1, Meta: []byte("{}"), CreatedAt: now, UpdatedAt: now,
+		Subscribed: 1, SortOrder: 1, Meta: []byte("{}"), CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
 	}))
 	require.NoError(t, err)
 
@@ -507,7 +507,7 @@ func insertEntry(t *testing.T, f *fixture, fldID, msgID ulid.ULID, uid int64) {
 	t.Helper()
 
 	_, err := f.db.Exec(f.ctx, table.FolderEntries.INSERT(table.FolderEntries.AllColumns).MODEL(model.FolderEntries{
-		FolderID: fldID[:], MessageID: new(msgID[:]), UID: uid, Modseq: 1, CreatedAtModseq: 1, CreatedAt: time.Now(),
+		FolderID: fldID[:], MessageID: new(msgID[:]), UID: uid, Modseq: 1, CreatedAtModseq: 1, CreatedAt: time.Now().UnixMilli(),
 	}))
 	require.NoError(t, err)
 }

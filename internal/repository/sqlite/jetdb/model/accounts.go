@@ -7,14 +7,10 @@
 
 package model
 
-import (
-	"time"
-)
-
 type Accounts struct {
 	ID        []byte `sql:"primary_key"`
 	Name      string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	CreatedAt int64
+	UpdatedAt int64
 	Namespace []byte
 }

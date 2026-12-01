@@ -375,7 +375,7 @@ func (r repo) Update(ctx context.Context, f *folder.Folder) error {
 	stmt := table.Folders.UPDATE(table.Folders.Subscribed, table.Folders.Role).
 		MODEL(dto).
 		WHERE(table.Folders.ID.EQ(sqlite.ULID(f.ID)).
-			AND(table.Folders.UpdatedAt.EQ(sqlite.Timestamp(f.InitialUpdatedAt))))
+			AND(table.Folders.UpdatedAt.EQ(j.Int64(f.InitialUpdatedAt.UnixMilli()))))
 	res, err := r.executor.Exec(ctx, stmt)
 	if err != nil {
 		return storeerrors.InternalError{Reason: err}
@@ -671,7 +671,7 @@ func (r repo) ReplaceEntries(ctx context.Context, old []folder.Entry, new []fold
 		for _, ent := range old {
 			stmt := table.FolderEntries.UPDATE().
 				SET(
-					table.FolderEntries.DeletedAt.SET(sqlite.Timestamp(time.Now())),
+					table.FolderEntries.DeletedAt.SET(j.Int64(time.Now().UnixMilli())),
 					table.FolderEntries.DeletedAtModseq.SET(j.Int(int64(modSeq))),
 				).
 				WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(ent.FolderID)).
@@ -751,7 +751,7 @@ func (r repo) DeleteEntryByIDs(ctx context.Context, folderID ulid.ULID, ids []ul
 	var rows []entryRow
 	stmt := table.FolderEntries.UPDATE().
 		SET(
-			table.FolderEntries.DeletedAt.SET(sqlite.Timestamp(time.Now())),
+			table.FolderEntries.DeletedAt.SET(j.Int64(time.Now().UnixMilli())),
 			table.FolderEntries.DeletedAtModseq.SET(j.Int(int64(modSeq))),
 		).
 		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)).
@@ -789,7 +789,7 @@ func (r repo) DeleteEntryByRange(ctx context.Context, folderID ulid.ULID, ranges
 		var rows []model.FolderEntries
 		stmt := table.FolderEntries.UPDATE().
 			SET(
-				table.FolderEntries.DeletedAt.SET(sqlite.Timestamp(now)),
+				table.FolderEntries.DeletedAt.SET(j.Int64(now.UnixMilli())),
 				table.FolderEntries.DeletedAtModseq.SET(j.Int(int64(modSeq))),
 			).
 			WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)).
@@ -849,7 +849,7 @@ func (r repo) DeletedEntries(ctx context.Context, folderID ulid.ULID, deletedLt 
 	stmt := j.SELECT(table.FolderEntries.AllColumns).
 		FROM(table.FolderEntries).
 		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)).
-			AND(table.FolderEntries.DeletedAt.LT(sqlite.Timestamp(deletedLt)))).
+			AND(table.FolderEntries.DeletedAt.LT(j.Int64(deletedLt.UnixMilli())))).
 		ORDER_BY(table.FolderEntries.DeletedAt).
 		LIMIT(int64(limit))
 	if err := r.executor.Query(ctx, stmt, &rows); err != nil {

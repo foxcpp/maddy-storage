@@ -26,8 +26,8 @@ type foldersTable struct {
 	Subscribed sqlite.ColumnInteger
 	SortOrder  sqlite.ColumnInteger
 	Meta       sqlite.ColumnBlob
-	CreatedAt  sqlite.ColumnTimestamp
-	UpdatedAt  sqlite.ColumnTimestamp
+	CreatedAt  sqlite.ColumnInteger
+	UpdatedAt  sqlite.ColumnInteger
 
 	AllColumns     sqlite.ColumnList
 	MutableColumns sqlite.ColumnList
@@ -78,8 +78,8 @@ func newFoldersTableImpl(schemaName, tableName, alias string) foldersTable {
 		SubscribedColumn = sqlite.IntegerColumn("subscribed")
 		SortOrderColumn  = sqlite.IntegerColumn("sort_order")
 		MetaColumn       = sqlite.BlobColumn("meta")
-		CreatedAtColumn  = sqlite.TimestampColumn("created_at")
-		UpdatedAtColumn  = sqlite.TimestampColumn("updated_at")
+		CreatedAtColumn  = sqlite.IntegerColumn("created_at")
+		UpdatedAtColumn  = sqlite.IntegerColumn("updated_at")
 		allColumns       = sqlite.ColumnList{IDColumn, ParentIDColumn, AccountIDColumn, NameColumn, PathColumn, RoleColumn, SubscribedColumn, SortOrderColumn, MetaColumn, CreatedAtColumn, UpdatedAtColumn}
 		mutableColumns   = sqlite.ColumnList{ParentIDColumn, AccountIDColumn, NameColumn, PathColumn, RoleColumn, SubscribedColumn, SortOrderColumn, MetaColumn, CreatedAtColumn, UpdatedAtColumn}
 		defaultColumns   = sqlite.ColumnList{ParentIDColumn, NameColumn, PathColumn, RoleColumn, SubscribedColumn, SortOrderColumn, MetaColumn, CreatedAtColumn, UpdatedAtColumn}

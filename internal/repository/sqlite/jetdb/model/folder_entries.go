@@ -7,10 +7,6 @@
 
 package model
 
-import (
-	"time"
-)
-
 type FolderEntries struct {
 	FolderID        []byte
 	MessageID       *[]byte
@@ -18,6 +14,6 @@ type FolderEntries struct {
 	Modseq          int64
 	CreatedAtModseq int64
 	DeletedAtModseq *int64
-	CreatedAt       time.Time
-	DeletedAt       *time.Time
+	CreatedAt       int64
+	DeletedAt       *int64
 }

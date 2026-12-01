@@ -93,8 +93,8 @@ func (f *fixture) mkMessage(modSeq uint64) ulid.ULID {
 		ReceivedAt:      now,
 		Modseq:          int64(modSeq),
 		CreatedAtModseq: int64(modSeq),
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		CreatedAt:       now.UnixMilli(),
+		UpdatedAt:       now.UnixMilli(),
 		Meta:            []byte("{}"),
 		Content:         []byte("{}"),
 	})
@@ -325,8 +325,11 @@ func TestFolder_GetByAccount(t *testing.T) {
 	f := newFixture(t)
 
 	inbox := f.mkFolder(f.acct, nil, folder.FolderINBOX)
+	time.Sleep(2 * time.Millisecond) // space-out writes a bit so CreatedAt sorting stays deterministic with reduced precision
 	work := f.mkFolder(f.acct, nil, "Work")
+	time.Sleep(2 * time.Millisecond)
 	f.mkFolder(f.acct, work, "Proj_100%")
+	time.Sleep(2 * time.Millisecond)
 	archive := f.mkFolder(f.acct, work, "archive")
 
 	inbox.SetRole(folder.RoleInbox)

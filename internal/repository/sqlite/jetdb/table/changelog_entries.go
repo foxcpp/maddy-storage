@@ -17,7 +17,7 @@ type changelogEntriesTable struct {
 	sqlite.Table
 
 	// Columns
-	At        sqlite.ColumnTimestamp
+	At        sqlite.ColumnInteger
 	Type      sqlite.ColumnString
 	AccountID sqlite.ColumnBlob
 	FolderID  sqlite.ColumnBlob
@@ -65,7 +65,7 @@ func newChangelogEntriesTable(schemaName, tableName, alias string) *ChangelogEnt
 
 func newChangelogEntriesTableImpl(schemaName, tableName, alias string) changelogEntriesTable {
 	var (
-		AtColumn        = sqlite.TimestampColumn("at")
+		AtColumn        = sqlite.IntegerColumn("at")
 		TypeColumn      = sqlite.StringColumn("type")
 		AccountIDColumn = sqlite.BlobColumn("account_id")
 		FolderIDColumn  = sqlite.BlobColumn("folder_id")
@@ -74,7 +74,7 @@ func newChangelogEntriesTableImpl(schemaName, tableName, alias string) changelog
 		DataColumn      = sqlite.BlobColumn("data")
 		allColumns      = sqlite.ColumnList{AtColumn, TypeColumn, AccountIDColumn, FolderIDColumn, MessageIDColumn, MetaColumn, DataColumn}
 		mutableColumns  = sqlite.ColumnList{AtColumn, TypeColumn, AccountIDColumn, FolderIDColumn, MessageIDColumn, MetaColumn, DataColumn}
-		defaultColumns  = sqlite.ColumnList{FolderIDColumn, MessageIDColumn, MetaColumn, DataColumn}
+		defaultColumns  = sqlite.ColumnList{AtColumn, FolderIDColumn, MessageIDColumn, MetaColumn, DataColumn}
 	)
 
 	return changelogEntriesTable{

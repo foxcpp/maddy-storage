@@ -3,12 +3,12 @@
 CREATE TABLE accounts (
       id BLOB NOT NULL PRIMARY KEY,
       name TEXT NOT NULL UNIQUE,
-      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
       namespace BLOB NOT NULL DEFAULT x'7b7d', -- {}
 
       UNIQUE(name)
-) WITHOUT ROWID;
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE folders (
      id BLOB NOT NULL PRIMARY KEY,
@@ -28,14 +28,14 @@ CREATE TABLE folders (
      sort_order INTEGER NOT NULL DEFAULT 1,
 
      meta BLOB NOT NULL DEFAULT x'7b7d', -- {}
-     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+     created_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
+     updated_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
 
      UNIQUE(account_id, path),
      UNIQUE(parent_id, name),
      UNIQUE(account_id, role),
      CHECK(path LIKE '%/' || name OR path = name)
-) WITHOUT ROWID;
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE imap_folders(
     folder_id BLOB NOT NULL PRIMARY KEY
@@ -55,8 +55,8 @@ CREATE TABLE messages (
       total_size INTEGER NOT NULL DEFAULT 0,
       modseq INTEGER NOT NULL,
       created_at_modseq INTEGER NOT NULL,
-      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
       meta BLOB NOT NULL DEFAULT x'7b7d', -- {}
       content BLOB NOT NULL DEFAULT x'7b7d'
 ) WITHOUT ROWID;
@@ -77,12 +77,12 @@ CREATE TABLE folder_entries (
     created_at_modseq INTEGER NOT NULL,
     deleted_at_modseq INTEGER DEFAULT NULL,
 
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_at TIMESTAMP DEFAULT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
+    deleted_at INTEGER DEFAULT NULL,
 
     UNIQUE(folder_id, uid),
     CHECK(uid > 0)
-);
+) STRICT;
 
 CREATE INDEX folder_entries_message_id ON folder_entries(message_id);
 
@@ -103,7 +103,7 @@ CREATE TABLE modseq (
         REFERENCES accounts(id)
             ON UPDATE CASCADE ON DELETE CASCADE,
     modseq INTEGER NOT NULL DEFAULT 1
-) WITHOUT ROWID;
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE recent_uids (
     folder_id BLOB NOT NULL
@@ -113,7 +113,7 @@ CREATE TABLE recent_uids (
     modseq INTEGER NOT NULL,
 
     PRIMARY KEY(folder_id, uid)
-) WITHOUT ROWID;
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE message_flags (
     message_id BLOB NOT NULL
@@ -138,7 +138,7 @@ CREATE TABLE message_parts (
     external_blob_id TEXT DEFAULT NULL,
 
     UNIQUE(message_id, path)
-) WITHOUT ROWID;
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE messages_external_id_counters (
     external_id TEXT NOT NULL PRIMARY KEY,
@@ -153,7 +153,7 @@ CREATE UNIQUE INDEX messages_external_id_counters_pending_delete
 -- Append-only event log. No foreign keys on purpose: entries must outlive
 -- the account/folder/message they describe (e.g. 'account.deleted').
 CREATE TABLE changelog_entries (
-    at TIMESTAMP NOT NULL,
+    at INTEGER NOT NULL DEFAULT (unixepoch('now')),
     type TEXT NOT NULL,
 
     account_id BLOB NOT NULL,
@@ -162,7 +162,7 @@ CREATE TABLE changelog_entries (
 
     meta BLOB NOT NULL DEFAULT x'7b7d', -- {}
     data BLOB DEFAULT NULL
-);
+) STRICT;
 CREATE INDEX changelog_entries_account_at ON changelog_entries(account_id, at);
 CREATE INDEX changelog_entries_folder_at ON changelog_entries(folder_id, at)
     WHERE folder_id IS NOT NULL;

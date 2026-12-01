@@ -264,10 +264,10 @@ func joinConds(ctx context.Context, filter *searcher.Cond, seqNumColumn j.Column
 	}
 
 	if !filter.UpdatedGt.IsZero() {
-		res = append(res, table.Messages.UpdatedAt.GT(sqlite.Timestamp(filter.UpdatedGt)))
+		res = append(res, table.Messages.UpdatedAt.GT(j.Int64(filter.UpdatedGt.UnixMilli())))
 	}
 	if !filter.UpdatedLt.IsZero() {
-		res = append(res, table.Messages.UpdatedAt.LT(sqlite.Timestamp(filter.UpdatedLt)))
+		res = append(res, table.Messages.UpdatedAt.LT(j.Int64(filter.UpdatedLt.UnixMilli())))
 	}
 	if filter.SizeGt != 0 {
 		res = append(res, table.Messages.TotalSize.GT(j.Int(int64(filter.SizeGt))))

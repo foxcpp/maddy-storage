@@ -19,8 +19,8 @@ type accountsTable struct {
 	// Columns
 	ID        sqlite.ColumnBlob
 	Name      sqlite.ColumnString
-	CreatedAt sqlite.ColumnTimestamp
-	UpdatedAt sqlite.ColumnTimestamp
+	CreatedAt sqlite.ColumnInteger
+	UpdatedAt sqlite.ColumnInteger
 	Namespace sqlite.ColumnBlob
 
 	AllColumns     sqlite.ColumnList
@@ -65,8 +65,8 @@ func newAccountsTableImpl(schemaName, tableName, alias string) accountsTable {
 	var (
 		IDColumn        = sqlite.BlobColumn("id")
 		NameColumn      = sqlite.StringColumn("name")
-		CreatedAtColumn = sqlite.TimestampColumn("created_at")
-		UpdatedAtColumn = sqlite.TimestampColumn("updated_at")
+		CreatedAtColumn = sqlite.IntegerColumn("created_at")
+		UpdatedAtColumn = sqlite.IntegerColumn("updated_at")
 		NamespaceColumn = sqlite.BlobColumn("namespace")
 		allColumns      = sqlite.ColumnList{IDColumn, NameColumn, CreatedAtColumn, UpdatedAtColumn, NamespaceColumn}
 		mutableColumns  = sqlite.ColumnList{NameColumn, CreatedAtColumn, UpdatedAtColumn, NamespaceColumn}

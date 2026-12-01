@@ -3,6 +3,7 @@ package foldersqlite
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
@@ -49,8 +50,8 @@ func asDTO(f *folder.Folder) (*model.Folders, error) {
 		Subscribed: subscribed,
 		SortOrder:  int64(f.SortOrder),
 		Meta:       meta,
-		CreatedAt:  f.CreatedAt,
-		UpdatedAt:  f.UpdatedAt,
+		CreatedAt:  f.CreatedAt.UnixMilli(),
+		UpdatedAt:  f.UpdatedAt.UnixMilli(),
 	}, nil
 }
 
@@ -71,9 +72,9 @@ func asModel(dto *model.Folders) (*folder.Folder, error) {
 		Path:             dto.Path,
 		Subscribed:       dto.Subscribed != 0,
 		SortOrder:        uint(dto.SortOrder),
-		CreatedAt:        dto.CreatedAt,
-		UpdatedAt:        dto.UpdatedAt,
-		InitialUpdatedAt: dto.UpdatedAt,
+		CreatedAt:        time.UnixMilli(dto.CreatedAt),
+		UpdatedAt:        time.UnixMilli(dto.UpdatedAt),
+		InitialUpdatedAt: time.UnixMilli(dto.UpdatedAt),
 	}
 
 	if dto.ParentID != nil {
@@ -104,7 +105,7 @@ func entryAsDTO(entry *folder.Entry) model.FolderEntries {
 		UID:             int64(entry.IMAPUID),
 		Modseq:          int64(entry.ModSeq),
 		CreatedAtModseq: int64(entry.CreatedAtModSeq),
-		CreatedAt:       entry.CreatedAt,
+		CreatedAt:       entry.CreatedAt.UnixMilli(),
 	}
 }
 
@@ -120,7 +121,7 @@ func entryAsModel(row *entryRow) (*folder.Entry, error) {
 		CreatedAtModSeq: folder.ModSeq(row.CreatedAtModseq),
 		ModSeq:          folder.ModSeq(row.Modseq),
 		SeqNum:          row.Seq,
-		CreatedAt:       row.CreatedAt,
+		CreatedAt:       time.UnixMilli(row.CreatedAt),
 	}
 
 	// message_id is set to NULL by ON DELETE SET NULL when the message is
@@ -133,7 +134,7 @@ func entryAsModel(row *entryRow) (*folder.Entry, error) {
 		entry.MsgID = msgID
 	}
 	if row.DeletedAt != nil {
-		entry.DeletedAt = *row.DeletedAt
+		entry.DeletedAt = time.UnixMilli(*row.DeletedAt)
 	}
 	if row.DeletedAtModseq != nil {
 		entry.DeletedAtModSeq = folder.ModSeq(*row.DeletedAtModseq)

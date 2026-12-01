@@ -3,6 +3,7 @@ package messagesqlite
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
@@ -30,8 +31,8 @@ func asDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.Messa
 		TotalSize:       int64(m.TotalSize),
 		Modseq:          int64(m.ModSeq),
 		CreatedAtModseq: int64(m.CreatedAtModSeq),
-		CreatedAt:       m.CreatedAt,
-		UpdatedAt:       m.UpdatedAt,
+		CreatedAt:       m.CreatedAt.UnixMilli(),
+		UpdatedAt:       m.UpdatedAt.UnixMilli(),
 		Meta:            metaJSON,
 		Content:         contentJSON,
 	}
@@ -117,8 +118,8 @@ func asModel(partial message.PartialMsgMask, dto *model.Messages, flags []model.
 		ModSeq:          folder.ModSeq(dto.Modseq),
 		ReceivedAt:      dto.ReceivedAt,
 		TotalSize:       uint32(dto.TotalSize),
-		CreatedAt:       dto.CreatedAt,
-		UpdatedAt:       dto.UpdatedAt,
+		CreatedAt:       time.UnixMilli(dto.CreatedAt),
+		UpdatedAt:       time.UnixMilli(dto.UpdatedAt),
 	}
 
 	if partial.Has(message.PartialMsgMetadata) {

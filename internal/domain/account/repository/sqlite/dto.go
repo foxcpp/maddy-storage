@@ -3,6 +3,7 @@ package accountsql
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
@@ -18,8 +19,8 @@ func asDTO(m *account.Account) (*model.Accounts, error) {
 	return &model.Accounts{
 		ID:        m.ID[:],
 		Name:      m.Name,
-		CreatedAt: m.CreatedAt,
-		UpdatedAt: m.UpdatedAt,
+		CreatedAt: m.CreatedAt.UnixMilli(),
+		UpdatedAt: m.UpdatedAt.UnixMilli(),
 		Namespace: namespaceBlob,
 	}, nil
 }
@@ -27,8 +28,8 @@ func asDTO(m *account.Account) (*model.Accounts, error) {
 func asModel(dto *model.Accounts) (*account.Account, error) {
 	acct := &account.Account{
 		Name:      dto.Name,
-		CreatedAt: dto.CreatedAt,
-		UpdatedAt: dto.UpdatedAt,
+		CreatedAt: time.UnixMilli(dto.CreatedAt),
+		UpdatedAt: time.UnixMilli(dto.UpdatedAt),
 	}
 
 	if len(dto.ID) != len(ulid.ULID{}) {

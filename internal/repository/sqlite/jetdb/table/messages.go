@@ -23,8 +23,8 @@ type messagesTable struct {
 	TotalSize       sqlite.ColumnInteger
 	Modseq          sqlite.ColumnInteger
 	CreatedAtModseq sqlite.ColumnInteger
-	CreatedAt       sqlite.ColumnTimestamp
-	UpdatedAt       sqlite.ColumnTimestamp
+	CreatedAt       sqlite.ColumnInteger
+	UpdatedAt       sqlite.ColumnInteger
 	Meta            sqlite.ColumnBlob
 	Content         sqlite.ColumnBlob
 
@@ -74,8 +74,8 @@ func newMessagesTableImpl(schemaName, tableName, alias string) messagesTable {
 		TotalSizeColumn       = sqlite.IntegerColumn("total_size")
 		ModseqColumn          = sqlite.IntegerColumn("modseq")
 		CreatedAtModseqColumn = sqlite.IntegerColumn("created_at_modseq")
-		CreatedAtColumn       = sqlite.TimestampColumn("created_at")
-		UpdatedAtColumn       = sqlite.TimestampColumn("updated_at")
+		CreatedAtColumn       = sqlite.IntegerColumn("created_at")
+		UpdatedAtColumn       = sqlite.IntegerColumn("updated_at")
 		MetaColumn            = sqlite.BlobColumn("meta")
 		ContentColumn         = sqlite.BlobColumn("content")
 		allColumns            = sqlite.ColumnList{IDColumn, DateColumn, ReceivedAtColumn, TotalSizeColumn, ModseqColumn, CreatedAtModseqColumn, CreatedAtColumn, UpdatedAtColumn, MetaColumn, ContentColumn}
