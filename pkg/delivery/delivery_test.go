@@ -11,6 +11,7 @@ import (
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
+	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	searchersqlcommon "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
@@ -46,6 +47,7 @@ func initTestContainer(t *testing.T) (*Container, *storememory.Store) {
 		repos,
 		searcher,
 		blobStore, blobStore,
+		lockmemory.New(),
 	)
 	if err != nil {
 		t.Fatalf("create message use case: %v", err)

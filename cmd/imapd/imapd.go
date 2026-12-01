@@ -12,6 +12,7 @@ import (
 	maddy_storage "github.com/foxcpp/maddy-storage"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	storefs "github.com/foxcpp/maddy-storage/internal/domain/blob/store/fs"
+	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
 	"github.com/foxcpp/maddy-storage/pkg/imap2"
 	"go.uber.org/zap"
 
@@ -22,6 +23,7 @@ func main() {
 	addr := flag.String("listen", "127.0.0.1:143", "addr:port to listen on")
 	sqliteDB := flag.String("sqlite", "", "path to sqlite DB to operate on")
 	blobFS := flag.String("blobfs", "", "path to store message blobs in")
+	lockDir := flag.String("lockdir", "", "path to directory for blob locks (defaults to sibling of blobfs)")
 	pprof := flag.String("pprof", "", "path to pprof server address")
 	deduplicate := flag.Bool("deduplicate", false,
 		"store identical external message parts once, keyed by content hash "+
@@ -54,6 +56,10 @@ func main() {
 
 	if *sqliteDB != "" {
 		cfg := maddy_storage.DefaultsSQLite
+		cfg.LockDir, err = flock.ResolveDirectory(*lockDir, *blobFS)
+		if err != nil {
+			logger.Fatal("failed to resolve lock directory", zap.Error(err))
+		}
 		if *deduplicate {
 			// DefaultsSQLite already carries the documented values.
 			cfg.Deduplicate.Enabled = true

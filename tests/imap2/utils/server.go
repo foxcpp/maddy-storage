@@ -6,6 +6,7 @@ import (
 	"flag"
 	"math/rand"
 	"net"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	recentsqlcommon "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/sqlite"
 	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	metaonlysqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher/scan"
@@ -275,12 +277,17 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		repos,
 		s.Searcher,
 	)
+	blobLocker, err := flock.New(filepath.Join(t.TempDir(), "locks"))
+	if err != nil {
+		t.Fatalf("create blob locker: %v", err)
+	}
 	msgUC, err := messageusecase.New(
 		messageusecase.Config{Deduplicate: s.dedupConfig},
 		repos,
 		s.Searcher,
 		blobStore,
 		tempBlobStore,
+		blobLocker,
 	)
 	if err != nil {
 		t.Fatalf("create message use case: %v", err)

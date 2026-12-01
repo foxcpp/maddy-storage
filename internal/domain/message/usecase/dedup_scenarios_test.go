@@ -14,6 +14,7 @@ import (
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
+	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	searchersqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
@@ -37,6 +38,7 @@ type dedupEnv struct {
 	searcher  searcher.Searcher
 	blobs     *storememory.Store
 	temp      *storememory.Store
+	locker    *lockmemory.Locker
 	accounts  accountusecase.Account
 }
 
@@ -52,6 +54,7 @@ func newDedupEnv(t *testing.T) *dedupEnv {
 		searcher:  searchersqlite.New(db, searchersqlite.Cfg{}),
 		blobs:     storememory.New(),
 		temp:      storememory.New(),
+		locker:    lockmemory.New(),
 		accounts:  accountusecase.NewAccount(accountusecase.Cfg{}, container, accountusecase.StubAuth{}),
 	}
 }
@@ -60,7 +63,7 @@ func newDedupEnv(t *testing.T) *dedupEnv {
 func (e *dedupEnv) usecase(cfg dedup.Config) Usecase {
 	e.t.Helper()
 
-	uc, err := New(Config{Deduplicate: cfg}, e.container, e.searcher, e.blobs, e.temp)
+	uc, err := New(Config{Deduplicate: cfg}, e.container, e.searcher, e.blobs, e.temp, e.locker)
 	require.NoError(e.t, err)
 	return uc
 }
@@ -435,6 +438,7 @@ func TestDedup_UnknownHashRejectedAtConstruction(t *testing.T) {
 	uc, err := New(
 		Config{Deduplicate: dedup.Config{Enabled: true, Hash: "md5"}},
 		env.container, env.searcher, env.blobs, env.temp,
+		env.locker,
 	)
 	require.ErrorContains(t, err, "md5")
 	require.Equal(t, Usecase{}, uc, "no partially built use case may be returned")

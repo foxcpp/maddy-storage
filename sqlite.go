@@ -10,6 +10,7 @@ import (
 	recentsqlcommon "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/sqlite"
 	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
 	metaonlysqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher/scan"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
@@ -18,6 +19,9 @@ import (
 )
 
 type SQLiteConfig struct {
+	// LockDir is required and must be shared by all processes using the blob store.
+	// It must not be writable by untrusted users.
+	LockDir    string
 	SQLite     sqlite.Cfg
 	Repos      sqliterepos.ReposConfig
 	ScanSearch scan.Cfg
@@ -64,6 +68,13 @@ func NewUsingSQLite(
 	blobStore blob.Store,
 	tempStore blob.Store,
 ) (*Container, error) {
+	if cfg.LockDir == "" {
+		return nil, fmt.Errorf("lock directory is required")
+	}
+	blobLocker, err := flock.New(cfg.LockDir)
+	if err != nil {
+		return nil, fmt.Errorf("blob locker: %w", err)
+	}
 	c := &Container{}
 
 	db, err := sqlite.New(path, cfg.SQLite)
@@ -97,6 +108,7 @@ func NewUsingSQLite(
 		c.Searcher,
 		blobStore,
 		tempStore,
+		blobLocker,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("message use case: %w", err)

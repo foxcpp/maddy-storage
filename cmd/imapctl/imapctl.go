@@ -10,6 +10,7 @@ import (
 	maddy_storage "github.com/foxcpp/maddy-storage"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	storefs "github.com/foxcpp/maddy-storage/internal/domain/blob/store/fs"
+	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	storagecli "github.com/foxcpp/maddy-storage/pkg/cli"
@@ -40,8 +41,13 @@ func storageInit(c *cli.Context) (storagecli.App, error) {
 	var container *maddy_storage.Container
 	if c.IsSet("sqlite") {
 		var err error
+		cfg := maddy_storage.DefaultsSQLite
+		cfg.LockDir, err = flock.ResolveDirectory(c.String("lockdir"), c.String("blobfs"))
+		if err != nil {
+			return storagecli.App{}, fmt.Errorf("resolve lock directory: %w", err)
+		}
 		container, err = maddy_storage.NewUsingSQLite(
-			maddy_storage.DefaultsSQLite,
+			cfg,
 			c.Path("sqlite"),
 			maddy_storage.StubAuth{},
 			blobStore,
@@ -84,6 +90,10 @@ func main() {
 		&cli.StringFlag{
 			Name:  "blobfs",
 			Usage: "Path to the directory to use to store messages",
+		},
+		&cli.StringFlag{
+			Name:  "lockdir",
+			Usage: "Path to the directory for blob locks",
 		},
 	}
 	app.Authors = []*cli.Author{

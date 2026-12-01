@@ -5,6 +5,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
@@ -36,12 +37,13 @@ type repoProvider interface {
 }
 
 type Usecase struct {
-	cfg       Config
-	repos     repoProvider
-	searcher  searcher.Searcher
-	blobStore blob.Store
-	tempStore blob.Store
-	dedup     dedup.Service
+	cfg        Config
+	repos      repoProvider
+	searcher   searcher.Searcher
+	blobStore  blob.Store
+	tempStore  blob.Store
+	blobLocker locker.Locker
+	dedup      dedup.Service
 }
 
 func New(
@@ -50,6 +52,7 @@ func New(
 	searcher searcher.Searcher,
 	blobStore blob.Store,
 	tempStore blob.Store,
+	blobLocker locker.Locker,
 ) (Usecase, error) {
 	dedupStore, err := dedup.New(cfg.Deduplicate, blobStore, tempStore)
 	if err != nil {
@@ -57,12 +60,13 @@ func New(
 	}
 
 	uc := Usecase{
-		cfg:       cfg,
-		repos:     repos,
-		searcher:  searcher,
-		blobStore: blobStore,
-		tempStore: tempStore,
-		dedup:     dedupStore,
+		cfg:        cfg,
+		repos:      repos,
+		searcher:   searcher,
+		blobStore:  blobStore,
+		tempStore:  tempStore,
+		blobLocker: blobLocker,
+		dedup:      dedupStore,
 	}
 	if uc.cfg.InlineMaxPartSize == 0 {
 		uc.cfg.InlineMaxPartSize = defaultInlineMaxPartSize
