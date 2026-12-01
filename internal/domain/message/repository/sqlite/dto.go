@@ -1,7 +1,6 @@
 package messagesqlite
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 	"uuid"
@@ -12,6 +11,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	j "github.com/go-jet/jet/v2/sqlite"
+	"github.com/goccy/go-json"
 )
 
 func asDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.MessageParts, error) {
@@ -38,6 +38,8 @@ func asDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.Messa
 		Content:         contentJSON,
 	}
 
+	asDTOEnvelopeColumns(m.Content, msg)
+
 	flags := flagsAsDTO(m.ID, m.Flags)
 
 	parts := make([]model.MessageParts, len(m.Parts))
@@ -61,6 +63,46 @@ func asDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.Messa
 	}
 
 	return msg, flags, parts, nil
+}
+
+// asDTOEnvelopeColumns fills the denormalized envelope columns on the messages
+// row. They exist so the searcher can filter and sort without reading the
+// content blob; the blob itself stays the source of truth.
+//
+// The values mirror json_extract(content, ...) exactly rather than being
+// normalised, because the searcher's ordering depends on the distinction
+// between a missing value and an empty one:
+//
+//   - a NULL column means the JSON path is absent (no envelope, or an empty
+//     address list), which is what sorts NULLS FIRST;
+//   - an empty string means the path exists but holds "", which is a distinct
+//     and later sort position;
+//   - a zero date is stored as-is rather than dropped, so that the sent-date
+//     sort orders it first (as the JSON text did) while the filters can still
+//     NULLIF it away in favour of received_at.
+func asDTOEnvelopeColumns(content *message.ContentData, msg *model.Messages) {
+	if content == nil || content.Envelope == nil {
+		return
+	}
+	env := content.Envelope
+
+	date := env.Date
+	msg.EnvelopeDate = &date
+
+	msg.FromAddr, msg.FromName = firstAddress(env.From)
+	msg.ToAddr, msg.ToName = firstAddress(env.To)
+	msg.CcAddr, _ = firstAddress(env.Cc)
+}
+
+// firstAddress splits the first address of a list into its address and display
+// name parts, both NULL only when the list is empty.
+func firstAddress(addrs []*message.Address) (addr, name *string) {
+	if len(addrs) == 0 || addrs[0] == nil {
+		return nil, nil
+	}
+
+	a, n := addrs[0].Address, addrs[0].Name
+	return &a, &n
 }
 
 func flagsAsDTO(id uuid.UUID, flags []string) []model.MessageFlags {

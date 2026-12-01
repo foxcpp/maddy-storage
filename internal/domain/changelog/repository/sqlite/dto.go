@@ -1,7 +1,6 @@
 package changelogsqlite
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
+	"github.com/goccy/go-json"
 )
 
 func asDTO(ent *changelog.Entry) (*model.ChangelogEntries, error) {

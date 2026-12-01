@@ -1,7 +1,6 @@
 package foldersqlite
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 	"uuid"
@@ -9,6 +8,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
+	"github.com/goccy/go-json"
 )
 
 // entryRow is folder_entries plus the sequence number computed by the

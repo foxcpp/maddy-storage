@@ -1,13 +1,13 @@
 package accountsql
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
+	"github.com/goccy/go-json"
 )
 
 func asDTO(m *account.Account) (*model.Accounts, error) {
