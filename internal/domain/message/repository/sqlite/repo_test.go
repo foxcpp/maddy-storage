@@ -408,7 +408,9 @@ func TestMessage_TouchMsgs(t *testing.T) {
 	f := newFixture(t)
 
 	a := f.store(withModSeq(3))
+	time.Sleep(2 * time.Millisecond) // pad out operations to ensure updated_at timestamps are different
 	b := f.store(withModSeq(20))
+	time.Sleep(2 * time.Millisecond)
 	other := f.store(withModSeq(3))
 
 	require.NoError(t, f.repo.TouchMsgs(f.ctx, []uuid.UUID{a.ID, b.ID}, 10))
