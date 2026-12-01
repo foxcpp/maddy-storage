@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"runtime/trace"
+	"uuid"
 
 	"github.com/emersion/go-message/textproto"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
@@ -15,7 +16,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/mimeutils"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
@@ -41,7 +41,7 @@ func (p PartSpecifier) Includes(other PartSpecifier) bool {
 }
 
 func (uc *Usecase) FetchByIDs(
-	ctx context.Context, ids []ulid.ULID,
+	ctx context.Context, ids []uuid.UUID,
 	partial message.PartialMsgMask,
 ) ([]message.Msg, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.FetchByIDs").End()
@@ -55,7 +55,7 @@ func (uc *Usecase) FetchByIDs(
 }
 
 func (uc *Usecase) Fetch(
-	ctx context.Context, accountID, folderID ulid.ULID,
+	ctx context.Context, accountID, folderID uuid.UUID,
 	ids folder.Range, modSeqGt folder.ModSeq, returnSeq bool,
 	partial message.PartialMsgMask,
 ) ([]FetchedMessage, error) {
@@ -70,10 +70,10 @@ func (uc *Usecase) Fetch(
 		return nil, nil
 	}
 
-	entByMsgID := make(map[ulid.ULID]folder.Entry, len(entries))
-	msgIDs := make([]ulid.ULID, 0, len(entries))
+	entByMsgID := make(map[uuid.UUID]folder.Entry, len(entries))
+	msgIDs := make([]uuid.UUID, 0, len(entries))
 	for _, ent := range entries {
-		if ent.MsgID.IsZero() {
+		if ent.MsgID == (uuid.UUID{}) {
 			contextlib.Logger(ctx).Info("folder entry without MsgID returned",
 				zap.Stringer("folder_id", folderID),
 				zap.Uint32("uid", ent.IMAPUID),

@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
@@ -70,7 +70,7 @@ type FolderData struct {
 	MaxModSeq folder.ModSeq
 }
 
-func (f Folder) GetByRole(ctx context.Context, accountID ulid.ULID, role folder.Role, fallbackName string) (*folder.Folder, error) {
+func (f Folder) GetByRole(ctx context.Context, accountID uuid.UUID, role folder.Role, fallbackName string) (*folder.Folder, error) {
 	roleFolder, err := f.repos.Folder().GetByAccount(ctx, accountID, folder.Filter{
 		Role: &role,
 	}, folder.OrderByName)
@@ -95,7 +95,7 @@ func (f Folder) GetByRole(ctx context.Context, accountID ulid.ULID, role folder.
 // matchingDescendants fetches all folders matching the filter using a single
 // query and groups them by the path of each of their ancestors, so that the
 // result for a folder is descendants[folder.Path].
-func (f Folder) matchingDescendants(ctx context.Context, accountID ulid.ULID, filter *folder.Filter, order folder.Order) (map[string][]folder.Folder, error) {
+func (f Folder) matchingDescendants(ctx context.Context, accountID uuid.UUID, filter *folder.Filter, order folder.Order) (map[string][]folder.Folder, error) {
 	if filter.PathPrefix != nil {
 		panic("PathPrefix not supported for descendant filtering")
 	}
@@ -118,7 +118,7 @@ func (f Folder) matchingDescendants(ctx context.Context, accountID ulid.ULID, fi
 	return descendants, nil
 }
 
-func (f Folder) List(ctx context.Context, accountID ulid.ULID, opts *ListOpts, order folder.Order) ([]FolderData, error) {
+func (f Folder) List(ctx context.Context, accountID uuid.UUID, opts *ListOpts, order folder.Order) ([]FolderData, error) {
 	foundRoots, err := f.repos.Folder().GetByAccount(ctx, accountID, opts.Filter, order)
 	if err != nil {
 		return nil, err
@@ -127,17 +127,17 @@ func (f Folder) List(ctx context.Context, accountID ulid.ULID, opts *ListOpts, o
 		return nil, nil
 	}
 
-	var hasChildren map[ulid.ULID]struct{}
+	var hasChildren map[uuid.UUID]struct{}
 	if opts.CheckChildren {
-		hasChildren = make(map[ulid.ULID]struct{}, len(foundRoots))
+		hasChildren = make(map[uuid.UUID]struct{}, len(foundRoots))
 		for _, fold := range foundRoots {
 			hasChildren[fold.ParentID] = struct{}{}
 		}
 	}
 
-	var imapByID map[ulid.ULID]folder.IMAPFolder
+	var imapByID map[uuid.UUID]folder.IMAPFolder
 	if opts.ReturnIMAPMeta {
-		ids := make([]ulid.ULID, len(foundRoots))
+		ids := make([]uuid.UUID, len(foundRoots))
 		for i, fold := range foundRoots {
 			ids[i] = fold.ID
 		}
@@ -145,7 +145,7 @@ func (f Folder) List(ctx context.Context, accountID ulid.ULID, opts *ListOpts, o
 		if err != nil {
 			return nil, fmt.Errorf("get imap folder: %w", err)
 		}
-		imapByID = make(map[ulid.ULID]folder.IMAPFolder, len(folders))
+		imapByID = make(map[uuid.UUID]folder.IMAPFolder, len(folders))
 		for _, f := range folders {
 			imapByID[f.ID] = f
 		}
@@ -153,7 +153,7 @@ func (f Folder) List(ctx context.Context, accountID ulid.ULID, opts *ListOpts, o
 
 	var folderStats, unseenStats, deletedStats searcher.SearchResult
 	if opts.CountMsgs || opts.CountDeleted || opts.CountUnseen || opts.CountSize {
-		rootIDs := make([]ulid.ULID, len(foundRoots))
+		rootIDs := make([]uuid.UUID, len(foundRoots))
 		for i, fold := range foundRoots {
 			rootIDs[i] = fold.ID
 		}
@@ -272,7 +272,7 @@ func (f Folder) List(ctx context.Context, accountID ulid.ULID, opts *ListOpts, o
 	return dataList, nil
 }
 
-func (f Folder) Create(ctx context.Context, accountID ulid.ULID, path string, role folder.Role, createParent bool) (*folder.Folder, error) {
+func (f Folder) Create(ctx context.Context, accountID uuid.UUID, path string, role folder.Role, createParent bool) (*folder.Folder, error) {
 	var parent *folder.Folder
 	name := path
 	if strings.Contains(path, folder.PathSeparator) {
@@ -315,7 +315,7 @@ func (f Folder) Create(ctx context.Context, accountID ulid.ULID, path string, ro
 	return newFolder, nil
 }
 
-func (f Folder) Rename(ctx context.Context, accountID ulid.ULID, oldPath, newPath string, createParent bool) ([]folder.RenamedFolder, error) {
+func (f Folder) Rename(ctx context.Context, accountID uuid.UUID, oldPath, newPath string, createParent bool) ([]folder.RenamedFolder, error) {
 	if oldPath == newPath {
 		return nil, nil
 	}
@@ -381,7 +381,7 @@ func (f Folder) Rename(ctx context.Context, accountID ulid.ULID, oldPath, newPat
 	return renamed, nil
 }
 
-func (f Folder) Delete(ctx context.Context, accountID ulid.ULID, recursive bool, path string) ([]folder.DeletedFolder, error) {
+func (f Folder) Delete(ctx context.Context, accountID uuid.UUID, recursive bool, path string) ([]folder.DeletedFolder, error) {
 	if !recursive {
 		deleted, err := f.repos.Folder().GetByPath(ctx, accountID, path)
 		if err != nil {
@@ -401,7 +401,7 @@ func (f Folder) Delete(ctx context.Context, accountID ulid.ULID, recursive bool,
 	return f.repos.Folder().DeleteTree(ctx, accountID, path)
 }
 
-func (f Folder) Subscribe(ctx context.Context, accountID ulid.ULID, path string) error {
+func (f Folder) Subscribe(ctx context.Context, accountID uuid.UUID, path string) error {
 	fold, err := f.repos.Folder().GetByPath(ctx, accountID, path)
 	if err != nil {
 		return err
@@ -415,7 +415,7 @@ func (f Folder) Subscribe(ctx context.Context, accountID ulid.ULID, path string)
 	return nil
 }
 
-func (f Folder) Unsubscribe(ctx context.Context, accountID ulid.ULID, path string) error {
+func (f Folder) Unsubscribe(ctx context.Context, accountID uuid.UUID, path string) error {
 	fold, err := f.repos.Folder().GetByPath(ctx, accountID, path)
 	if err != nil {
 		return err

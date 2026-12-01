@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"runtime/trace"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
@@ -23,7 +23,7 @@ type CopyData struct {
 	ModSeq        folder.ModSeq
 }
 
-func (uc *Usecase) Copy(ctx context.Context, accountID ulid.ULID, ids folder.Range, sourceID ulid.ULID, targetPath string) (*CopyData, error) {
+func (uc *Usecase) Copy(ctx context.Context, accountID uuid.UUID, ids folder.Range, sourceID uuid.UUID, targetPath string) (*CopyData, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.Copy").End()
 
 	log := contextlib.Logger(ctx)
@@ -53,7 +53,7 @@ func (uc *Usecase) Copy(ctx context.Context, accountID ulid.ULID, ids folder.Ran
 	if err != nil {
 		return nil, err
 	}
-	msgIDs := make([]ulid.ULID, 0, len(sourceEntries))
+	msgIDs := make([]uuid.UUID, 0, len(sourceEntries))
 	for _, sourceEntry := range sourceEntries {
 		msgIDs = append(msgIDs, sourceEntry.MsgID)
 	}
@@ -69,7 +69,7 @@ func (uc *Usecase) Copy(ctx context.Context, accountID ulid.ULID, ids folder.Ran
 		TargetIMAP: &targetIMAP,
 	}
 
-	var sourceToTargetEnt map[ulid.ULID]*folder.Entry
+	var sourceToTargetEnt map[uuid.UUID]*folder.Entry
 
 	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
 		// Avoiding deadlocks, order matters.
@@ -81,7 +81,7 @@ func (uc *Usecase) Copy(ctx context.Context, accountID ulid.ULID, ids folder.Ran
 		copyData.ModSeq = copyModSeq
 
 		// CONSISTENCY: Some messages might be gone at this point, will skip later.
-		oldToNewMsgID := make(map[ulid.ULID]ulid.ULID, len(msgs))
+		oldToNewMsgID := make(map[uuid.UUID]uuid.UUID, len(msgs))
 		for i, msg := range msgs {
 			oldID := msg.ID
 			msgs[i] = *msg.Copy(copyModSeq)
@@ -97,7 +97,7 @@ func (uc *Usecase) Copy(ctx context.Context, accountID ulid.ULID, ids folder.Ran
 			return fmt.Errorf("nextuid: %w", err)
 		}
 		targetEntries := make([]folder.Entry, 0, len(msgs))
-		sourceToTargetEnt = make(map[ulid.ULID]*folder.Entry, len(msgs))
+		sourceToTargetEnt = make(map[uuid.UUID]*folder.Entry, len(msgs))
 		for i, e := range sourceEntries {
 			// CONSISTENCY: Some created entries might referer to non-existing messages now.
 			newMsgID, ok := oldToNewMsgID[e.MsgID]
@@ -154,8 +154,8 @@ func (uc *Usecase) Copy(ctx context.Context, accountID ulid.ULID, ids folder.Ran
 	return copyData, nil
 }
 
-func (uc *Usecase) Move(ctx context.Context, accountID ulid.ULID,
-	ids folder.Range, sourceID ulid.ULID, targetPath string,
+func (uc *Usecase) Move(ctx context.Context, accountID uuid.UUID,
+	ids folder.Range, sourceID uuid.UUID, targetPath string,
 	returnSeq bool,
 ) (*CopyData, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.Move").End()
@@ -211,7 +211,7 @@ func (uc *Usecase) Move(ctx context.Context, accountID ulid.ULID,
 			return err
 		}
 		targetEntries := make([]folder.Entry, 0, len(targetUIDs))
-		sourceIDs := make([]ulid.ULID, len(sourceEntries))
+		sourceIDs := make([]uuid.UUID, len(sourceEntries))
 		for i, e := range sourceEntries {
 			sourceIDs[i] = e.MsgID
 			targetEntries = append(targetEntries,

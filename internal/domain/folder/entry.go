@@ -3,13 +3,12 @@ package folder
 import (
 	"fmt"
 	"time"
-
-	"github.com/oklog/ulid/v2"
+	"uuid"
 )
 
 type Entry struct {
-	FolderID        ulid.ULID
-	MsgID           ulid.ULID
+	FolderID        uuid.UUID
+	MsgID           uuid.UUID
 	IMAPUID         uint32
 	ModSeq          ModSeq
 	CreatedAtModSeq ModSeq
@@ -23,7 +22,7 @@ func (e Entry) String() string {
 	return fmt.Sprintf("{FolderID: %v, MsgID: %v, UID: %v}", e.FolderID, e.MsgID, e.IMAPUID)
 }
 
-func NewEntry(folderID, msgID ulid.ULID, uid uint32, modSeq ModSeq, createdAt time.Time) Entry {
+func NewEntry(folderID, msgID uuid.UUID, uid uint32, modSeq ModSeq, createdAt time.Time) Entry {
 	return Entry{
 		FolderID:        folderID,
 		MsgID:           msgID,

@@ -4,13 +4,13 @@ import (
 	"fmt"
 	"time"
 	"unicode/utf8"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
-	"github.com/oklog/ulid/v2"
 )
 
 type Account struct {
-	ID        ulid.ULID
+	ID        uuid.UUID
 	Name      string
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -24,7 +24,7 @@ func NewAccount(name string) (*Account, error) {
 
 	now := time.Now()
 	return &Account{
-		ID:        ulid.Make(),
+		ID:        uuid.NewV7(),
 		Name:      name,
 		CreatedAt: now,
 		UpdatedAt: now,

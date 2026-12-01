@@ -3,6 +3,7 @@ package foldersqlite
 import (
 	"context"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
@@ -11,7 +12,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	j "github.com/go-jet/jet/v2/sqlite"
-	"github.com/oklog/ulid/v2"
 )
 
 type WatcherConfig struct {
@@ -41,7 +41,7 @@ type changedEntryRow struct {
 	MsgModSeq int64
 }
 
-func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since folder.ModSeqState, types folder.ChangeType) ([]folder.EntryChange, error) {
+func (w Watcher) Sync(ctx context.Context, folders []uuid.UUID, since folder.ModSeqState, types folder.ChangeType) ([]folder.EntryChange, error) {
 	if types == folder.ChangeNone || len(folders) == 0 {
 		return nil, nil
 	}
@@ -158,7 +158,7 @@ func (w Watcher) Sync(ctx context.Context, folders []ulid.ULID, since folder.Mod
 // CreatedAtModseq <= since bound, messages appended by concurrent sessions
 // would inflate the numbering and EXPUNGEs would use a seqnum beyond the
 // client's known EXISTS count ("seq too high" in imaptest runs).
-func (w Watcher) fillExpungeSeqNums(ctx context.Context, folders []ulid.ULID, since folder.ModSeqState, models []folder.EntryChange) error {
+func (w Watcher) fillExpungeSeqNums(ctx context.Context, folders []uuid.UUID, since folder.ModSeqState, models []folder.EntryChange) error {
 	deleted := make([]*folder.Entry, 0, 8)
 	for _, ch := range models {
 		if ch.Deleted != nil {
@@ -199,7 +199,7 @@ func (w Watcher) fillExpungeSeqNums(ctx context.Context, folders []ulid.ULID, si
 	// truncation win for every folder whose deletions sit below the largest
 	// deletion elsewhere in the batch. Polls normally cover a single folder, so
 	// this only matters for the multi-folder Wait path.
-	maxUID := make(map[ulid.ULID]uint32, len(folders))
+	maxUID := make(map[uuid.UUID]uint32, len(folders))
 	for _, ent := range deleted {
 		if ent.IMAPUID > maxUID[ent.FolderID] {
 			maxUID[ent.FolderID] = ent.IMAPUID
@@ -284,6 +284,6 @@ func uidExpressions(entries []*folder.Entry) []j.Expression {
 	return out
 }
 
-func (w Watcher) Wait(ctx context.Context, folders []ulid.ULID, since folder.ModSeqState, types folder.ChangeType) ([]folder.EntryChange, error) {
+func (w Watcher) Wait(ctx context.Context, folders []uuid.UUID, since folder.ModSeqState, types folder.ChangeType) ([]folder.EntryChange, error) {
 	return folder.Poll(ctx, w, w.cfg.PollInterval, folders, since, types)
 }

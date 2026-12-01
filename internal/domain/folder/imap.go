@@ -3,8 +3,7 @@ package folder
 import (
 	"context"
 	"strconv"
-
-	"github.com/oklog/ulid/v2"
+	"uuid"
 )
 
 type ModSeq uint64
@@ -14,16 +13,16 @@ func (m ModSeq) String() string {
 }
 
 type IMAPFolder struct {
-	ID          ulid.ULID
+	ID          uuid.UUID
 	UIDNext     uint32
 	UIDValidity uint32
 }
 
 type IMAPRepo interface {
-	CreateIMAPFolders(ctx context.Context, ids ...ulid.ULID) ([]IMAPFolder, error)
-	GetIMAPFolder(ctx context.Context, id ulid.ULID) (IMAPFolder, error)
-	GetIMAPFolders(ctx context.Context, ids []ulid.ULID) ([]IMAPFolder, error)
-	NextUID(ctx context.Context, folderID ulid.ULID, n int) ([]uint32, error)
-	LastModSeq(ctx context.Context, accountID ulid.ULID) (ModSeq, error)
-	NextModSeq(ctx context.Context, accountID ulid.ULID) (ModSeq, error)
+	CreateIMAPFolders(ctx context.Context, ids ...uuid.UUID) ([]IMAPFolder, error)
+	GetIMAPFolder(ctx context.Context, id uuid.UUID) (IMAPFolder, error)
+	GetIMAPFolders(ctx context.Context, ids []uuid.UUID) ([]IMAPFolder, error)
+	NextUID(ctx context.Context, folderID uuid.UUID, n int) ([]uint32, error)
+	LastModSeq(ctx context.Context, accountID uuid.UUID) (ModSeq, error)
+	NextModSeq(ctx context.Context, accountID uuid.UUID) (ModSeq, error)
 }

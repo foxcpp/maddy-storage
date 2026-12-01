@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
@@ -16,7 +17,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	j "github.com/go-jet/jet/v2/sqlite"
-	"github.com/oklog/ulid/v2"
 )
 
 type Cfg struct {
@@ -96,7 +96,7 @@ func visibleAt(e *table.FolderEntriesTable, at *folder.ModSeqState) j.BoolExpres
 // the highest UID the query can match cannot affect any sequence number the
 // caller receives. Bounding the window this way keeps a fetch of a handful of
 // entries from numbering the whole folder.
-func seqNums(at *folder.ModSeqState, folders []ulid.ULID, maxUID uint32) (sub j.SelectTable, folderID j.ColumnBlob, uid, seq j.ColumnInteger) {
+func seqNums(at *folder.ModSeqState, folders []uuid.UUID, maxUID uint32) (sub j.SelectTable, folderID j.ColumnBlob, uid, seq j.ColumnInteger) {
 	// XXX: Duplicated in folder repository code.
 	if at == nil {
 		panic("ranges.At must be set to use ranges.SeqNum or returnSeq")
@@ -380,7 +380,7 @@ type query struct {
 	seq   j.ColumnInteger // nil unless sequence numbers are joined
 }
 
-func newQuery(ctx context.Context, accountID ulid.ULID, cond *searcher.Cond, opts searcher.Opts, needMessages bool) query {
+func newQuery(ctx context.Context, accountID uuid.UUID, cond *searcher.Cond, opts searcher.Opts, needMessages bool) query {
 	e := table.FolderEntries
 
 	q := query{
@@ -416,7 +416,7 @@ func newQuery(ctx context.Context, accountID ulid.ULID, cond *searcher.Cond, opt
 	return q
 }
 
-func (s *Searcher) Search(ctx context.Context, accountID ulid.ULID, cond *searcher.Cond, opts searcher.Opts) (searcher.SearchResult, error) {
+func (s *Searcher) Search(ctx context.Context, accountID uuid.UUID, cond *searcher.Cond, opts searcher.Opts) (searcher.SearchResult, error) {
 	var (
 		res searcher.SearchResult
 		err error
@@ -433,7 +433,7 @@ func (s *Searcher) Search(ctx context.Context, accountID ulid.ULID, cond *search
 	return res, nil
 }
 
-func (s *Searcher) searchAggregated(ctx context.Context, accountID ulid.ULID, cond *searcher.Cond, opts searcher.Opts) (searcher.SearchResult, error) {
+func (s *Searcher) searchAggregated(ctx context.Context, accountID uuid.UUID, cond *searcher.Cond, opts searcher.Opts) (searcher.SearchResult, error) {
 	const alias = "aggregated_row."
 
 	e := table.FolderEntries
@@ -487,7 +487,7 @@ func (s *Searcher) searchAggregated(ctx context.Context, accountID ulid.ULID, co
 	}
 
 	res := searcher.SearchResult{
-		ByFolder: make(map[ulid.ULID]*searcher.SearchResult, len(cond.FolderIDs)),
+		ByFolder: make(map[uuid.UUID]*searcher.SearchResult, len(cond.FolderIDs)),
 	}
 	// GROUP BY does not return rows for folders without matches, but callers
 	// expect a (zero) result for each requested folder.
@@ -508,7 +508,7 @@ func (s *Searcher) searchAggregated(ctx context.Context, accountID ulid.ULID, co
 
 	for i := range found {
 		d := found[i].asModel()
-		id, err := ulidFromBlob(found[i].FolderID)
+		id, err := sqlite.UUIDFromBlob(found[i].FolderID)
 		if err != nil {
 			return searcher.SearchResult{}, err
 		}
@@ -527,7 +527,7 @@ func (s *Searcher) searchAggregated(ctx context.Context, accountID ulid.ULID, co
 	return res, nil
 }
 
-func (s *Searcher) searchAll(ctx context.Context, accountID ulid.ULID, cond *searcher.Cond, opts searcher.Opts) (searcher.SearchResult, error) {
+func (s *Searcher) searchAll(ctx context.Context, accountID uuid.UUID, cond *searcher.Cond, opts searcher.Opts) (searcher.SearchResult, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.searcher.metaonly.sqlite.Search").End()
 
 	const alias = "found_row."
@@ -577,23 +577,23 @@ func (s *Searcher) searchAll(ctx context.Context, accountID ulid.ULID, cond *sea
 	return res, nil
 }
 
-func (s *Searcher) SearchFlag(ctx context.Context, accountID, folderID ulid.ULID, flag string, opts searcher.Opts) (searcher.SearchResult, error) {
+func (s *Searcher) SearchFlag(ctx context.Context, accountID, folderID uuid.UUID, flag string, opts searcher.Opts) (searcher.SearchResult, error) {
 	return s.Search(ctx, accountID, &searcher.Cond{
-		FolderIDs: []ulid.ULID{folderID},
+		FolderIDs: []uuid.UUID{folderID},
 		Flag:      []string{flag},
 	}, opts)
 }
 
-func (s *Searcher) SearchWithoutFlag(ctx context.Context, accountID, folderID ulid.ULID, flag string, opts searcher.Opts) (searcher.SearchResult, error) {
+func (s *Searcher) SearchWithoutFlag(ctx context.Context, accountID, folderID uuid.UUID, flag string, opts searcher.Opts) (searcher.SearchResult, error) {
 	return s.Search(ctx, accountID, &searcher.Cond{
-		FolderIDs: []ulid.ULID{folderID},
+		FolderIDs: []uuid.UUID{folderID},
 		NoFlag:    []string{flag},
 	}, opts)
 }
 
-func (s *Searcher) SearchFolder(ctx context.Context, accountID, folderID ulid.ULID, opts searcher.Opts) (searcher.SearchResult, error) {
+func (s *Searcher) SearchFolder(ctx context.Context, accountID, folderID uuid.UUID, opts searcher.Opts) (searcher.SearchResult, error) {
 	return s.Search(ctx, accountID, &searcher.Cond{
-		FolderIDs: []ulid.ULID{folderID},
+		FolderIDs: []uuid.UUID{folderID},
 	}, opts)
 }
 

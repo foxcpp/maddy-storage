@@ -6,28 +6,28 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"uuid"
 
-	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 )
 
 func TestSortAsTree(t *testing.T) {
-	folder3, err := NewFolder(nil, ulid.ULID{}, "folder3", RoleNone)
+	folder3, err := NewFolder(nil, uuid.UUID{}, "folder3", RoleNone)
 	require.NoError(t, err)
 
-	folder2, err := NewFolder(nil, ulid.ULID{}, "folder2", RoleNone)
+	folder2, err := NewFolder(nil, uuid.UUID{}, "folder2", RoleNone)
 	require.NoError(t, err)
 
-	folder1, err := NewFolder(nil, ulid.ULID{}, "folder1", RoleNone)
+	folder1, err := NewFolder(nil, uuid.UUID{}, "folder1", RoleNone)
 	require.NoError(t, err)
 
-	folder1Sub3, err := NewFolder(folder1, ulid.ULID{}, "sub3", RoleNone)
+	folder1Sub3, err := NewFolder(folder1, uuid.UUID{}, "sub3", RoleNone)
 	require.NoError(t, err)
 
-	folder1Sub1, err := NewFolder(folder1, ulid.ULID{}, "sub1", RoleNone)
+	folder1Sub1, err := NewFolder(folder1, uuid.UUID{}, "sub1", RoleNone)
 	require.NoError(t, err)
 
-	folder1Sub1Sub2, err := NewFolder(folder1Sub1, ulid.ULID{}, "sub2", RoleNone)
+	folder1Sub1Sub2, err := NewFolder(folder1Sub1, uuid.UUID{}, "sub2", RoleNone)
 	require.NoError(t, err)
 
 	folders := []*Folder{folder1Sub1, folder1, folder2, folder1Sub1Sub2, folder3, folder1Sub3}
@@ -61,19 +61,19 @@ func TestSortAsTree(t *testing.T) {
 // no "a") are sorted as if they were roots. Nothing may be dropped or
 // duplicated.
 func TestSortAsTreeParentsNotInInput(t *testing.T) {
-	parent, err := NewFolder(nil, ulid.ULID{}, "p", RoleNone)
+	parent, err := NewFolder(nil, uuid.UUID{}, "p", RoleNone)
 	require.NoError(t, err)
 
-	orphan, err := NewFolder(parent, ulid.ULID{}, "a", RoleNone)
+	orphan, err := NewFolder(parent, uuid.UUID{}, "a", RoleNone)
 	require.NoError(t, err)
 
-	orphanChild, err := NewFolder(orphan, ulid.ULID{}, "c", RoleNone)
+	orphanChild, err := NewFolder(orphan, uuid.UUID{}, "c", RoleNone)
 	require.NoError(t, err)
 
-	otherOrphan, err := NewFolder(parent, ulid.ULID{}, "b", RoleNone)
+	otherOrphan, err := NewFolder(parent, uuid.UUID{}, "b", RoleNone)
 	require.NoError(t, err)
 
-	root, err := NewFolder(nil, ulid.ULID{}, "z", RoleNone)
+	root, err := NewFolder(nil, uuid.UUID{}, "z", RoleNone)
 	require.NoError(t, err)
 
 	folders := []*Folder{root, orphanChild, otherOrphan, orphan}
@@ -100,7 +100,7 @@ func generateRandomTree(b *testing.B, size int) []*Folder {
 			parent = folders[parentIndx]
 		}
 
-		f, err := NewFolder(parent, ulid.ULID{}, "folder"+strconv.Itoa(i), RoleNone)
+		f, err := NewFolder(parent, uuid.UUID{}, "folder"+strconv.Itoa(i), RoleNone)
 		require.NoError(b, err)
 
 		folders[i] = f

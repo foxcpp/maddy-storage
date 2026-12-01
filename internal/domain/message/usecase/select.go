@@ -3,10 +3,10 @@ package messageusecase
 import (
 	"context"
 	"fmt"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
-	"github.com/oklog/ulid/v2"
 )
 
 type InfoOpts struct {
@@ -133,7 +133,7 @@ func (uc *Usecase) fetchFolderInfo(ctx context.Context, f *folder.Folder, opts I
 }
 
 func (uc *Usecase) FetchFolderInfoByID(
-	ctx context.Context, accountID, folderID ulid.ULID,
+	ctx context.Context, accountID, folderID uuid.UUID,
 	opts InfoOpts,
 ) (FolderInfo, error) {
 	f, err := uc.repos.Folder().GetByID(ctx, folderID)
@@ -146,7 +146,7 @@ func (uc *Usecase) FetchFolderInfoByID(
 }
 
 func (uc *Usecase) FetchFolderInfo(
-	ctx context.Context, accountID ulid.ULID, folderPath string,
+	ctx context.Context, accountID uuid.UUID, folderPath string,
 	opts InfoOpts,
 ) (FolderInfo, error) {
 	f, err := uc.repos.Folder().GetByPath(ctx, accountID, folderPath)

@@ -3,17 +3,17 @@ package messageusecase
 import (
 	"context"
 	"fmt"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
 type UpdatedMessage struct {
-	MsgID ulid.ULID
+	MsgID uuid.UUID
 	UID   uint32
 	Seq   uint32
 	Flags []string
@@ -29,7 +29,7 @@ type UpdatedMessage struct {
 //
 // It has the shape of a method expression on message.Repo (e.g.
 // message.Repo.AddFlags) with the receiver as the first parameter.
-type flagRepoFunc func(message.Repo, context.Context, []ulid.ULID, []string, folder.ModSeq, folder.ModSeq) (map[ulid.ULID]message.MsgFlags, error)
+type flagRepoFunc func(message.Repo, context.Context, []uuid.UUID, []string, folder.ModSeq, folder.ModSeq) (map[uuid.UUID]message.MsgFlags, error)
 
 // modSeqTx runs f in a transaction, so that the modseq returned by NextModSeq
 // commits together with the write it orders.
@@ -40,7 +40,7 @@ type flagRepoFunc func(message.Repo, context.Context, []ulid.ULID, []string, fol
 // allows a concurrent write to take a higher modseq and commit first, which
 // makes the watcher observe later changes while earlier ones are still
 // invisible.
-func (uc *Usecase) modSeqTx(ctx context.Context, accountID ulid.ULID, f func(ctx context.Context, r repos.Repos, modSeq folder.ModSeq) error) error {
+func (uc *Usecase) modSeqTx(ctx context.Context, accountID uuid.UUID, f func(ctx context.Context, r repos.Repos, modSeq folder.ModSeq) error) error {
 	return uc.repos.Tx(ctx, nil, func(ctx context.Context, r repos.Repos) error {
 		modSeq, err := r.IMAPFolder().NextModSeq(ctx, accountID)
 		if err != nil {
@@ -51,7 +51,7 @@ func (uc *Usecase) modSeqTx(ctx context.Context, accountID ulid.ULID, f func(ctx
 }
 
 func (uc *Usecase) AddFlagsByIDs(
-	ctx context.Context, accountID ulid.ULID, ids []ulid.ULID,
+	ctx context.Context, accountID uuid.UUID, ids []uuid.UUID,
 	flags []string,
 ) error {
 	return uc.modSeqTx(ctx, accountID, func(ctx context.Context, r repos.Repos, modSeq folder.ModSeq) error {
@@ -61,7 +61,7 @@ func (uc *Usecase) AddFlagsByIDs(
 }
 
 func (uc *Usecase) SetFlagsByIDs(
-	ctx context.Context, accountID ulid.ULID, ids []ulid.ULID,
+	ctx context.Context, accountID uuid.UUID, ids []uuid.UUID,
 	flags []string,
 ) error {
 	return uc.modSeqTx(ctx, accountID, func(ctx context.Context, r repos.Repos, modSeq folder.ModSeq) error {
@@ -71,7 +71,7 @@ func (uc *Usecase) SetFlagsByIDs(
 }
 
 func (uc *Usecase) DeleteFlagsByIDs(
-	ctx context.Context, accountID ulid.ULID, ids []ulid.ULID,
+	ctx context.Context, accountID uuid.UUID, ids []uuid.UUID,
 	flags []string,
 ) error {
 	return uc.modSeqTx(ctx, accountID, func(ctx context.Context, r repos.Repos, modSeq folder.ModSeq) error {
@@ -81,7 +81,7 @@ func (uc *Usecase) DeleteFlagsByIDs(
 }
 
 func (uc *Usecase) AddFlags(
-	ctx context.Context, accountID, folderID ulid.ULID, numIDs folder.Range,
+	ctx context.Context, accountID, folderID uuid.UUID, numIDs folder.Range,
 	flags []string, modSeqLe folder.ModSeq, returnSeq bool,
 ) ([]UpdatedMessage, error) {
 	return uc.flagOp(
@@ -92,7 +92,7 @@ func (uc *Usecase) AddFlags(
 }
 
 func (uc *Usecase) SetFlags(
-	ctx context.Context, accountID, folderID ulid.ULID, numIDs folder.Range,
+	ctx context.Context, accountID, folderID uuid.UUID, numIDs folder.Range,
 	flags []string, modSeqLe folder.ModSeq, returnSeq bool,
 ) ([]UpdatedMessage, error) {
 	return uc.flagOp(
@@ -103,7 +103,7 @@ func (uc *Usecase) SetFlags(
 }
 
 func (uc *Usecase) DeleteFlags(
-	ctx context.Context, accountID, folderID ulid.ULID, numIDs folder.Range,
+	ctx context.Context, accountID, folderID uuid.UUID, numIDs folder.Range,
 	flags []string, modSeqLe folder.ModSeq, returnSeq bool,
 ) ([]UpdatedMessage, error) {
 	return uc.flagOp(
@@ -114,7 +114,7 @@ func (uc *Usecase) DeleteFlags(
 }
 
 func (uc *Usecase) flagOp(
-	ctx context.Context, accountID, folderID ulid.ULID, numIDs folder.Range,
+	ctx context.Context, accountID, folderID uuid.UUID, numIDs folder.Range,
 	flags []string, modSeqLe folder.ModSeq, returnSeq bool,
 	repoFunc flagRepoFunc,
 ) ([]UpdatedMessage, error) {
@@ -135,8 +135,8 @@ func (uc *Usecase) flagOp(
 			return err
 		}
 
-		entByID := make(map[ulid.ULID]*folder.Entry)
-		ids := make([]ulid.ULID, len(entries))
+		entByID := make(map[uuid.UUID]*folder.Entry)
+		ids := make([]uuid.UUID, len(entries))
 		for i, ent := range entries {
 			ids[i] = ent.MsgID
 			entByID[ent.MsgID] = &ent

@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
-	"github.com/oklog/ulid/v2"
 )
 
 // entryRow is folder_entries plus the sequence number computed by the
@@ -35,7 +36,7 @@ func asDTO(f *folder.Folder) (*model.Folders, error) {
 		subscribed = 1
 	}
 	var parentID *[]byte
-	if f.ParentID != (ulid.ULID{}) {
+	if f.ParentID != (uuid.UUID{}) {
 		p := f.ParentID[:]
 		parentID = &p
 	}
@@ -56,11 +57,11 @@ func asDTO(f *folder.Folder) (*model.Folders, error) {
 }
 
 func asModel(dto *model.Folders) (*folder.Folder, error) {
-	f, err := ulidFromBlob(dto.ID)
+	f, err := sqlite.UUIDFromBlob(dto.ID)
 	if err != nil {
 		return nil, err
 	}
-	acctID, err := ulidFromBlob(dto.AccountID)
+	acctID, err := sqlite.UUIDFromBlob(dto.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +79,7 @@ func asModel(dto *model.Folders) (*folder.Folder, error) {
 	}
 
 	if dto.ParentID != nil {
-		parentID, err := ulidFromBlob(*dto.ParentID)
+		parentID, err := sqlite.UUIDFromBlob(*dto.ParentID)
 		if err != nil {
 			return nil, err
 		}
@@ -110,7 +111,7 @@ func entryAsDTO(entry *folder.Entry) model.FolderEntries {
 }
 
 func entryAsModel(row *entryRow) (*folder.Entry, error) {
-	folderID, err := ulidFromBlob(row.FolderID)
+	folderID, err := sqlite.UUIDFromBlob(row.FolderID)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +128,7 @@ func entryAsModel(row *entryRow) (*folder.Entry, error) {
 	// message_id is set to NULL by ON DELETE SET NULL when the message is
 	// removed.
 	if row.MessageID != nil {
-		msgID, err := ulidFromBlob(*row.MessageID)
+		msgID, err := sqlite.UUIDFromBlob(*row.MessageID)
 		if err != nil {
 			return nil, err
 		}
@@ -153,13 +154,4 @@ func entriesAsModels(rows []entryRow) ([]folder.Entry, error) {
 		entries[i] = *e
 	}
 	return entries, nil
-}
-
-func ulidFromBlob(b []byte) (ulid.ULID, error) {
-	var id ulid.ULID
-	if len(b) != len(id) {
-		return id, fmt.Errorf("invalid ULID length: %d", len(b))
-	}
-	copy(id[:], b)
-	return id, nil
 }

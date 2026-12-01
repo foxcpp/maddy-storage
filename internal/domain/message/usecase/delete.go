@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
@@ -22,7 +22,7 @@ func (uc *Usecase) deleteNewPart(ctx context.Context, p *message.NewPart) error 
 }
 
 type DeletedMsg struct {
-	MsgID             ulid.ULID
+	MsgID             uuid.UUID
 	SeqNum            uint32
 	UID               uint32
 	At                folder.ModSeq
@@ -30,8 +30,8 @@ type DeletedMsg struct {
 }
 
 func (uc *Usecase) DeleteByIDs(
-	ctx context.Context, accountID, folderID ulid.ULID,
-	msgIDs []ulid.ULID,
+	ctx context.Context, accountID, folderID uuid.UUID,
+	msgIDs []uuid.UUID,
 ) ([]DeletedMsg, error) {
 	deleted := make([]DeletedMsg, 0, len(msgIDs))
 
@@ -71,11 +71,11 @@ func (uc *Usecase) DeleteByIDs(
 }
 
 func (uc *Usecase) Delete(
-	ctx context.Context, accountID, folderID ulid.ULID,
+	ctx context.Context, accountID, folderID uuid.UUID,
 	flagged bool, ranges folder.Range, returnSeq bool,
 ) ([]DeletedMsg, error) {
 	cond := searcher.Cond{
-		FolderIDs: []ulid.ULID{folderID},
+		FolderIDs: []uuid.UUID{folderID},
 	}
 	if !ranges.Empty() {
 		cond.NumericIDs = []folder.Range{ranges}
@@ -94,7 +94,7 @@ func (uc *Usecase) Delete(
 	}
 
 	deleted := make([]DeletedMsg, 0, len(res.All))
-	delIDs := make([]ulid.ULID, 0, len(res.All))
+	delIDs := make([]uuid.UUID, 0, len(res.All))
 	seqByUID := make(map[uint32]uint32, len(res.All))
 	for _, m := range res.All {
 		if !m.DeletedAt.IsZero() {
@@ -199,7 +199,7 @@ func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {
 	return nil
 }
 
-func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID ulid.ULID) error {
+func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID uuid.UUID) error {
 	ents, err := uc.repos.Folder().DeletedEntries(ctx, folderID, time.Now().Add(-time.Hour), 100)
 	if err != nil {
 		return fmt.Errorf("failed to fetch deleted entries for folder %v: %w", folderID, err)
@@ -208,7 +208,7 @@ func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID ulid.UL
 		return nil
 	}
 
-	msgIDs := make([]ulid.ULID, 0, len(ents))
+	msgIDs := make([]uuid.UUID, 0, len(ents))
 	for _, ent := range ents {
 		msgIDs = append(msgIDs, ent.MsgID)
 	}

@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
@@ -85,7 +85,7 @@ func (a Account) Create(ctx context.Context, name string) (*account.Account, err
 	}
 
 	// IMAP requires INBOX folder to exist so always create one.
-	folderIDs := make([]ulid.ULID, 0, len(a.cfg.InitialFolders)+1)
+	folderIDs := make([]uuid.UUID, 0, len(a.cfg.InitialFolders)+1)
 	inbox, err := folder.NewFolder(nil, acct.ID, folder.FolderINBOX, folder.RoleInbox)
 	if err != nil {
 		return nil, err
@@ -114,21 +114,21 @@ func (a Account) Create(ctx context.Context, name string) (*account.Account, err
 	return acct, nil
 }
 
-func (a Account) DeleteByName(ctx context.Context, name string) (ulid.ULID, error) {
+func (a Account) DeleteByName(ctx context.Context, name string) (uuid.UUID, error) {
 	acct, err := a.repo.GetByName(ctx, name)
 	if err != nil {
-		return ulid.ULID{}, err
+		return uuid.UUID{}, err
 	}
 
 	err = a.repo.Delete(ctx, acct.ID)
 	if err != nil {
-		return ulid.ULID{}, err
+		return uuid.UUID{}, err
 	}
 
 	return acct.ID, nil
 }
 
-func (a Account) AccountNamespace(ctx context.Context, id ulid.ULID) (folder.Namespace, error) {
+func (a Account) AccountNamespace(ctx context.Context, id uuid.UUID) (folder.Namespace, error) {
 	// TODO: Caching, this method is going to be called a lot.
 
 	acct, err := a.repo.GetByID(ctx, id)

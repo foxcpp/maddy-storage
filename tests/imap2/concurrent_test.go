@@ -31,6 +31,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -38,7 +39,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/tests/imap2/utils"
-	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -438,7 +438,7 @@ func TestConcurrentExpungeAfterAnnouncedAppend(t *testing.T) {
 		assert.Equal(t, &expected, mboxUpd[0].NumMessages, "after sync client should see 2 messages")
 	}
 
-	_, err = s.Message.DeleteByIDs(ctx, acct.ID, created.Entry.FolderID, []ulid.ULID{created.Entry.MsgID})
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, created.Entry.FolderID, []uuid.UUID{created.Entry.MsgID})
 	require.NoError(t, err)
 
 	require.NoError(t, c.Noop().Wait())
@@ -486,7 +486,7 @@ func TestConcurrentInvisibleAppendDeleteSeqnum(t *testing.T) {
 	invisible := create()
 	t.Logf("invisible: msg_id=%v, uid=%d, created_at_modseq=%v", invisible.Msg.ID, invisible.Entry.IMAPUID, invisible.Entry.CreatedAtModSeq)
 
-	delData, err := s.Message.DeleteByIDs(ctx, acct.ID, invisible.Entry.FolderID, []ulid.ULID{invisible.Entry.MsgID})
+	delData, err := s.Message.DeleteByIDs(ctx, acct.ID, invisible.Entry.FolderID, []uuid.UUID{invisible.Entry.MsgID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,7 +593,7 @@ func TestConcurrentAppendExpungeSeqnum(t *testing.T) {
 }
 
 // msgIDsByUID resolves message IDs of the given UIDs in INBOX.
-func msgIDsByUID(t *testing.T, s *utils.Server, accountID ulid.ULID, uids ...uint32) (ulid.ULID, map[uint32]ulid.ULID) {
+func msgIDsByUID(t *testing.T, s *utils.Server, accountID uuid.UUID, uids ...uint32) (uuid.UUID, map[uint32]uuid.UUID) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -602,7 +602,7 @@ func msgIDsByUID(t *testing.T, s *utils.Server, accountID ulid.ULID, uids ...uin
 	fetched, err := s.Message.Fetch(ctx, accountID, inbox.Folder.ID, folder.Range{Values: uids}, 0, false, message.PartialMsgMinimal)
 	require.NoError(t, err)
 
-	ids := map[uint32]ulid.ULID{}
+	ids := map[uint32]uuid.UUID{}
 	for _, m := range fetched {
 		ids[m.Entry.IMAPUID] = m.Entry.MsgID
 	}
@@ -637,14 +637,14 @@ func TestConcurrentConsecutiveExpunges(t *testing.T) {
 	require.NoError(t, err)
 	folderID, ids := msgIDsByUID(t, s, acct.ID, 1, 2)
 
-	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []ulid.ULID{ids[2]})
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []uuid.UUID{ids[2]})
 	require.NoError(t, err)
 
 	c.Writeln(". NOOP")
 	_, expunges, _ := drainUntilOK(c)
 	assert.Equal(t, []uint32{2}, expunges, "first deletion")
 
-	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []ulid.ULID{ids[1]})
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []uuid.UUID{ids[1]})
 	require.NoError(t, err)
 
 	c.Writeln(". NOOP")
@@ -672,7 +672,7 @@ func TestConcurrentFlagUpdateDeliveredOnce(t *testing.T) {
 
 	acct, err := s.Accounts.GetByName(ctx, username)
 	require.NoError(t, err)
-	folderID := func() ulid.ULID { id, _ := msgIDsByUID(t, s, acct.ID, 1); return id }()
+	folderID := func() uuid.UUID { id, _ := msgIDsByUID(t, s, acct.ID, 1); return id }()
 	flag := func(f imap.Flag) {
 		t.Helper()
 		_, err := s.Message.AddFlags(ctx, acct.ID, folderID, folder.Range{Values: []uint32{1}}, []string{string(f)}, 0, false)
@@ -734,7 +734,7 @@ func TestConcurrentDeferredExpungeSurvivesNewMessage(t *testing.T) {
 	folderID, ids := msgIDsByUID(t, s, acct.ID, 1, 2)
 
 	// Another session deletes UID 1 and then appends UID 3.
-	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []ulid.ULID{ids[1]})
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []uuid.UUID{ids[1]})
 	require.NoError(t, err)
 	_, err = s.Message.CreateMessage(ctx, acct.ID, folder.FolderINBOX, time.Now(), nil, int64(len(msg)), strings.NewReader(msg))
 	require.NoError(t, err)
@@ -799,11 +799,11 @@ func TestConcurrentDeferredExpungeWithInvisibleMessage(t *testing.T) {
 	}
 
 	// UID 1: deleted, EXPUNGE deferred.
-	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []ulid.ULID{ids[1]})
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []uuid.UUID{ids[1]})
 	require.NoError(t, err)
 	// UID 3: created and deleted, never visible.
 	invisible := create()
-	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []ulid.ULID{invisible.Entry.MsgID})
+	_, err = s.Message.DeleteByIDs(ctx, acct.ID, folderID, []uuid.UUID{invisible.Entry.MsgID})
 	require.NoError(t, err)
 	// UID 4: visible.
 	create()

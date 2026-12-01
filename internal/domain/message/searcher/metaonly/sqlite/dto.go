@@ -1,12 +1,11 @@
 package searchersqlite
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
-	"github.com/oklog/ulid/v2"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 )
 
 // foundRow is a single row of the "return all" query. Fields are matched
@@ -23,11 +22,11 @@ type foundRow struct {
 }
 
 func (r *foundRow) asModel() (searcher.FoundMsg, error) {
-	folderID, err := ulidFromBlob(r.FolderID)
+	folderID, err := sqlite.UUIDFromBlob(r.FolderID)
 	if err != nil {
 		return searcher.FoundMsg{}, err
 	}
-	msgID, err := ulidFromBlob(r.MessageID)
+	msgID, err := sqlite.UUIDFromBlob(r.MessageID)
 	if err != nil {
 		return searcher.FoundMsg{}, err
 	}
@@ -70,13 +69,4 @@ func (r *aggregatedRow) asModel() searcher.SearchResult {
 		TotalSize: r.TotalSize,
 		MaxModSeq: folder.ModSeq(r.MaxModSeq),
 	}
-}
-
-func ulidFromBlob(b []byte) (ulid.ULID, error) {
-	var id ulid.ULID
-	if len(b) != len(id) {
-		return id, fmt.Errorf("invalid ULID length: %d", len(b))
-	}
-	copy(id[:], b)
-	return id, nil
 }

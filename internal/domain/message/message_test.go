@@ -2,15 +2,15 @@ package message
 
 import (
 	"testing"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
-	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 )
 
 func TestNew_GeneratesMissingPartIDs(t *testing.T) {
-	msgID := ulid.Make()
-	keptPartID := ulid.Make()
+	msgID := uuid.NewV7()
+	keptPartID := uuid.NewV7()
 
 	msg, err := New(&NewMsg{
 		ID:      msgID,
@@ -25,7 +25,7 @@ func TestNew_GeneratesMissingPartIDs(t *testing.T) {
 
 	require.Equal(t, msgID, msg.ID, "message ID must not be replaced when a part has no ID")
 	require.Equal(t, keptPartID, msg.Parts[1].ID)
-	require.NotEqual(t, ulid.ULID{}, msg.Parts[0].ID)
-	require.NotEqual(t, ulid.ULID{}, msg.Parts[2].ID)
+	require.NotEqual(t, uuid.UUID{}, msg.Parts[0].ID)
+	require.NotEqual(t, uuid.UUID{}, msg.Parts[2].ID)
 	require.NotEqual(t, msg.Parts[0].ID, msg.Parts[2].ID)
 }

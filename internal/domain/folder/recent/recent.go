@@ -3,10 +3,10 @@ package recent
 import (
 	"context"
 	"strings"
+	"uuid"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
-	"github.com/oklog/ulid/v2"
 )
 
 type Set struct {
@@ -68,11 +68,11 @@ func (set *Set) AsIMAPUIDList() []int {
 }
 
 type Tracker interface {
-	GetRecents(ctx context.Context, folderID ulid.ULID, modSeqLe folder.ModSeq) (Set, error)
-	PopRecents(ctx context.Context, folderID ulid.ULID, modSeqLe folder.ModSeq) (Set, error)
-	AddRecent(ctx context.Context, folderID ulid.ULID, uid imap.UID, modSeq folder.ModSeq) error
+	GetRecents(ctx context.Context, folderID uuid.UUID, modSeqLe folder.ModSeq) (Set, error)
+	PopRecents(ctx context.Context, folderID uuid.UUID, modSeqLe folder.ModSeq) (Set, error)
+	AddRecent(ctx context.Context, folderID uuid.UUID, uid imap.UID, modSeq folder.ModSeq) error
 	AddRecentEntries(ctx context.Context, ents []folder.Entry) error
-	CountRecent(ctx context.Context, folderID ulid.ULID) (uint32, error)
+	CountRecent(ctx context.Context, folderID uuid.UUID) (uint32, error)
 }
 
 type ctxKey struct{}

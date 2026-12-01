@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
@@ -15,7 +16,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
-	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -57,7 +57,7 @@ func withParts(parts ...message.Part) msgOpt {
 
 func inlinePart(order int, path message.Path, body string) message.Part {
 	return message.Part{
-		ID:     ulid.Make(),
+		ID:     uuid.NewV7(),
 		Order:  order,
 		Path:   path,
 		Inline: []byte(body),
@@ -70,7 +70,7 @@ func inlinePart(order int, path message.Path, body string) message.Part {
 
 func externalPart(order int, path message.Path, extID string) message.Part {
 	return message.Part{
-		ID:             ulid.Make(),
+		ID:             uuid.NewV7(),
 		Order:          order,
 		Path:           path,
 		ExternalBlobID: extID,
@@ -85,7 +85,7 @@ func externalPart(order int, path message.Path, extID string) message.Part {
 func newMsg(opts ...msgOpt) message.Msg {
 	now := time.Now().UTC()
 	m := message.Msg{
-		ID:              ulid.Make(),
+		ID:              uuid.NewV7(),
 		ReceivedAt:      now.Add(-time.Hour),
 		CreatedAtModSeq: 1,
 		ModSeq:          1,
@@ -114,7 +114,7 @@ func (f *fixture) store(opts ...msgOpt) message.Msg {
 	return m
 }
 
-func (f *fixture) get(id ulid.ULID) *message.Msg {
+func (f *fixture) get(id uuid.UUID) *message.Msg {
 	f.t.Helper()
 
 	m, err := f.repo.GetByID(f.ctx, message.PartialMsgFull, id)
@@ -123,14 +123,14 @@ func (f *fixture) get(id ulid.ULID) *message.Msg {
 	return m
 }
 
-func (f *fixture) flagsOf(id ulid.ULID) []string {
+func (f *fixture) flagsOf(id uuid.UUID) []string {
 	f.t.Helper()
 
 	return sorted(f.get(id).Flags)
 }
 
-func ids(msgs []message.Msg) []ulid.ULID {
-	res := make([]ulid.ULID, len(msgs))
+func ids(msgs []message.Msg) []uuid.UUID {
+	res := make([]uuid.UUID, len(msgs))
 	for i, m := range msgs {
 		res[i] = m.ID
 	}
@@ -222,7 +222,7 @@ func TestMessage_CreateDuplicateRollsBackBatch(t *testing.T) {
 func TestMessage_GetByIDNotFound(t *testing.T) {
 	f := newFixture(t)
 
-	_, err := f.repo.GetByID(f.ctx, message.PartialMsgFull, ulid.Make())
+	_, err := f.repo.GetByID(f.ctx, message.PartialMsgFull, uuid.NewV7())
 	require.ErrorIs(t, err, message.ErrNotFound)
 }
 
@@ -239,24 +239,24 @@ func TestMessage_GetByIDs(t *testing.T) {
 	t.Run("PreservesInputOrder", func(t *testing.T) {
 		got, err := f.repo.GetByIDs(f.ctx, 0, message.PartialMsgFull, c.ID, a.ID, b.ID)
 		require.NoError(t, err)
-		require.Equal(t, []ulid.ULID{c.ID, a.ID, b.ID}, ids(got))
+		require.Equal(t, []uuid.UUID{c.ID, a.ID, b.ID}, ids(got))
 
 		requireSameMsg(t, b, &got[2])
 	})
 	t.Run("SkipsMissing", func(t *testing.T) {
-		got, err := f.repo.GetByIDs(f.ctx, 0, message.PartialMsgFull, a.ID, ulid.Make(), b.ID)
+		got, err := f.repo.GetByIDs(f.ctx, 0, message.PartialMsgFull, a.ID, uuid.NewV7(), b.ID)
 		require.NoError(t, err)
-		require.Equal(t, []ulid.ULID{a.ID, b.ID}, ids(got))
+		require.Equal(t, []uuid.UUID{a.ID, b.ID}, ids(got))
 	})
 	t.Run("DuplicateIDsReturnedOnce", func(t *testing.T) {
 		got, err := f.repo.GetByIDs(f.ctx, 0, message.PartialMsgFull, a.ID, a.ID)
 		require.NoError(t, err)
-		require.Equal(t, []ulid.ULID{a.ID}, ids(got))
+		require.Equal(t, []uuid.UUID{a.ID}, ids(got))
 	})
 	t.Run("ModSeqGt", func(t *testing.T) {
 		got, err := f.repo.GetByIDs(f.ctx, 1, message.PartialMsgFull, a.ID, b.ID, c.ID)
 		require.NoError(t, err)
-		require.Equal(t, []ulid.ULID{b.ID, c.ID}, ids(got))
+		require.Equal(t, []uuid.UUID{b.ID, c.ID}, ids(got))
 	})
 	t.Run("NoIDs", func(t *testing.T) {
 		got, err := f.repo.GetByIDs(f.ctx, 0, message.PartialMsgFull)
@@ -276,7 +276,7 @@ func TestMessage_DeleteByID(t *testing.T) {
 
 	got, err := f.repo.GetByIDs(f.ctx, 0, message.PartialMsgFull, a.ID, b.ID, keep.ID)
 	require.NoError(t, err)
-	require.Equal(t, []ulid.ULID{keep.ID}, ids(got))
+	require.Equal(t, []uuid.UUID{keep.ID}, ids(got))
 
 	var flags []model.MessageFlags
 	require.NoError(t, f.db.Query(f.ctx, table.MessageFlags.SELECT(table.MessageFlags.AllColumns), &flags))
@@ -297,7 +297,7 @@ func TestMessage_AddFlags(t *testing.T) {
 
 	m := f.store(withModSeq(3), withFlags(string(imap.FlagSeen)))
 
-	changed, err := f.repo.AddFlags(f.ctx, []ulid.ULID{m.ID}, []string{string(imap.FlagFlagged), string(imap.FlagSeen)}, 3, 7)
+	changed, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{string(imap.FlagFlagged), string(imap.FlagSeen)}, 3, 7)
 	require.NoError(t, err)
 
 	require.Len(t, changed, 1)
@@ -320,7 +320,7 @@ func TestMessage_AddFlagsAlreadyPresentIsNoChange(t *testing.T) {
 
 	m := f.store(withFlags(string(imap.FlagSeen)))
 
-	changed, err := f.repo.AddFlags(f.ctx, []ulid.ULID{m.ID}, []string{string(imap.FlagSeen)}, 1, 2)
+	changed, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{string(imap.FlagSeen)}, 1, 2)
 	require.NoError(t, err)
 	require.Empty(t, changed)
 }
@@ -331,7 +331,7 @@ func TestMessage_AddFlagsModSeqGuard(t *testing.T) {
 	old := f.store(withModSeq(2))
 	fresh := f.store(withModSeq(9))
 
-	changed, err := f.repo.AddFlags(f.ctx, []ulid.ULID{old.ID, fresh.ID}, []string{"x"}, 5, 10)
+	changed, err := f.repo.AddFlags(f.ctx, []uuid.UUID{old.ID, fresh.ID}, []string{"x"}, 5, 10)
 	require.NoError(t, err)
 
 	require.Len(t, changed, 1)
@@ -347,7 +347,7 @@ func TestMessage_ReplaceFlags(t *testing.T) {
 	m := f.store(withModSeq(3), withFlags("a", "b"))
 	guarded := f.store(withModSeq(9), withFlags("keep"))
 
-	changed, err := f.repo.ReplaceFlags(f.ctx, []ulid.ULID{m.ID, guarded.ID}, []string{"b", "c"}, 5, 10)
+	changed, err := f.repo.ReplaceFlags(f.ctx, []uuid.UUID{m.ID, guarded.ID}, []string{"b", "c"}, 5, 10)
 	require.NoError(t, err)
 
 	require.Len(t, changed, 1)
@@ -369,7 +369,7 @@ func TestMessage_DeleteFlags(t *testing.T) {
 
 	m := f.store(withModSeq(3), withFlags("a", "b", "c"))
 
-	changed, err := f.repo.DeleteFlags(f.ctx, []ulid.ULID{m.ID}, []string{"a", "c", "nonexistent"}, 3, 8)
+	changed, err := f.repo.DeleteFlags(f.ctx, []uuid.UUID{m.ID}, []string{"a", "c", "nonexistent"}, 3, 8)
 	require.NoError(t, err)
 
 	require.Len(t, changed, 1)
@@ -386,7 +386,7 @@ func TestMessage_DeleteFlagsNothingToDeleteIsNoChange(t *testing.T) {
 
 	m := f.store(withFlags("a"))
 
-	changed, err := f.repo.DeleteFlags(f.ctx, []ulid.ULID{m.ID}, []string{"zzz"}, 1, 2)
+	changed, err := f.repo.DeleteFlags(f.ctx, []uuid.UUID{m.ID}, []string{"zzz"}, 1, 2)
 	require.NoError(t, err)
 	require.Empty(t, changed)
 }
@@ -396,7 +396,7 @@ func TestMessage_DeleteFlagsModSeqGuard(t *testing.T) {
 
 	guarded := f.store(withModSeq(9), withFlags("a", "b"))
 
-	changed, err := f.repo.DeleteFlags(f.ctx, []ulid.ULID{guarded.ID}, []string{"a"}, 5, 10)
+	changed, err := f.repo.DeleteFlags(f.ctx, []uuid.UUID{guarded.ID}, []string{"a"}, 5, 10)
 	require.NoError(t, err)
 
 	require.Empty(t, changed)
@@ -411,7 +411,7 @@ func TestMessage_TouchMsgs(t *testing.T) {
 	b := f.store(withModSeq(20))
 	other := f.store(withModSeq(3))
 
-	require.NoError(t, f.repo.TouchMsgs(f.ctx, []ulid.ULID{a.ID, b.ID}, 10))
+	require.NoError(t, f.repo.TouchMsgs(f.ctx, []uuid.UUID{a.ID, b.ID}, 10))
 
 	require.Equal(t, folder.ModSeq(10), f.get(a.ID).ModSeq)
 	require.Equal(t, folder.ModSeq(20), f.get(b.ID).ModSeq, "modseq must never go backwards")
@@ -474,7 +474,7 @@ func TestMessage_DanglingMsgIDs(t *testing.T) {
 
 	got, err := f.repo.DanglingMsgIDs(f.ctx, 10)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []ulid.ULID{dangling1.ID, dangling2.ID}, got)
+	require.ElementsMatch(t, []uuid.UUID{dangling1.ID, dangling2.ID}, got)
 
 	got, err = f.repo.DanglingMsgIDs(f.ctx, 1)
 	require.NoError(t, err)
@@ -483,11 +483,11 @@ func TestMessage_DanglingMsgIDs(t *testing.T) {
 
 // insertFolder creates an account with a folder using raw statements, the
 // message repository does not depend on the account and folder repositories.
-func insertFolder(t *testing.T, f *fixture) ulid.ULID {
+func insertFolder(t *testing.T, f *fixture) uuid.UUID {
 	t.Helper()
 
 	now := time.Now()
-	acctID, fldID := ulid.Make(), ulid.Make()
+	acctID, fldID := uuid.NewV7(), uuid.NewV7()
 
 	_, err := f.db.Exec(f.ctx, table.Accounts.INSERT(table.Accounts.AllColumns).MODEL(model.Accounts{
 		ID: acctID[:], Name: "test", CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(), Namespace: []byte("{}"),
@@ -503,7 +503,7 @@ func insertFolder(t *testing.T, f *fixture) ulid.ULID {
 	return fldID
 }
 
-func insertEntry(t *testing.T, f *fixture, fldID, msgID ulid.ULID, uid int64) {
+func insertEntry(t *testing.T, f *fixture, fldID, msgID uuid.UUID, uid int64) {
 	t.Helper()
 
 	_, err := f.db.Exec(f.ctx, table.FolderEntries.INSERT(table.FolderEntries.AllColumns).MODEL(model.FolderEntries{
@@ -517,11 +517,11 @@ func TestMessage_FlagOpsWithEmptyFlagListAreNoop(t *testing.T) {
 
 	m := f.store(withFlags("a"))
 
-	changed, err := f.repo.AddFlags(f.ctx, []ulid.ULID{m.ID}, nil, 1, 2)
+	changed, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, nil, 1, 2)
 	require.NoError(t, err)
 	require.Empty(t, changed)
 
-	changed, err = f.repo.DeleteFlags(f.ctx, []ulid.ULID{m.ID}, nil, 1, 2)
+	changed, err = f.repo.DeleteFlags(f.ctx, []uuid.UUID{m.ID}, nil, 1, 2)
 	require.NoError(t, err)
 	require.Empty(t, changed)
 
@@ -533,7 +533,7 @@ func TestMessage_ReplaceFlagsWithEmptyListClearsFlags(t *testing.T) {
 
 	m := f.store(withFlags("a"))
 
-	_, err := f.repo.ReplaceFlags(f.ctx, []ulid.ULID{m.ID}, nil, 1, 2)
+	_, err := f.repo.ReplaceFlags(f.ctx, []uuid.UUID{m.ID}, nil, 1, 2)
 	require.NoError(t, err)
 
 	require.Empty(t, f.flagsOf(m.ID))

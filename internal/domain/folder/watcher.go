@@ -4,8 +4,7 @@ import (
 	"context"
 	"errors"
 	"time"
-
-	"github.com/oklog/ulid/v2"
+	"uuid"
 )
 
 type ChangeType int
@@ -41,13 +40,13 @@ var ErrSyncTooStale = errors.New("difference between current and provided 'since
 //
 // Changes are always ordered from oldest to newest.
 type Watcher interface {
-	Sync(ctx context.Context, folders []ulid.ULID, since ModSeqState, types ChangeType) ([]EntryChange, error)
-	Wait(ctx context.Context, folders []ulid.ULID, since ModSeqState, types ChangeType) ([]EntryChange, error)
+	Sync(ctx context.Context, folders []uuid.UUID, since ModSeqState, types ChangeType) ([]EntryChange, error)
+	Wait(ctx context.Context, folders []uuid.UUID, since ModSeqState, types ChangeType) ([]EntryChange, error)
 }
 
 func Poll(
 	ctx context.Context, w Watcher, interval time.Duration,
-	folders []ulid.ULID, since ModSeqState,
+	folders []uuid.UUID, since ModSeqState,
 	types ChangeType,
 ) ([]EntryChange, error) {
 	for {

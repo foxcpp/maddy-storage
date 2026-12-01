@@ -7,6 +7,7 @@ import (
 	"runtime/trace"
 	"strconv"
 	"time"
+	"uuid"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
@@ -16,7 +17,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
@@ -354,7 +354,7 @@ func (s *session) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
 		changeMask |= folder.ChangeNewMessage | folder.ChangeMessageDeleted
 	}
 	entries, err := s.b.watcher.Sync(
-		ctx, []ulid.ULID{s.mbox.FolderID},
+		ctx, []uuid.UUID{s.mbox.FolderID},
 		s.mbox.At, changeMask,
 	)
 	if err != nil {
@@ -394,7 +394,7 @@ func (s *session) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) error {
 
 	for {
 		entries, err := s.b.watcher.Wait(
-			ctx, []ulid.ULID{s.mbox.FolderID},
+			ctx, []uuid.UUID{s.mbox.FolderID},
 			s.mbox.At,
 			folder.ChangeAllMessage,
 		)

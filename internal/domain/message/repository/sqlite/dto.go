@@ -4,13 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	j "github.com/go-jet/jet/v2/sqlite"
-	"github.com/oklog/ulid/v2"
 )
 
 func asDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.MessageParts, error) {
@@ -62,7 +63,7 @@ func asDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.Messa
 	return msg, flags, parts, nil
 }
 
-func flagsAsDTO(id ulid.ULID, flags []string) []model.MessageFlags {
+func flagsAsDTO(id uuid.UUID, flags []string) []model.MessageFlags {
 	dtos := make([]model.MessageFlags, len(flags))
 	for i, f := range flags {
 		dtos[i] = model.MessageFlags{MessageID: id[:], Flag: f}
@@ -106,7 +107,7 @@ func partialMsgColumnList(partial message.PartialMsgMask) j.ColumnList {
 }
 
 func asModel(partial message.PartialMsgMask, dto *model.Messages, flags []model.MessageFlags, parts []model.MessageParts) (*message.Msg, error) {
-	id, err := ulidFromBlob(dto.ID)
+	id, err := sqlite.UUIDFromBlob(dto.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +151,7 @@ func asModel(partial message.PartialMsgMask, dto *model.Messages, flags []model.
 	if partial.Has(message.PartialMsgParts) {
 		msg.Parts = make([]message.Part, len(parts))
 		for i, p := range parts {
-			partID, err := ulidFromBlob(p.ID)
+			partID, err := sqlite.UUIDFromBlob(p.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -178,13 +179,4 @@ func asModel(partial message.PartialMsgMask, dto *model.Messages, flags []model.
 	}
 
 	return msg, nil
-}
-
-func ulidFromBlob(b []byte) (ulid.ULID, error) {
-	var id ulid.ULID
-	if len(b) != len(id) {
-		return id, fmt.Errorf("invalid ULID length: %d", len(b))
-	}
-	copy(id[:], b)
-	return id, nil
 }

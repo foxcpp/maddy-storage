@@ -9,6 +9,7 @@ import (
 	"io"
 	"runtime/trace"
 	"time"
+	"uuid"
 
 	"github.com/emersion/go-message/textproto"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
@@ -17,7 +18,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
@@ -83,7 +83,7 @@ func (b storeBuffer) Close() error {
 
 func (uc *Usecase) CreateMessage(
 	ctx context.Context,
-	accountID ulid.ULID, folderPath string,
+	accountID uuid.UUID, folderPath string,
 	date time.Time, flags []string,
 	size int64, mime io.Reader,
 ) (*CreateData, error) {
@@ -119,7 +119,7 @@ func (uc *Usecase) CreateMessage(
 // saved for multiple accounts just fine.
 func (uc *Usecase) PrepareMessage(
 	ctx context.Context,
-	accountID ulid.ULID,
+	accountID uuid.UUID,
 	date time.Time, flags []string,
 	size int64, mime io.Reader,
 ) (*message.NewMsg, error) {
@@ -146,13 +146,13 @@ func (uc *Usecase) PrepareMessage(
 
 func (uc *Usecase) PrepareMessageBodyBuffered(
 	ctx context.Context,
-	accountID ulid.ULID,
+	accountID uuid.UUID,
 	date time.Time, flags []string,
 	header textproto.Header, buffer Buffer,
 ) (*message.NewMsg, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.PrepareMessageBodyBuffered").End()
 
-	msgID := ulid.Make()
+	msgID := uuid.NewV7()
 	log := contextlib.Logger(ctx).With(zap.Stringer("message_id", msgID))
 	ctx = contextlib.WithLogger(ctx, log)
 
@@ -184,13 +184,13 @@ func (uc *Usecase) PrepareMessageBodyBuffered(
 
 func (uc *Usecase) PrepareMessageBuffered(
 	ctx context.Context,
-	accountID ulid.ULID,
+	accountID uuid.UUID,
 	date time.Time, flags []string,
 	buffer Buffer,
 ) (*message.NewMsg, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.PrepareMessageBuffered").End()
 
-	msgID := ulid.Make()
+	msgID := uuid.NewV7()
 	log := contextlib.Logger(ctx).With(zap.Stringer("message_id", msgID))
 	ctx = contextlib.WithLogger(ctx, log)
 
@@ -240,7 +240,7 @@ func (uc *Usecase) RemoveDanglingParts(ctx context.Context, m *message.NewMsg) e
 
 func (uc *Usecase) AddMessageToFolder(
 	ctx context.Context,
-	accountID ulid.ULID,
+	accountID uuid.UUID,
 	newMsg *message.NewMsg,
 	targetFolder *folder.Folder,
 ) (*CreateData, error) {
@@ -304,8 +304,8 @@ func (uc *Usecase) AddMessageToFolder(
 	return data, nil
 }
 
-func (uc *Usecase) bufferStoreMessage(ctx context.Context, accountID ulid.ULID, modSeq folder.ModSeq, date time.Time, flags []string, size int64, mime io.Reader) (*message.Msg, error) {
-	msgID := ulid.Make()
+func (uc *Usecase) bufferStoreMessage(ctx context.Context, accountID uuid.UUID, modSeq folder.ModSeq, date time.Time, flags []string, size int64, mime io.Reader) (*message.Msg, error) {
+	msgID := uuid.NewV7()
 	log := contextlib.Logger(ctx).With(zap.Stringer("message_id", msgID))
 	ctx = contextlib.WithLogger(ctx, log)
 
@@ -357,8 +357,8 @@ func (uc *Usecase) bufferStoreMessage(ctx context.Context, accountID ulid.ULID, 
 }
 
 func (uc *Usecase) storeRawPart(
-	ctx context.Context, accountID ulid.ULID,
-	msgID ulid.ULID, tempBuf Buffer,
+	ctx context.Context, accountID uuid.UUID,
+	msgID uuid.UUID, tempBuf Buffer,
 ) (part *message.NewPart, err error) {
 	log := contextlib.Logger(ctx)
 
@@ -408,8 +408,8 @@ func (uc *Usecase) storeRawPart(
 }
 
 func (uc *Usecase) storePartsWithParsedHeader(
-	ctx context.Context, accountID ulid.ULID,
-	msgID ulid.ULID, header textproto.Header, bodyReader *bufio.Reader,
+	ctx context.Context, accountID uuid.UUID,
+	msgID uuid.UUID, header textproto.Header, bodyReader *bufio.Reader,
 ) ([]message.NewPart, error) {
 	log := contextlib.Logger(ctx)
 	log.Debug("reusing root message header", zap.Int("fields_count", header.Len()))
@@ -425,7 +425,7 @@ func (uc *Usecase) storePartsWithParsedHeader(
 	return parts, nil
 }
 
-func (uc *Usecase) storeParts(ctx context.Context, accountID ulid.ULID, msgID ulid.ULID, reader *bufio.Reader) ([]message.NewPart, error) {
+func (uc *Usecase) storeParts(ctx context.Context, accountID uuid.UUID, msgID uuid.UUID, reader *bufio.Reader) ([]message.NewPart, error) {
 	log := contextlib.Logger(ctx)
 
 	header, err := textproto.ReadHeader(reader)
@@ -447,7 +447,7 @@ func (uc *Usecase) storeParts(ctx context.Context, accountID ulid.ULID, msgID ul
 	return parts, nil
 }
 
-func (uc *Usecase) storeMessage(ctx context.Context, accountID ulid.ULID, modSeq folder.ModSeq, msgID ulid.ULID, date time.Time, flags []string, reader *bufio.Reader) (msg *message.Msg, err error) {
+func (uc *Usecase) storeMessage(ctx context.Context, accountID uuid.UUID, modSeq folder.ModSeq, msgID uuid.UUID, date time.Time, flags []string, reader *bufio.Reader) (msg *message.Msg, err error) {
 	log := contextlib.Logger(ctx)
 
 	parts, err := uc.storeParts(ctx, accountID, msgID, reader)

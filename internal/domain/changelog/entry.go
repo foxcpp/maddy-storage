@@ -2,9 +2,9 @@ package changelog
 
 import (
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
-	"github.com/oklog/ulid/v2"
 )
 
 type Type string
@@ -37,9 +37,9 @@ type Entry struct {
 	At   time.Time
 	Type Type
 
-	AccountID ulid.ULID // populated for all entries
-	FolderID  ulid.ULID // populated for all entries affecting folders and messages
-	MessageID ulid.ULID // populated for all entries affecting messages
+	AccountID uuid.UUID // populated for all entries
+	FolderID  uuid.UUID // populated for all entries affecting folders and messages
+	MessageID uuid.UUID // populated for all entries affecting messages
 
 	Metadata metadata.Md
 	Account  *AccountEntry
@@ -51,7 +51,7 @@ func (e *Entry) ModSeq() int64 {
 	return e.At.UnixMicro()
 }
 
-func NewMessage(type_ string, accountID, folderID, messageID ulid.ULID, msg *MessageEntry) *Entry {
+func NewMessage(type_ string, accountID, folderID, messageID uuid.UUID, msg *MessageEntry) *Entry {
 	return &Entry{
 		At:        time.Now(),
 		Type:      Type(type_),
@@ -63,7 +63,7 @@ func NewMessage(type_ string, accountID, folderID, messageID ulid.ULID, msg *Mes
 	}
 }
 
-func NewFolder(type_ string, accountID, folderID ulid.ULID, folder *FolderEntry) *Entry {
+func NewFolder(type_ string, accountID, folderID uuid.UUID, folder *FolderEntry) *Entry {
 	return &Entry{
 		At:        time.Now(),
 		Type:      Type(type_),
@@ -74,7 +74,7 @@ func NewFolder(type_ string, accountID, folderID ulid.ULID, folder *FolderEntry)
 	}
 }
 
-func NewAccount(type_ string, accountID ulid.ULID, acct *AccountEntry) *Entry {
+func NewAccount(type_ string, accountID uuid.UUID, acct *AccountEntry) *Entry {
 	return &Entry{
 		At:        time.Now(),
 		Type:      Type(type_),

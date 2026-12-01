@@ -8,8 +8,8 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
-	"github.com/oklog/ulid/v2"
 )
 
 func asDTO(ent *changelog.Entry) (*model.ChangelogEntries, error) {
@@ -45,8 +45,8 @@ func asDTO(ent *changelog.Entry) (*model.ChangelogEntries, error) {
 		At:        ent.At.UnixMilli(),
 		Type:      string(ent.Type),
 		AccountID: ent.AccountID[:],
-		FolderID:  optBlob(ent.FolderID),
-		MessageID: optBlob(ent.MessageID),
+		FolderID:  sqlite.OptUUID(ent.FolderID),
+		MessageID: sqlite.OptUUID(ent.MessageID),
 		Meta:      meta,
 		Data:      data,
 	}, nil
@@ -60,16 +60,16 @@ func asModel(dto *model.ChangelogEntries) (*changelog.Entry, error) {
 	}
 
 	var err error
-	if ent.AccountID, err = ulidFromBlob(dto.AccountID); err != nil {
+	if ent.AccountID, err = sqlite.UUIDFromBlob(dto.AccountID); err != nil {
 		return nil, err
 	}
 	if dto.FolderID != nil {
-		if ent.FolderID, err = ulidFromBlob(*dto.FolderID); err != nil {
+		if ent.FolderID, err = sqlite.UUIDFromBlob(*dto.FolderID); err != nil {
 			return nil, err
 		}
 	}
 	if dto.MessageID != nil {
-		if ent.MessageID, err = ulidFromBlob(*dto.MessageID); err != nil {
+		if ent.MessageID, err = sqlite.UUIDFromBlob(*dto.MessageID); err != nil {
 			return nil, err
 		}
 	}
@@ -101,22 +101,4 @@ func asModel(dto *model.ChangelogEntries) (*changelog.Entry, error) {
 	}
 
 	return ent, nil
-}
-
-// optBlob maps the zero ULID ("not applicable") to NULL.
-func optBlob(id ulid.ULID) *[]byte {
-	if id == (ulid.ULID{}) {
-		return nil
-	}
-	b := id[:]
-	return &b
-}
-
-func ulidFromBlob(b []byte) (ulid.ULID, error) {
-	var id ulid.ULID
-	if len(b) != len(id) {
-		return id, fmt.Errorf("invalid ULID length: %d", len(b))
-	}
-	copy(id[:], b)
-	return id, nil
 }

@@ -2,33 +2,33 @@ package message
 
 import (
 	"context"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/oklog/ulid/v2"
 )
 
 var ErrNotFound = storeerrors.NotExistsError{Text: "message: no such message"}
 
 type MsgFlags struct {
-	ID             ulid.ULID
+	ID             uuid.UUID
 	Flags          []string
 	ModSeq         folder.ModSeq
 	PreviousModSeq folder.ModSeq
 }
 
 type Repo interface {
-	GetByID(ctx context.Context, partial PartialMsgMask, id ulid.ULID) (*Msg, error)
-	GetByIDs(ctx context.Context, modSeqGt folder.ModSeq, partial PartialMsgMask, ids ...ulid.ULID) ([]Msg, error)
+	GetByID(ctx context.Context, partial PartialMsgMask, id uuid.UUID) (*Msg, error)
+	GetByIDs(ctx context.Context, modSeqGt folder.ModSeq, partial PartialMsgMask, ids ...uuid.UUID) ([]Msg, error)
 	Create(ctx context.Context, m ...Msg) error
-	DeleteByID(ctx context.Context, id ...ulid.ULID) error
+	DeleteByID(ctx context.Context, id ...uuid.UUID) error
 
-	AddFlags(ctx context.Context, ids []ulid.ULID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[ulid.ULID]MsgFlags, error)
-	ReplaceFlags(ctx context.Context, ids []ulid.ULID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[ulid.ULID]MsgFlags, error)
-	DeleteFlags(ctx context.Context, ids []ulid.ULID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[ulid.ULID]MsgFlags, error)
+	AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[uuid.UUID]MsgFlags, error)
+	ReplaceFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[uuid.UUID]MsgFlags, error)
+	DeleteFlags(ctx context.Context, ids []uuid.UUID, flags []string, modSeqLe, newModSeq folder.ModSeq) (map[uuid.UUID]MsgFlags, error)
 
-	TouchMsgs(ctx context.Context, ids []ulid.ULID, newModSeq folder.ModSeq) error
+	TouchMsgs(ctx context.Context, ids []uuid.UUID, newModSeq folder.ModSeq) error
 
 	DeletableExternalIDs(ctx context.Context, ids []string) ([]string, error)
-	DanglingMsgIDs(ctx context.Context, limit int) ([]ulid.ULID, error)
+	DanglingMsgIDs(ctx context.Context, limit int) ([]uuid.UUID, error)
 }

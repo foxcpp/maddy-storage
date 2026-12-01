@@ -7,13 +7,13 @@ import (
 	"io"
 	"runtime/trace"
 	"slices"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
@@ -72,8 +72,8 @@ func (s *Searcher) matchBodyAndAggregate(
 	res := searcher.SearchResult{}
 
 	for foundMsgs := range slices.Chunk(metaResults.All, s.cfg.BatchSize) {
-		msgIDs := make([]ulid.ULID, len(foundMsgs))
-		entByID := make(map[ulid.ULID]*searcher.FoundMsg)
+		msgIDs := make([]uuid.UUID, len(foundMsgs))
+		entByID := make(map[uuid.UUID]*searcher.FoundMsg)
 		for i, msg := range foundMsgs {
 			msgIDs[i] = msg.MessageID
 			entByID[msg.MessageID] = &msg
@@ -106,7 +106,7 @@ func (s *Searcher) matchBodyAndAggregate(
 	return res, nil
 }
 
-func (s *Searcher) Search(ctx context.Context, accountID ulid.ULID, cond *searcher.Cond, opts searcher.Opts) (searcher.SearchResult, error) {
+func (s *Searcher) Search(ctx context.Context, accountID uuid.UUID, cond *searcher.Cond, opts searcher.Opts) (searcher.SearchResult, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.searcher.scan.Search").End()
 
 	if !cond.NeedsBody() {
@@ -134,23 +134,23 @@ func (s *Searcher) Search(ctx context.Context, accountID ulid.ULID, cond *search
 	return s.matchBodyAndAggregate(ctx, split.Body, opts, res)
 }
 
-func (s *Searcher) SearchFlag(ctx context.Context, accountID, folderID ulid.ULID, flag string, opts searcher.Opts) (searcher.SearchResult, error) {
+func (s *Searcher) SearchFlag(ctx context.Context, accountID, folderID uuid.UUID, flag string, opts searcher.Opts) (searcher.SearchResult, error) {
 	return s.Search(ctx, accountID, &searcher.Cond{
-		FolderIDs: []ulid.ULID{folderID},
+		FolderIDs: []uuid.UUID{folderID},
 		Flag:      []string{flag},
 	}, opts)
 }
 
-func (s *Searcher) SearchWithoutFlag(ctx context.Context, accountID, folderID ulid.ULID, flag string, opts searcher.Opts) (searcher.SearchResult, error) {
+func (s *Searcher) SearchWithoutFlag(ctx context.Context, accountID, folderID uuid.UUID, flag string, opts searcher.Opts) (searcher.SearchResult, error) {
 	return s.Search(ctx, accountID, &searcher.Cond{
-		FolderIDs: []ulid.ULID{folderID},
+		FolderIDs: []uuid.UUID{folderID},
 		NoFlag:    []string{flag},
 	}, opts)
 }
 
-func (s *Searcher) SearchFolder(ctx context.Context, accountID, folderID ulid.ULID, opts searcher.Opts) (searcher.SearchResult, error) {
+func (s *Searcher) SearchFolder(ctx context.Context, accountID, folderID uuid.UUID, opts searcher.Opts) (searcher.SearchResult, error) {
 	return s.Search(ctx, accountID, &searcher.Cond{
-		FolderIDs: []ulid.ULID{folderID},
+		FolderIDs: []uuid.UUID{folderID},
 	}, opts)
 }
 

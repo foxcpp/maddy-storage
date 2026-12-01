@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
-	"github.com/oklog/ulid/v2"
 )
 
 func asDTO(m *account.Account) (*model.Accounts, error) {
@@ -32,7 +32,7 @@ func asModel(dto *model.Accounts) (*account.Account, error) {
 		UpdatedAt: time.UnixMilli(dto.UpdatedAt),
 	}
 
-	if len(dto.ID) != len(ulid.ULID{}) {
+	if len(dto.ID) != len(uuid.UUID{}) {
 		return nil, fmt.Errorf("invalid ULID length: %d", len(dto.ID))
 	}
 	copy(acct.ID[:], dto.ID)

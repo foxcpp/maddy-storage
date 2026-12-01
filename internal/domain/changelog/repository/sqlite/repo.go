@@ -5,6 +5,7 @@ import (
 	"errors"
 	"runtime/trace"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
@@ -14,7 +15,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	"github.com/go-jet/jet/v2/qrm"
 	j "github.com/go-jet/jet/v2/sqlite"
-	"github.com/oklog/ulid/v2"
 )
 
 type repo struct {
@@ -27,7 +27,7 @@ func New(db sqlcommon.Tx) changelog.Repo {
 
 // lastTime returns the time of the newest entry whose idCol equals id or zero
 // time if there are none.
-func (r repo) lastTime(ctx context.Context, idCol j.ColumnBlob, id ulid.ULID) (time.Time, error) {
+func (r repo) lastTime(ctx context.Context, idCol j.ColumnBlob, id uuid.UUID) (time.Time, error) {
 	var dto model.ChangelogEntries
 
 	stmt := j.SELECT(table.ChangelogEntries.At).
@@ -47,7 +47,7 @@ func (r repo) lastTime(ctx context.Context, idCol j.ColumnBlob, id ulid.ULID) (t
 
 // changes returns entries whose idCol equals id, oldest first. Zero atGt and
 // zero limit disable the respective filter.
-func (r repo) changes(ctx context.Context, idCol j.ColumnBlob, id ulid.ULID, atGt time.Time, limit int) ([]changelog.Entry, error) {
+func (r repo) changes(ctx context.Context, idCol j.ColumnBlob, id uuid.UUID, atGt time.Time, limit int) ([]changelog.Entry, error) {
 	var dtos []model.ChangelogEntries
 
 	cond := idCol.EQ(sqlite.ULID(id))
@@ -78,37 +78,37 @@ func (r repo) changes(ctx context.Context, idCol j.ColumnBlob, id ulid.ULID, atG
 	return entries, nil
 }
 
-func (r repo) LastAccountTime(ctx context.Context, accountID ulid.ULID) (time.Time, error) {
+func (r repo) LastAccountTime(ctx context.Context, accountID uuid.UUID) (time.Time, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/changelog.repository.sqlite.LastAccountTime").End()
 
 	return r.lastTime(ctx, table.ChangelogEntries.AccountID, accountID)
 }
 
-func (r repo) LastFolderTime(ctx context.Context, folderID ulid.ULID) (time.Time, error) {
+func (r repo) LastFolderTime(ctx context.Context, folderID uuid.UUID) (time.Time, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/changelog.repository.sqlite.LastFolderTime").End()
 
 	return r.lastTime(ctx, table.ChangelogEntries.FolderID, folderID)
 }
 
-func (r repo) LastMessageTime(ctx context.Context, messageID ulid.ULID) (time.Time, error) {
+func (r repo) LastMessageTime(ctx context.Context, messageID uuid.UUID) (time.Time, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/changelog.repository.sqlite.LastMessageTime").End()
 
 	return r.lastTime(ctx, table.ChangelogEntries.MessageID, messageID)
 }
 
-func (r repo) GetAccountChanges(ctx context.Context, accountID ulid.ULID, atGt time.Time, limit int) ([]changelog.Entry, error) {
+func (r repo) GetAccountChanges(ctx context.Context, accountID uuid.UUID, atGt time.Time, limit int) ([]changelog.Entry, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/changelog.repository.sqlite.GetAccountChanges").End()
 
 	return r.changes(ctx, table.ChangelogEntries.AccountID, accountID, atGt, limit)
 }
 
-func (r repo) GetFolderChanges(ctx context.Context, folderID ulid.ULID, atGt time.Time, limit int) ([]changelog.Entry, error) {
+func (r repo) GetFolderChanges(ctx context.Context, folderID uuid.UUID, atGt time.Time, limit int) ([]changelog.Entry, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/changelog.repository.sqlite.GetFolderChanges").End()
 
 	return r.changes(ctx, table.ChangelogEntries.FolderID, folderID, atGt, limit)
 }
 
-func (r repo) GetMessageChanges(ctx context.Context, msgID ulid.ULID, atGt time.Time, limit int) ([]changelog.Entry, error) {
+func (r repo) GetMessageChanges(ctx context.Context, msgID uuid.UUID, atGt time.Time, limit int) ([]changelog.Entry, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/changelog.repository.sqlite.GetMessageChanges").End()
 
 	return r.changes(ctx, table.ChangelogEntries.MessageID, msgID, atGt, limit)

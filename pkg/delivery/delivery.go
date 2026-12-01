@@ -8,6 +8,7 @@ import (
 	"io"
 	"runtime/trace"
 	"time"
+	"uuid"
 
 	"github.com/emersion/go-message/textproto"
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
@@ -17,7 +18,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
@@ -273,9 +273,9 @@ func (d *Delivery) Commit(ctx context.Context) error {
 		if i != 0 {
 			// Store as copy - generate a new ID for each subsequent
 			// folder used.
-			msg.ID = ulid.Make()
+			msg.ID = uuid.NewV7()
 			for i := range msg.Parts {
-				msg.Parts[i].ID = ulid.Make()
+				msg.Parts[i].ID = uuid.NewV7()
 			}
 		}
 

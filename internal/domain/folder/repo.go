@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/oklog/ulid/v2"
 )
 
 var (
@@ -115,7 +115,7 @@ type Filter struct {
 	NameContains *string
 	Path         *string // exact match
 	PathPrefix   *string
-	ParentID     *ulid.ULID
+	ParentID     *uuid.UUID
 	ParentPath   *string
 	Subscribed   *bool
 	HasRole      *bool
@@ -172,13 +172,13 @@ func (o Order) Compare(lhs, rhs *Folder) int {
 }
 
 type RenamedFolder struct {
-	ID      ulid.ULID
+	ID      uuid.UUID
 	OldPath string
 	NewPath string
 }
 
 type DeletedFolder struct {
-	ID   ulid.ULID
+	ID   uuid.UUID
 	Path string
 }
 
@@ -202,33 +202,33 @@ func (s ModSeqState) String() string {
 }
 
 type Repo interface {
-	GetByID(ctx context.Context, id ulid.ULID) (*Folder, error)
-	GetByPath(ctx context.Context, accountID ulid.ULID, path string) (*Folder, error)
-	GetByAccount(ctx context.Context, accountID ulid.ULID, f Filter, order Order) ([]Folder, error)
-	CountByAccount(ctx context.Context, accountID ulid.ULID, f Filter) (int, error)
+	GetByID(ctx context.Context, id uuid.UUID) (*Folder, error)
+	GetByPath(ctx context.Context, accountID uuid.UUID, path string) (*Folder, error)
+	GetByAccount(ctx context.Context, accountID uuid.UUID, f Filter, order Order) ([]Folder, error)
+	CountByAccount(ctx context.Context, accountID uuid.UUID, f Filter) (int, error)
 
 	Create(ctx context.Context, folder *Folder) error
 	Update(ctx context.Context, folder *Folder) error
-	Delete(ctx context.Context, folderID ulid.ULID) error
+	Delete(ctx context.Context, folderID uuid.UUID) error
 	RenameMove(
-		ctx context.Context, accountID ulid.ULID,
+		ctx context.Context, accountID uuid.UUID,
 		oldParent, newParent *Folder,
 		oldName, newName string,
 	) ([]RenamedFolder, error)
-	DeleteTree(ctx context.Context, accountID ulid.ULID, root string) ([]DeletedFolder, error)
+	DeleteTree(ctx context.Context, accountID uuid.UUID, root string) ([]DeletedFolder, error)
 
-	CountEntryByRange(ctx context.Context, folderID ulid.ULID, ranges Range) (int, error)
-	GetEntryByRange(ctx context.Context, folderID ulid.ULID, ranges Range, returnSeq bool) ([]Entry, error)
-	GetEntryByIDs(ctx context.Context, folderID ulid.ULID, msgIDs []ulid.ULID) ([]Entry, error)
+	CountEntryByRange(ctx context.Context, folderID uuid.UUID, ranges Range) (int, error)
+	GetEntryByRange(ctx context.Context, folderID uuid.UUID, ranges Range, returnSeq bool) ([]Entry, error)
+	GetEntryByIDs(ctx context.Context, folderID uuid.UUID, msgIDs []uuid.UUID) ([]Entry, error)
 	CreateEntry(ctx context.Context, entry ...Entry) error
 	ReplaceEntries(ctx context.Context, old []Entry, new []Entry, modSeq ModSeq) error
-	DeleteEntryByIDs(ctx context.Context, folderID ulid.ULID, ids []ulid.ULID, modSeq ModSeq) ([]Entry, error)
-	DeleteEntryByRange(ctx context.Context, folderID ulid.ULID, ranges Range, returnSeq bool, modSeq ModSeq) ([]Entry, error)
-	TouchEntries(ctx context.Context, folderID ulid.ULID, ids []ulid.ULID, modSeq ModSeq) (map[ulid.ULID]ModSeq, error)
-	CurrentModSeq(ctx context.Context, folderID ulid.ULID) (ModSeqState, error)
-	DeletedEntries(ctx context.Context, folderID ulid.ULID, deletedLt time.Time, limit int) ([]Entry, error)
+	DeleteEntryByIDs(ctx context.Context, folderID uuid.UUID, ids []uuid.UUID, modSeq ModSeq) ([]Entry, error)
+	DeleteEntryByRange(ctx context.Context, folderID uuid.UUID, ranges Range, returnSeq bool, modSeq ModSeq) ([]Entry, error)
+	TouchEntries(ctx context.Context, folderID uuid.UUID, ids []uuid.UUID, modSeq ModSeq) (map[uuid.UUID]ModSeq, error)
+	CurrentModSeq(ctx context.Context, folderID uuid.UUID) (ModSeqState, error)
+	DeletedEntries(ctx context.Context, folderID uuid.UUID, deletedLt time.Time, limit int) ([]Entry, error)
 
-	UsedFlags(ctx context.Context, folderID ulid.ULID, at *ModSeqState) ([]string, error)
+	UsedFlags(ctx context.Context, folderID uuid.UUID, at *ModSeqState) ([]string, error)
 
 	Tx(ctx context.Context, readOnly bool, f func(r Repo) error) error
 }

@@ -5,18 +5,18 @@ import (
 	"fmt"
 	"sort"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
-	"github.com/oklog/ulid/v2"
 )
 
 type Repository struct {
-	Accounts map[ulid.ULID]*account.Account
+	Accounts map[uuid.UUID]*account.Account
 }
 
 func New() *Repository {
 	return &Repository{
-		Accounts: make(map[ulid.ULID]*account.Account),
+		Accounts: make(map[uuid.UUID]*account.Account),
 	}
 }
 
@@ -44,7 +44,7 @@ func (r Repository) GetAll(_ context.Context, createdAtGt time.Time, order accou
 	return foundAccts, nil
 }
 
-func (r Repository) GetByID(_ context.Context, id ulid.ULID) (*account.Account, error) {
+func (r Repository) GetByID(_ context.Context, id uuid.UUID) (*account.Account, error) {
 	acct, ok := r.Accounts[id]
 	if !ok {
 		return nil, account.ErrNotFound
@@ -75,7 +75,7 @@ func (r Repository) Create(_ context.Context, acct *account.Account) error {
 	return nil
 }
 
-func (r Repository) Delete(_ context.Context, id ulid.ULID) error {
+func (r Repository) Delete(_ context.Context, id uuid.UUID) error {
 	delete(r.Accounts, id)
 	return nil
 }

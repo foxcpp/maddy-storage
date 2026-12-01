@@ -2,11 +2,10 @@ package folder
 
 import (
 	"slices"
-
-	"github.com/oklog/ulid/v2"
+	"uuid"
 )
 
-func putWithChildren[Entry any](out *[]Entry, children map[ulid.ULID][]Entry, ent Entry, folder func(e *Entry) *Folder) {
+func putWithChildren[Entry any](out *[]Entry, children map[uuid.UUID][]Entry, ent Entry, folder func(e *Entry) *Folder) {
 	*out = append(*out, ent)
 	for _, child := range children[folder(&ent).ID] {
 		putWithChildren[Entry](out, children, child, folder)
@@ -17,8 +16,8 @@ func putWithChildren[Entry any](out *[]Entry, children map[ulid.ULID][]Entry, en
 //
 // Indirection is added to make sure
 func SortAsTree[Entry any](slice []Entry, folder func(e *Entry) *Folder, cmp func(a, b *Folder) int) []Entry {
-	byID := make(map[ulid.ULID]*Folder, len(slice))
-	entByID := make(map[ulid.ULID]Entry, len(byID))
+	byID := make(map[uuid.UUID]*Folder, len(slice))
+	entByID := make(map[uuid.UUID]Entry, len(byID))
 	for _, entry := range slice {
 		f := folder(&entry)
 		byID[f.ID] = folder(&entry)
@@ -41,7 +40,7 @@ func SortAsTree[Entry any](slice []Entry, folder func(e *Entry) *Folder, cmp fun
 		})
 	}
 
-	children := make(map[ulid.ULID][]Entry, len(byID))
+	children := make(map[uuid.UUID][]Entry, len(byID))
 	for _, entry := range slice {
 		f := folder(&entry)
 		children[f.ParentID] = append(children[f.ParentID], entry)

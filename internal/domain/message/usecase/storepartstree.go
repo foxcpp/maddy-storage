@@ -8,6 +8,7 @@ import (
 	"io"
 	"runtime/trace"
 	"strings"
+	"uuid"
 
 	gomessage "github.com/emersion/go-message"
 	gomail "github.com/emersion/go-message/mail"
@@ -15,13 +16,12 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/mimeutils"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
 func (uc *Usecase) storePartsTree(
 	ctx context.Context,
-	accountID, msgID ulid.ULID,
+	accountID, msgID uuid.UUID,
 	path message.Path, header textproto.Header, reader *bufio.Reader,
 	orderOffset int, isMIMEPart, isInDigest bool,
 ) (parts []message.NewPart, err error) {
@@ -44,7 +44,7 @@ func (uc *Usecase) storePartsTree(
 
 func (uc *Usecase) storeLeafPart(
 	ctx context.Context,
-	accountID ulid.ULID, msgID ulid.ULID,
+	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
 	header textproto.Header, reader *bufio.Reader,
 	orderOffset int, isMIMEpart bool,
@@ -52,7 +52,7 @@ func (uc *Usecase) storeLeafPart(
 	log := contextlib.Logger(ctx).WithLazy(zap.Stringer("part_path", path))
 	ctx = contextlib.WithLogger(ctx, log)
 
-	partID := ulid.Make()
+	partID := uuid.NewV7()
 	partData := &message.ContentPartData{
 		IsMIMEPart: isMIMEpart,
 	}
@@ -125,7 +125,7 @@ func (uc *Usecase) storeLeafPart(
 
 func (uc *Usecase) storeMultipart(
 	ctx context.Context,
-	accountID ulid.ULID, msgID ulid.ULID,
+	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
 	header textproto.Header, reader *bufio.Reader,
 	orderOffset int, isMIMEPart bool,
@@ -134,7 +134,7 @@ func (uc *Usecase) storeMultipart(
 	originalCtx := ctx // To prevent part_path from being duplicated in recursive calls.
 	ctx = contextlib.WithLogger(ctx, log)
 
-	partID := ulid.Make()
+	partID := uuid.NewV7()
 	partData := &message.ContentPartData{
 		IsMIMEPart: isMIMEPart,
 	}
@@ -206,7 +206,7 @@ func (uc *Usecase) storeMultipart(
 
 func (uc *Usecase) storeMultipartSubparts(
 	ctx context.Context,
-	accountID ulid.ULID, msgID ulid.ULID, path message.Path,
+	accountID uuid.UUID, msgID uuid.UUID, path message.Path,
 	reader *bufio.Reader, boundary string, orderOffset int,
 	log *zap.Logger, isDigest bool,
 ) (partsCount int, parts []message.NewPart, err error) {
@@ -249,7 +249,7 @@ func (uc *Usecase) storeMultipartSubparts(
 
 func (uc *Usecase) storeRFC822InMIME(
 	ctx context.Context,
-	accountID ulid.ULID, msgID ulid.ULID,
+	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
 	mimeHeader textproto.Header, reader *bufio.Reader,
 	orderOffset int, isInDigest bool,
@@ -259,7 +259,7 @@ func (uc *Usecase) storeRFC822InMIME(
 	ctx = contextlib.WithLogger(ctx, log)
 
 	// MIME part information.
-	partID := ulid.Make()
+	partID := uuid.NewV7()
 	partData := &message.ContentPartData{
 		IsMIMEPart: true,
 	}
@@ -404,7 +404,7 @@ func (uc *Usecase) storeRFC822InMIME(
 
 func (uc *Usecase) storeRFC822(
 	ctx context.Context,
-	accountID ulid.ULID, msgID ulid.ULID,
+	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
 	header textproto.Header, reader *bufio.Reader,
 	orderOffset int, isMIMEPart, isInDigest bool,
@@ -423,7 +423,7 @@ func (uc *Usecase) storeRFC822(
 	originalCtx := ctx // To prevent part_path from being duplicated in recursive calls.
 	ctx = contextlib.WithLogger(ctx, log)
 
-	partID := ulid.Make()
+	partID := uuid.NewV7()
 	partData := &message.ContentPartData{
 		IsMIMEPart: isMIMEPart,
 	}

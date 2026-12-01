@@ -9,14 +9,14 @@ import (
 	"runtime/trace"
 	"strconv"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
-func (uc *Usecase) tempBuffer(ctx context.Context, accountID ulid.ULID, size int64, mime io.Reader) (b Buffer, err error) {
+func (uc *Usecase) tempBuffer(ctx context.Context, accountID uuid.UUID, size int64, mime io.Reader) (b Buffer, err error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.tempBuffer").End()
 
 	log := contextlib.Logger(ctx)
@@ -69,7 +69,7 @@ func (uc *Usecase) tempBuffer(ctx context.Context, accountID ulid.ULID, size int
 	}, nil
 }
 
-func (uc *Usecase) createPartExternalBlob(ctx context.Context, accountID, msgID, partID ulid.ULID) (path string, wc io.WriteCloser, err error) {
+func (uc *Usecase) createPartExternalBlob(ctx context.Context, accountID, msgID, partID uuid.UUID) (path string, wc io.WriteCloser, err error) {
 	key := accountID.String() + "_" + msgID.String() + "_" + partID.String()
 	wc, err = uc.blobStore.Create(ctx, key)
 	return key, wc, err
@@ -85,7 +85,7 @@ type storedBlob struct {
 }
 
 func (uc *Usecase) storePartBlob(
-	ctx context.Context, accountID, msgID, partID ulid.ULID,
+	ctx context.Context, accountID, msgID, partID uuid.UUID,
 	from io.Reader, countLines bool,
 ) (storedBlob, error) {
 	log := contextlib.Logger(ctx)
@@ -136,7 +136,7 @@ func (uc *Usecase) storePartBlob(
 }
 
 func (uc *Usecase) storeExternalBlob(
-	ctx context.Context, accountID, msgID, partID ulid.ULID,
+	ctx context.Context, accountID, msgID, partID uuid.UUID,
 	from io.Reader, countLines bool,
 ) (storedBlob, error) {
 	log := contextlib.Logger(ctx)

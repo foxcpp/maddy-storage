@@ -3,18 +3,17 @@ package changelog
 import (
 	"context"
 	"time"
-
-	"github.com/oklog/ulid/v2"
+	"uuid"
 )
 
 type Repo interface {
-	LastAccountTime(ctx context.Context, accountID ulid.ULID) (time.Time, error)
-	LastFolderTime(ctx context.Context, accountID ulid.ULID) (time.Time, error)
-	LastMessageTime(ctx context.Context, accountID ulid.ULID) (time.Time, error)
+	LastAccountTime(ctx context.Context, accountID uuid.UUID) (time.Time, error)
+	LastFolderTime(ctx context.Context, accountID uuid.UUID) (time.Time, error)
+	LastMessageTime(ctx context.Context, accountID uuid.UUID) (time.Time, error)
 
-	GetAccountChanges(ctx context.Context, accountID ulid.ULID, atGt time.Time, limit int) ([]Entry, error)
-	GetFolderChanges(ctx context.Context, folderID ulid.ULID, atGt time.Time, limit int) ([]Entry, error)
-	GetMessageChanges(ctx context.Context, msgID ulid.ULID, atGt time.Time, limit int) ([]Entry, error)
+	GetAccountChanges(ctx context.Context, accountID uuid.UUID, atGt time.Time, limit int) ([]Entry, error)
+	GetFolderChanges(ctx context.Context, folderID uuid.UUID, atGt time.Time, limit int) ([]Entry, error)
+	GetMessageChanges(ctx context.Context, msgID uuid.UUID, atGt time.Time, limit int) ([]Entry, error)
 
 	Create(ctx context.Context, entries ...Entry) error
 }

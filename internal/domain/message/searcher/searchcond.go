@@ -2,9 +2,9 @@ package searcher
 
 import (
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
-	"github.com/oklog/ulid/v2"
 )
 
 type HeaderField struct {
@@ -13,7 +13,7 @@ type HeaderField struct {
 }
 
 type Cond struct {
-	FolderIDs  []ulid.ULID
+	FolderIDs  []uuid.UUID
 	NumericIDs []folder.Range
 
 	SentAfter        time.Time

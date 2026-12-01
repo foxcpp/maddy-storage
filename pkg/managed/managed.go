@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
@@ -16,7 +17,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
-	"github.com/oklog/ulid/v2"
 )
 
 var (
@@ -244,7 +244,7 @@ func (m Container) ListMessages(ctx context.Context, accountName, folderPath str
 		return nil, err
 	}
 
-	ids := make([]ulid.ULID, len(entries))
+	ids := make([]uuid.UUID, len(entries))
 	for i, foundMsg := range entries {
 		ids[i] = foundMsg.MessageID
 	}
@@ -297,7 +297,7 @@ func (m Container) CopyMessages(ctx context.Context, accountName, folderPath, to
 		return nil, err
 	}
 
-	targetIDs := make([]ulid.ULID, len(copyData.TargetEntries))
+	targetIDs := make([]uuid.UUID, len(copyData.TargetEntries))
 	for i, entry := range copyData.TargetEntries {
 		targetIDs[i] = entry.MsgID
 	}
@@ -331,7 +331,7 @@ func (m Container) MoveMessages(ctx context.Context, accountName, folderPath, to
 		return nil, err
 	}
 
-	targetIDs := make([]ulid.ULID, len(moveData.TargetEntries))
+	targetIDs := make([]uuid.UUID, len(moveData.TargetEntries))
 	for i, entry := range moveData.TargetEntries {
 		targetIDs[i] = entry.MsgID
 	}
@@ -399,12 +399,12 @@ func (m Container) AddFlag(ctx context.Context, accountName, folderPath string, 
 }
 
 func (m Container) DumpMessage(ctx context.Context, accountName, folderPath string, id string) (io.ReadCloser, error) {
-	msgID, err := ulid.Parse(id)
+	msgID, err := uuid.Parse(id)
 	if err != nil {
 		return nil, fmt.Errorf("parse message id %q: %w", id, err)
 	}
 
-	msgs, err := m.message.FetchByIDs(ctx, []ulid.ULID{msgID}, message.PartialMsgFull)
+	msgs, err := m.message.FetchByIDs(ctx, []uuid.UUID{msgID}, message.PartialMsgFull)
 	if err != nil {
 		return nil, err
 	}
@@ -485,10 +485,10 @@ func paginate[T any](items []T, limit, offset int) ([]T, error) {
 	return items[:limit], nil
 }
 
-func parseMessageIDs(ids []string) ([]ulid.ULID, error) {
-	parsed := make([]ulid.ULID, len(ids))
+func parseMessageIDs(ids []string) ([]uuid.UUID, error) {
+	parsed := make([]uuid.UUID, len(ids))
 	for i, id := range ids {
-		parsedID, err := ulid.Parse(id)
+		parsedID, err := uuid.Parse(id)
 		if err != nil {
 			return nil, fmt.Errorf("parse message id %q: %w", id, err)
 		}
@@ -511,7 +511,7 @@ func (m Container) resolveAccountFolder(ctx context.Context, accountName, folder
 	return acct, fold, nil
 }
 
-func (m Container) getFolderByPath(ctx context.Context, accountID ulid.ULID, folderPath string) (*folder.Folder, error) {
+func (m Container) getFolderByPath(ctx context.Context, accountID uuid.UUID, folderPath string) (*folder.Folder, error) {
 	foldersData, err := m.folders.List(ctx, accountID, &folderusecase.ListOpts{
 		Filter: folder.Filter{
 			Path: &folderPath,
@@ -528,9 +528,9 @@ func (m Container) getFolderByPath(ctx context.Context, accountID ulid.ULID, fol
 	return &fold, nil
 }
 
-func (m Container) findMessagesInFolder(ctx context.Context, accountID, folderID ulid.ULID, ids []ulid.ULID) (map[ulid.ULID]searcher.FoundMsg, error) {
+func (m Container) findMessagesInFolder(ctx context.Context, accountID, folderID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]searcher.FoundMsg, error) {
 	if len(ids) == 0 {
-		return map[ulid.ULID]searcher.FoundMsg{}, nil
+		return map[uuid.UUID]searcher.FoundMsg{}, nil
 	}
 
 	found, err := m.message.Search(ctx, accountID, folderID, nil, searcher.Opts{ReturnAll: true})
@@ -538,7 +538,7 @@ func (m Container) findMessagesInFolder(ctx context.Context, accountID, folderID
 		return nil, err
 	}
 
-	byID := make(map[ulid.ULID]searcher.FoundMsg, len(found.All))
+	byID := make(map[uuid.UUID]searcher.FoundMsg, len(found.All))
 	for _, foundMsg := range found.All {
 		byID[foundMsg.MessageID] = foundMsg
 	}
@@ -552,7 +552,7 @@ func (m Container) findMessagesInFolder(ctx context.Context, accountID, folderID
 	return byID, nil
 }
 
-func (m Container) fetchMessageDTOs(ctx context.Context, ids []ulid.ULID) ([]MessageDTO, error) {
+func (m Container) fetchMessageDTOs(ctx context.Context, ids []uuid.UUID) ([]MessageDTO, error) {
 	if len(ids) == 0 {
 		return []MessageDTO{}, nil
 	}
@@ -562,7 +562,7 @@ func (m Container) fetchMessageDTOs(ctx context.Context, ids []ulid.ULID) ([]Mes
 		return nil, err
 	}
 
-	byID := make(map[ulid.ULID]message.Msg, len(msgs))
+	byID := make(map[uuid.UUID]message.Msg, len(msgs))
 	for _, msg := range msgs {
 		byID[msg.ID] = msg
 	}

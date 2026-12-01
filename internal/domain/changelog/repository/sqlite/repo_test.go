@@ -4,13 +4,13 @@ import (
 	"context"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	changelogsqlite "github.com/foxcpp/maddy-storage/internal/domain/changelog/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
-	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -43,7 +43,7 @@ func (f *fixture) create(entries ...changelog.Entry) {
 	require.NoError(f.t, f.repo.Create(f.ctx, entries...))
 }
 
-func msgEntry(acct, fld, msg ulid.ULID, t time.Time, uid uint32) changelog.Entry {
+func msgEntry(acct, fld, msg uuid.UUID, t time.Time, uid uint32) changelog.Entry {
 	e := changelog.NewMessage(changelog.TypeMessageCreated, acct, fld, msg, &changelog.MessageEntry{UID: uid})
 	e.At = t
 	return *e
@@ -59,7 +59,7 @@ func ats(entries []changelog.Entry) []time.Time {
 
 func TestCreate_RoundtripsAccountEntry(t *testing.T) {
 	f := newFixture(t)
-	acct := ulid.Make()
+	acct := uuid.NewV7()
 
 	e := changelog.NewAccount(changelog.TypeAccountCreated, acct, &changelog.AccountEntry{})
 	e.At = at(1)
@@ -71,8 +71,8 @@ func TestCreate_RoundtripsAccountEntry(t *testing.T) {
 	require.True(t, at(1).Equal(got[0].At))
 	require.Equal(t, changelog.Type(changelog.TypeAccountCreated), got[0].Type)
 	require.Equal(t, acct, got[0].AccountID)
-	require.Equal(t, ulid.ULID{}, got[0].FolderID)
-	require.Equal(t, ulid.ULID{}, got[0].MessageID)
+	require.Equal(t, uuid.UUID{}, got[0].FolderID)
+	require.Equal(t, uuid.UUID{}, got[0].MessageID)
 	require.Equal(t, &changelog.AccountEntry{}, got[0].Account)
 	// changelog.NewAccount leaves Metadata nil, it must still be usable.
 	require.Equal(t, metadata.New(), got[0].Metadata)
@@ -82,7 +82,7 @@ func TestCreate_RoundtripsAccountEntry(t *testing.T) {
 
 func TestCreate_RoundtripsFolderEntry(t *testing.T) {
 	f := newFixture(t)
-	acct, fld := ulid.Make(), ulid.Make()
+	acct, fld := uuid.NewV7(), uuid.NewV7()
 
 	e := changelog.NewFolder(changelog.TypeFolderRenamed, acct, fld, &changelog.FolderEntry{OldName: "a", NewName: "b"})
 	e.At = at(1)
@@ -94,7 +94,7 @@ func TestCreate_RoundtripsFolderEntry(t *testing.T) {
 	require.Equal(t, changelog.Type(changelog.TypeFolderRenamed), got[0].Type)
 	require.Equal(t, acct, got[0].AccountID)
 	require.Equal(t, fld, got[0].FolderID)
-	require.Equal(t, ulid.ULID{}, got[0].MessageID)
+	require.Equal(t, uuid.UUID{}, got[0].MessageID)
 	require.Equal(t, &changelog.FolderEntry{OldName: "a", NewName: "b"}, got[0].Folder)
 	require.Nil(t, got[0].Account)
 	require.Nil(t, got[0].Message)
@@ -102,7 +102,7 @@ func TestCreate_RoundtripsFolderEntry(t *testing.T) {
 
 func TestCreate_RoundtripsMessageEntryAndMetadata(t *testing.T) {
 	f := newFixture(t)
-	acct, fld, msg := ulid.Make(), ulid.Make(), ulid.Make()
+	acct, fld, msg := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
 
 	e := msgEntry(acct, fld, msg, at(1), 42)
 	e.Message.Flags = []string{`\Seen`, "custom"}
@@ -129,7 +129,7 @@ func TestCreate_EntriesDoNotRequireExistingRows(t *testing.T) {
 	// The log must be able to describe deleted accounts, so there are no
 	// foreign keys. IDs here do not exist in any other table.
 	f := newFixture(t)
-	acct := ulid.Make()
+	acct := uuid.NewV7()
 
 	e := changelog.NewAccount(changelog.TypeAccountDeleted, acct, &changelog.AccountEntry{})
 	e.At = at(1)
@@ -139,9 +139,9 @@ func TestCreate_EntriesDoNotRequireExistingRows(t *testing.T) {
 
 func TestGetChanges_ScopedToID(t *testing.T) {
 	f := newFixture(t)
-	acctA, acctB := ulid.Make(), ulid.Make()
-	fldA, fldB := ulid.Make(), ulid.Make()
-	msgA, msgB := ulid.Make(), ulid.Make()
+	acctA, acctB := uuid.NewV7(), uuid.NewV7()
+	fldA, fldB := uuid.NewV7(), uuid.NewV7()
+	msgA, msgB := uuid.NewV7(), uuid.NewV7()
 	f.create(msgEntry(acctA, fldA, msgA, at(1), 1), msgEntry(acctB, fldB, msgB, at(2), 2))
 
 	byAcct, err := f.repo.GetAccountChanges(f.ctx, acctA, time.Time{}, 0)
@@ -163,14 +163,14 @@ func TestGetChanges_ScopedToID(t *testing.T) {
 func TestGetChanges_NoMatchesIsEmpty(t *testing.T) {
 	f := newFixture(t)
 
-	got, err := f.repo.GetAccountChanges(f.ctx, ulid.Make(), time.Time{}, 0)
+	got, err := f.repo.GetAccountChanges(f.ctx, uuid.NewV7(), time.Time{}, 0)
 	require.NoError(t, err)
 	require.Empty(t, got)
 }
 
 func TestGetChanges_AtGtIsExclusive(t *testing.T) {
 	f := newFixture(t)
-	acct, fld, msg := ulid.Make(), ulid.Make(), ulid.Make()
+	acct, fld, msg := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
 	f.create(msgEntry(acct, fld, msg, at(1), 1), msgEntry(acct, fld, msg, at(2), 2), msgEntry(acct, fld, msg, at(3), 3))
 
 	for name, get := range map[string]func() ([]changelog.Entry, error){
@@ -188,7 +188,7 @@ func TestGetChanges_AtGtIsExclusive(t *testing.T) {
 
 func TestGetChanges_OrderedByTimeAscending(t *testing.T) {
 	f := newFixture(t)
-	acct, fld, msg := ulid.Make(), ulid.Make(), ulid.Make()
+	acct, fld, msg := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
 	f.create(msgEntry(acct, fld, msg, at(3), 3), msgEntry(acct, fld, msg, at(1), 1), msgEntry(acct, fld, msg, at(2), 2))
 
 	got, err := f.repo.GetAccountChanges(f.ctx, acct, time.Time{}, 0)
@@ -198,7 +198,7 @@ func TestGetChanges_OrderedByTimeAscending(t *testing.T) {
 
 func TestGetChanges_LimitKeepsEarliest(t *testing.T) {
 	f := newFixture(t)
-	acct, fld, msg := ulid.Make(), ulid.Make(), ulid.Make()
+	acct, fld, msg := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
 	f.create(msgEntry(acct, fld, msg, at(3), 3), msgEntry(acct, fld, msg, at(1), 1), msgEntry(acct, fld, msg, at(2), 2))
 
 	for name, get := range map[string]func() ([]changelog.Entry, error){
@@ -216,7 +216,7 @@ func TestGetChanges_LimitKeepsEarliest(t *testing.T) {
 
 func TestLastTime_ReturnsLatestEntry(t *testing.T) {
 	f := newFixture(t)
-	acct, fld, msg := ulid.Make(), ulid.Make(), ulid.Make()
+	acct, fld, msg := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
 	f.create(msgEntry(acct, fld, msg, at(2), 2), msgEntry(acct, fld, msg, at(5), 5), msgEntry(acct, fld, msg, at(3), 3))
 
 	a, err := f.repo.LastAccountTime(f.ctx, acct)
@@ -234,8 +234,8 @@ func TestLastTime_ReturnsLatestEntry(t *testing.T) {
 
 func TestLastTime_ScopedToID(t *testing.T) {
 	f := newFixture(t)
-	acct, fld, msg := ulid.Make(), ulid.Make(), ulid.Make()
-	f.create(msgEntry(acct, fld, msg, at(2), 2), msgEntry(ulid.Make(), ulid.Make(), ulid.Make(), at(9), 9))
+	acct, fld, msg := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
+	f.create(msgEntry(acct, fld, msg, at(2), 2), msgEntry(uuid.NewV7(), uuid.NewV7(), uuid.NewV7(), at(9), 9))
 
 	m, err := f.repo.LastMessageTime(f.ctx, msg)
 	require.NoError(t, err)
@@ -245,15 +245,15 @@ func TestLastTime_ScopedToID(t *testing.T) {
 func TestLastTime_NoEntriesIsZero(t *testing.T) {
 	f := newFixture(t)
 
-	a, err := f.repo.LastAccountTime(f.ctx, ulid.Make())
+	a, err := f.repo.LastAccountTime(f.ctx, uuid.NewV7())
 	require.NoError(t, err)
 	require.True(t, a.IsZero())
 
-	fl, err := f.repo.LastFolderTime(f.ctx, ulid.Make())
+	fl, err := f.repo.LastFolderTime(f.ctx, uuid.NewV7())
 	require.NoError(t, err)
 	require.True(t, fl.IsZero())
 
-	m, err := f.repo.LastMessageTime(f.ctx, ulid.Make())
+	m, err := f.repo.LastMessageTime(f.ctx, uuid.NewV7())
 	require.NoError(t, err)
 	require.True(t, m.IsZero())
 }

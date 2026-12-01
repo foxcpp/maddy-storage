@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
-	"github.com/oklog/ulid/v2"
 )
 
 const PathSeparator = "/"
@@ -42,9 +42,9 @@ var validRoles = map[Role]struct{}{
 }
 
 type Folder struct {
-	ID        ulid.ULID
-	ParentID  ulid.ULID // can be empty if at root
-	AccountID ulid.ULID
+	ID        uuid.UUID
+	ParentID  uuid.UUID // can be empty if at root
+	AccountID uuid.UUID
 
 	Name string // mutable via repository only
 	Path string // mutable via repository only
@@ -67,7 +67,7 @@ func (f *Folder) IsAncestorOf(other *Folder) bool {
 }
 
 func (f *Folder) HasParent() bool {
-	return f.ParentID != ulid.ULID{}
+	return f.ParentID != uuid.UUID{}
 }
 
 func (f *Folder) SetSubscribed(sub bool) {
@@ -85,7 +85,7 @@ func (f *Folder) SetSortOrder(i uint) {
 	f.UpdatedAt = time.Now()
 }
 
-func NewFolder(parent *Folder, accountID ulid.ULID, name string, role Role) (*Folder, error) {
+func NewFolder(parent *Folder, accountID uuid.UUID, name string, role Role) (*Folder, error) {
 	if strings.Contains(name, PathSeparator) {
 		return nil, fmt.Errorf("name cannot contain path separator")
 	}
@@ -99,8 +99,8 @@ func NewFolder(parent *Folder, accountID ulid.ULID, name string, role Role) (*Fo
 
 	now := time.Now()
 	folder := &Folder{
-		ID:               ulid.Make(),
-		ParentID:         ulid.ULID{},
+		ID:               uuid.NewV7(),
+		ParentID:         uuid.UUID{},
 		AccountID:        accountID,
 		Name:             name,
 		Role:             role,

@@ -15,13 +15,13 @@ import (
 	"os"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	j "github.com/go-jet/jet/v2/sqlite"
-	"github.com/oklog/ulid/v2"
 )
 
 // BenchmarkWatcher_Sync polls both the smallest and the largest folder. The
@@ -73,7 +73,7 @@ func BenchmarkWatcher_Sync(b *testing.B) {
 // runBench polls folderID repeatedly. The snapshot is placed just behind the
 // current state so the query returns the most recent appends and flag updates,
 // which is what a client that has been idle for a moment sees.
-func runBench(b *testing.B, db sqlite.DB, w *foldersqlite.Watcher, folderID ulid.ULID) {
+func runBench(b *testing.B, db sqlite.DB, w *foldersqlite.Watcher, folderID uuid.UUID) {
 	b.Helper()
 	ctx := context.Background()
 
@@ -106,7 +106,7 @@ func runBench(b *testing.B, db sqlite.DB, w *foldersqlite.Watcher, folderID ulid
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		changes, err := w.Sync(ctx, []ulid.ULID{folderID}, seen, folder.ChangeAllMessage)
+		changes, err := w.Sync(ctx, []uuid.UUID{folderID}, seen, folder.ChangeAllMessage)
 		if err != nil {
 			b.Fatalf("sync: %v", err)
 		}
@@ -126,7 +126,7 @@ func runBench(b *testing.B, db sqlite.DB, w *foldersqlite.Watcher, folderID ulid
 // case for the uid bound in fillExpungeSeqNums: when the highest deleted UID is
 // near the folder's end the bound cannot truncate anything, so the window
 // degenerates to the full scan. A workload that drains old mail is faster.
-func runExpungeBench(b *testing.B, db sqlite.DB, w *foldersqlite.Watcher, folderID ulid.ULID) {
+func runExpungeBench(b *testing.B, db sqlite.DB, w *foldersqlite.Watcher, folderID uuid.UUID) {
 	b.Helper()
 	ctx := context.Background()
 
@@ -160,7 +160,7 @@ func runExpungeBench(b *testing.B, db sqlite.DB, w *foldersqlite.Watcher, folder
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		changes, err := w.Sync(ctx, []ulid.ULID{folderID}, seen, folder.ChangeMessageDeleted)
+		changes, err := w.Sync(ctx, []uuid.UUID{folderID}, seen, folder.ChangeMessageDeleted)
 		if err != nil {
 			b.Fatalf("sync: %v", err)
 		}
@@ -178,7 +178,7 @@ func runExpungeBench(b *testing.B, db sqlite.DB, w *foldersqlite.Watcher, folder
 
 // edgeFolders returns the smallest (largest=false) or largest folder by entry
 // count, together with that count.
-func edgeFolders(b *testing.B, db sqlite.DB, largest bool) (ulid.ULID, int64) {
+func edgeFolders(b *testing.B, db sqlite.DB, largest bool) (uuid.UUID, int64) {
 	b.Helper()
 
 	order := j.COUNT(j.STAR).ASC()
@@ -205,7 +205,7 @@ func edgeFolders(b *testing.B, db sqlite.DB, largest bool) (ulid.ULID, int64) {
 		b.Fatal("database has no folders")
 	}
 
-	var id ulid.ULID
+	var id uuid.UUID
 	copy(id[:], rows[0].FolderID)
 
 	return id, rows[0].Entries

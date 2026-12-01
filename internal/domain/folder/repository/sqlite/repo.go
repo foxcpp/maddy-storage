@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
@@ -19,7 +20,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	"github.com/go-jet/jet/v2/qrm"
 	j "github.com/go-jet/jet/v2/sqlite"
-	"github.com/oklog/ulid/v2"
 )
 
 type repo struct {
@@ -99,7 +99,7 @@ func filterConds(f *folder.Filter) []j.BoolExpression {
 	return conds
 }
 
-func accountWhere(accountID ulid.ULID, f *folder.Filter, extra ...j.BoolExpression) j.BoolExpression {
+func accountWhere(accountID uuid.UUID, f *folder.Filter, extra ...j.BoolExpression) j.BoolExpression {
 	where := table.Folders.AccountID.EQ(sqlite.ULID(accountID))
 	for _, c := range extra {
 		where = where.AND(c)
@@ -162,20 +162,20 @@ func (r repo) getOne(ctx context.Context, where j.BoolExpression) (*folder.Folde
 	return m, nil
 }
 
-func (r repo) GetByID(ctx context.Context, id ulid.ULID) (*folder.Folder, error) {
+func (r repo) GetByID(ctx context.Context, id uuid.UUID) (*folder.Folder, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.GetByID").End()
 
 	return r.getOne(ctx, table.Folders.ID.EQ(sqlite.ULID(id)))
 }
 
-func (r repo) GetByPath(ctx context.Context, accountID ulid.ULID, path string) (*folder.Folder, error) {
+func (r repo) GetByPath(ctx context.Context, accountID uuid.UUID, path string) (*folder.Folder, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.GetByPath").End()
 
 	return r.getOne(ctx, table.Folders.AccountID.EQ(sqlite.ULID(accountID)).
 		AND(table.Folders.Path.EQ(j.String(path))))
 }
 
-func (r repo) getByRegexp(ctx context.Context, accountID ulid.ULID, f folder.Filter, order folder.Order, regex *regexp.Regexp) ([]folder.Folder, error) {
+func (r repo) getByRegexp(ctx context.Context, accountID uuid.UUID, f folder.Filter, order folder.Order, regex *regexp.Regexp) ([]folder.Folder, error) {
 	prefix, complete := regex.LiteralPrefix()
 
 	var prefixCond j.BoolExpression
@@ -225,7 +225,7 @@ func isAnchored(pattern string) bool {
 	return backslashes%2 == 0
 }
 
-func (r repo) GetByAccount(ctx context.Context, accountID ulid.ULID, f folder.Filter, order folder.Order) ([]folder.Folder, error) {
+func (r repo) GetByAccount(ctx context.Context, accountID uuid.UUID, f folder.Filter, order folder.Order) ([]folder.Folder, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.GetByAccount").End()
 
 	var (
@@ -246,7 +246,7 @@ func (r repo) GetByAccount(ctx context.Context, accountID ulid.ULID, f folder.Fi
 		models, err = r.getByRegexp(ctx, accountID, f, order, f.PathRegex[0])
 	default:
 		// A folder matching several patterns must be returned once.
-		seen := make(map[ulid.ULID]struct{})
+		seen := make(map[uuid.UUID]struct{})
 		err = r.inTx(ctx, true, func(tx repo) error {
 			for _, re := range f.PathRegex {
 				found, err := tx.getByRegexp(ctx, accountID, f, order, re)
@@ -274,7 +274,7 @@ func (r repo) GetByAccount(ctx context.Context, accountID ulid.ULID, f folder.Fi
 	return models, nil
 }
 
-func (r repo) CountByAccount(ctx context.Context, accountID ulid.ULID, f folder.Filter) (int, error) {
+func (r repo) CountByAccount(ctx context.Context, accountID uuid.UUID, f folder.Filter) (int, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.CountByAccount").End()
 
 	if len(f.PathRegex) == 0 {
@@ -296,10 +296,10 @@ func (r repo) CountByAccount(ctx context.Context, accountID ulid.ULID, f folder.
 	return len(found), nil
 }
 
-func (r repo) GetByPrefix(ctx context.Context, accountID ulid.ULID, f folder.Filter, prefixes ...string) ([]folder.Folder, error) {
+func (r repo) GetByPrefix(ctx context.Context, accountID uuid.UUID, f folder.Filter, prefixes ...string) ([]folder.Folder, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.GetByPrefix").End()
 
-	found := make(map[ulid.ULID]folder.Folder)
+	found := make(map[uuid.UUID]folder.Folder)
 
 	err := r.inTx(ctx, true, func(tx repo) error {
 		for _, p := range prefixes {
@@ -353,7 +353,7 @@ func (r repo) Create(ctx context.Context, f *folder.Folder) error {
 			return folder.ErrAlreadyExists
 		}
 		if sqlite.IsForeignConstraintError(err) {
-			if f.ParentID == (ulid.ULID{}) {
+			if f.ParentID == (uuid.UUID{}) {
 				return storeerrors.LogicError{Text: "user account does not exist"}
 			}
 			return storeerrors.LogicError{Text: "parent folder does not exist"}
@@ -387,7 +387,7 @@ func (r repo) Update(ctx context.Context, f *folder.Folder) error {
 	return nil
 }
 
-func (r repo) Delete(ctx context.Context, folderID ulid.ULID) error {
+func (r repo) Delete(ctx context.Context, folderID uuid.UUID) error {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.Delete").End()
 
 	stmt := table.Folders.DELETE().WHERE(table.Folders.ID.EQ(sqlite.ULID(folderID)))
@@ -402,7 +402,7 @@ func (r repo) Delete(ctx context.Context, folderID ulid.ULID) error {
 }
 
 func (r repo) RenameMove(
-	ctx context.Context, accountID ulid.ULID,
+	ctx context.Context, accountID uuid.UUID,
 	oldParent, newParent *folder.Folder,
 	oldName, newName string,
 ) ([]folder.RenamedFolder, error) {
@@ -477,7 +477,7 @@ func (r repo) RenameMove(
 
 	res := make([]folder.RenamedFolder, len(data))
 	for i, f := range data {
-		id, err := ulidFromBlob(f.ID)
+		id, err := sqlite.UUIDFromBlob(f.ID)
 		if err != nil {
 			return nil, storeerrors.InternalError{Reason: err}
 		}
@@ -491,7 +491,7 @@ func (r repo) RenameMove(
 	return res, nil
 }
 
-func (r repo) DeleteTree(ctx context.Context, accountID ulid.ULID, root string) ([]folder.DeletedFolder, error) {
+func (r repo) DeleteTree(ctx context.Context, accountID uuid.UUID, root string) ([]folder.DeletedFolder, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.DeleteTree").End()
 
 	var data []model.Folders
@@ -507,7 +507,7 @@ func (r repo) DeleteTree(ctx context.Context, accountID ulid.ULID, root string) 
 
 	deleted := make([]folder.DeletedFolder, len(data))
 	for i, d := range data {
-		id, err := ulidFromBlob(d.ID)
+		id, err := sqlite.UUIDFromBlob(d.ID)
 		if err != nil {
 			return nil, storeerrors.InternalError{Reason: err}
 		}
@@ -548,7 +548,7 @@ func visibleAt(e *table.FolderEntriesTable, at *folder.ModSeqState) j.BoolExpres
 // the highest UID the query can match cannot affect any sequence number the
 // caller receives. Bounding the window this way keeps a fetch of a handful of
 // entries from numbering the whole folder.
-func seqNums(folderID ulid.ULID, at *folder.ModSeqState, maxUID uint32) (j.SelectTable, j.ColumnBlob, j.ColumnInteger, j.ColumnInteger) {
+func seqNums(folderID uuid.UUID, at *folder.ModSeqState, maxUID uint32) (j.SelectTable, j.ColumnBlob, j.ColumnInteger, j.ColumnInteger) {
 	// XXX: Duplicated in searcher code.
 	if at == nil {
 		panic("ranges.At must be set to use ranges.SeqNum or returnSeq")
@@ -581,7 +581,7 @@ type entriesQuery struct {
 	seq   j.ColumnInteger // only if the sequence numbers are joined
 }
 
-func newEntriesQuery(folderID ulid.ULID, ranges folder.Range, withSeq bool) entriesQuery {
+func newEntriesQuery(folderID uuid.UUID, ranges folder.Range, withSeq bool) entriesQuery {
 	e := table.FolderEntries
 
 	q := entriesQuery{
@@ -704,13 +704,13 @@ func (r repo) selectEntries(ctx context.Context, q entriesQuery) ([]folder.Entry
 	return entriesAsModels(rows)
 }
 
-func (r repo) GetEntryByRange(ctx context.Context, folderID ulid.ULID, ranges folder.Range, returnSeq bool) ([]folder.Entry, error) {
+func (r repo) GetEntryByRange(ctx context.Context, folderID uuid.UUID, ranges folder.Range, returnSeq bool) ([]folder.Entry, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.GetEntryByRange").End()
 
 	return r.selectEntries(ctx, newEntriesQuery(folderID, ranges, ranges.SeqNum || returnSeq))
 }
 
-func (r repo) GetEntryByIDs(ctx context.Context, folderID ulid.ULID, msgIDs []ulid.ULID) ([]folder.Entry, error) {
+func (r repo) GetEntryByIDs(ctx context.Context, folderID uuid.UUID, msgIDs []uuid.UUID) ([]folder.Entry, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.GetEntryByIDs").End()
 
 	if len(msgIDs) == 0 {
@@ -725,7 +725,7 @@ func (r repo) GetEntryByIDs(ctx context.Context, folderID ulid.ULID, msgIDs []ul
 	})
 }
 
-func (r repo) CountEntryByRange(ctx context.Context, folderID ulid.ULID, ranges folder.Range) (int, error) {
+func (r repo) CountEntryByRange(ctx context.Context, folderID uuid.UUID, ranges folder.Range) (int, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.CountEntryByRange").End()
 
 	q := newEntriesQuery(folderID, ranges, ranges.SeqNum)
@@ -741,7 +741,7 @@ func (r repo) CountEntryByRange(ctx context.Context, folderID ulid.ULID, ranges 
 	return int(dest.Count), nil
 }
 
-func (r repo) DeleteEntryByIDs(ctx context.Context, folderID ulid.ULID, ids []ulid.ULID, modSeq folder.ModSeq) ([]folder.Entry, error) {
+func (r repo) DeleteEntryByIDs(ctx context.Context, folderID uuid.UUID, ids []uuid.UUID, modSeq folder.ModSeq) ([]folder.Entry, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.DeleteEntryByIDs").End()
 
 	if len(ids) == 0 {
@@ -765,7 +765,7 @@ func (r repo) DeleteEntryByIDs(ctx context.Context, folderID ulid.ULID, ids []ul
 	return entriesAsModels(rows)
 }
 
-func (r repo) DeleteEntryByRange(ctx context.Context, folderID ulid.ULID, ranges folder.Range, returnSeq bool, modSeq folder.ModSeq) ([]folder.Entry, error) {
+func (r repo) DeleteEntryByRange(ctx context.Context, folderID uuid.UUID, ranges folder.Range, returnSeq bool, modSeq folder.ModSeq) ([]folder.Entry, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.DeleteEntryByRange").End()
 
 	var deleted []folder.Entry
@@ -823,7 +823,7 @@ func (r repo) DeleteEntryByRange(ctx context.Context, folderID ulid.ULID, ranges
 	return deleted, nil
 }
 
-func (r repo) UsedFlags(ctx context.Context, folderID ulid.ULID, at *folder.ModSeqState) ([]string, error) {
+func (r repo) UsedFlags(ctx context.Context, folderID uuid.UUID, at *folder.ModSeqState) ([]string, error) {
 	var rows []struct{ Flag string }
 
 	stmt := j.SELECT(table.MessageFlags.Flag.AS("flag")).DISTINCT().
@@ -844,7 +844,7 @@ func (r repo) UsedFlags(ctx context.Context, folderID ulid.ULID, at *folder.ModS
 	return flags, nil
 }
 
-func (r repo) DeletedEntries(ctx context.Context, folderID ulid.ULID, deletedLt time.Time, limit int) ([]folder.Entry, error) {
+func (r repo) DeletedEntries(ctx context.Context, folderID uuid.UUID, deletedLt time.Time, limit int) ([]folder.Entry, error) {
 	var rows []entryRow
 	stmt := j.SELECT(table.FolderEntries.AllColumns).
 		FROM(table.FolderEntries).
@@ -859,8 +859,8 @@ func (r repo) DeletedEntries(ctx context.Context, folderID ulid.ULID, deletedLt 
 	return entriesAsModels(rows)
 }
 
-func (r repo) TouchEntries(ctx context.Context, folderID ulid.ULID, ids []ulid.ULID, modSeq folder.ModSeq) (map[ulid.ULID]folder.ModSeq, error) {
-	resMap := make(map[ulid.ULID]folder.ModSeq, len(ids))
+func (r repo) TouchEntries(ctx context.Context, folderID uuid.UUID, ids []uuid.UUID, modSeq folder.ModSeq) (map[uuid.UUID]folder.ModSeq, error) {
+	resMap := make(map[uuid.UUID]folder.ModSeq, len(ids))
 	if len(ids) == 0 {
 		return resMap, nil
 	}
@@ -881,7 +881,7 @@ func (r repo) TouchEntries(ctx context.Context, folderID ulid.ULID, ids []ulid.U
 		if row.MessageID == nil {
 			continue
 		}
-		id, err := ulidFromBlob(*row.MessageID)
+		id, err := sqlite.UUIDFromBlob(*row.MessageID)
 		if err != nil {
 			return nil, storeerrors.InternalError{Reason: err}
 		}
@@ -890,7 +890,7 @@ func (r repo) TouchEntries(ctx context.Context, folderID ulid.ULID, ids []ulid.U
 	return resMap, nil
 }
 
-func (r repo) CurrentModSeq(ctx context.Context, folderID ulid.ULID) (folder.ModSeqState, error) {
+func (r repo) CurrentModSeq(ctx context.Context, folderID uuid.UUID) (folder.ModSeqState, error) {
 	var row struct {
 		ModSeq          folder.ModSeq `alias:"state.modseq"`
 		CreatedAtModSeq folder.ModSeq `alias:"state.created"`

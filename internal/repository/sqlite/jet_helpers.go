@@ -1,10 +1,11 @@
 package sqlite
 
 import (
+	"fmt"
 	"time"
+	"uuid"
 
 	j "github.com/go-jet/jet/v2/sqlite"
-	"github.com/oklog/ulid/v2"
 )
 
 func Timestamp(t time.Time) j.TimestampExpression {
@@ -12,11 +13,28 @@ func Timestamp(t time.Time) j.TimestampExpression {
 	return j.RawTimestamp("#t", j.RawArgs{"#t": t})
 }
 
-func ULID(id ulid.ULID) j.BlobExpression {
+func OptUUID(id uuid.UUID) *[]byte {
+	if id == (uuid.UUID{}) {
+		return nil
+	}
+	b := id[:]
+	return &b
+}
+
+func UUIDFromBlob(b []byte) (uuid.UUID, error) {
+	var id uuid.UUID
+	if len(b) != len(id) {
+		return id, fmt.Errorf("invalid ULID length: %d", len(b))
+	}
+	copy(id[:], b)
+	return id, nil
+}
+
+func ULID(id uuid.UUID) j.BlobExpression {
 	return j.Blob(id[:])
 }
 
-func ULIDList(ids []ulid.ULID) []j.Expression {
+func ULIDList(ids []uuid.UUID) []j.Expression {
 	res := make([]j.Expression, len(ids))
 	for i, id := range ids {
 		res[i] = ULID(id)

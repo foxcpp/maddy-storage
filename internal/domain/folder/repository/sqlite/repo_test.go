@@ -7,6 +7,7 @@ import (
 	"sort"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	accountsql "github.com/foxcpp/maddy-storage/internal/domain/account/repository/sqlite"
@@ -19,7 +20,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	j "github.com/go-jet/jet/v2/sqlite"
-	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -82,10 +82,10 @@ func (f *fixture) mkFolder(acct *account.Account, parent *folder.Folder, name st
 	return got
 }
 
-func (f *fixture) mkMessage(modSeq uint64) ulid.ULID {
+func (f *fixture) mkMessage(modSeq uint64) uuid.UUID {
 	f.t.Helper()
 
-	id := ulid.Make()
+	id := uuid.NewV7()
 	now := time.Now()
 	stmt := table.Messages.INSERT(table.Messages.AllColumns).MODEL(model.Messages{
 		ID:              id[:],
@@ -104,7 +104,7 @@ func (f *fixture) mkMessage(modSeq uint64) ulid.ULID {
 	return id
 }
 
-func (f *fixture) setMessageModSeq(id ulid.ULID, modSeq uint64) {
+func (f *fixture) setMessageModSeq(id uuid.UUID, modSeq uint64) {
 	f.t.Helper()
 
 	stmt := table.Messages.UPDATE(table.Messages.Modseq).
@@ -114,7 +114,7 @@ func (f *fixture) setMessageModSeq(id ulid.ULID, modSeq uint64) {
 	require.NoError(f.t, err)
 }
 
-func (f *fixture) addFlag(msgID ulid.ULID, flag string) {
+func (f *fixture) addFlag(msgID uuid.UUID, flag string) {
 	f.t.Helper()
 
 	stmt := table.MessageFlags.INSERT(table.MessageFlags.AllColumns).MODEL(model.MessageFlags{
@@ -127,10 +127,10 @@ func (f *fixture) addFlag(msgID ulid.ULID, flag string) {
 
 // mkEntries creates n entries with UIDs and modseqs 1..n, each pointing to
 // its own message. Returns message IDs, indexed by UID-1.
-func (f *fixture) mkEntries(fld *folder.Folder, n int) []ulid.ULID {
+func (f *fixture) mkEntries(fld *folder.Folder, n int) []uuid.UUID {
 	f.t.Helper()
 
-	ids := make([]ulid.ULID, n)
+	ids := make([]uuid.UUID, n)
 	ents := make([]folder.Entry, n)
 	for i := range ids {
 		ids[i] = f.mkMessage(uint64(i + 1))
@@ -222,7 +222,7 @@ func TestFolder_CreateGet(t *testing.T) {
 func TestFolder_GetNotFound(t *testing.T) {
 	f := newFixture(t)
 
-	_, err := f.repo.GetByID(f.ctx, ulid.Make())
+	_, err := f.repo.GetByID(f.ctx, uuid.NewV7())
 	require.ErrorIs(t, err, folder.ErrNotFound)
 
 	_, err = f.repo.GetByPath(f.ctx, f.acct.ID, "nope")
@@ -251,14 +251,14 @@ func TestFolder_CreateErrors(t *testing.T) {
 	})
 
 	t.Run("missing account", func(t *testing.T) {
-		orphan, err := folder.NewFolder(nil, ulid.Make(), "x", folder.RoleNone)
+		orphan, err := folder.NewFolder(nil, uuid.NewV7(), "x", folder.RoleNone)
 		require.NoError(t, err)
 		requireErrIs(t, f.repo.Create(f.ctx, orphan), storeerrors.LogicError{Text: "user account does not exist"})
 	})
 
 	t.Run("missing parent", func(t *testing.T) {
 		missing := *root
-		missing.ID = ulid.Make()
+		missing.ID = uuid.NewV7()
 		child, err := folder.NewFolder(&missing, f.acct.ID, "x", folder.RoleNone)
 		require.NoError(t, err)
 		requireErrIs(t, f.repo.Create(f.ctx, child), storeerrors.LogicError{Text: "parent folder does not exist"})
@@ -298,7 +298,7 @@ func TestFolder_Update(t *testing.T) {
 
 	t.Run("missing", func(t *testing.T) {
 		ghost := *got
-		ghost.ID = ulid.Make()
+		ghost.ID = uuid.NewV7()
 		require.ErrorIs(t, f.repo.Update(f.ctx, &ghost), folder.ErrNotFound)
 	})
 }
@@ -317,7 +317,7 @@ func TestFolder_Delete(t *testing.T) {
 
 	require.NoError(t, f.repo.Delete(f.ctx, parent.ID))
 
-	require.NoError(t, f.repo.Delete(f.ctx, ulid.Make()), "deleting missing folder is not an error")
+	require.NoError(t, f.repo.Delete(f.ctx, uuid.NewV7()), "deleting missing folder is not an error")
 }
 
 // nolint:goconst // Lots of repeated strings in folder names
@@ -515,7 +515,7 @@ func TestFolder_RenameMove(t *testing.T) {
 
 	t.Run("missing target parent", func(t *testing.T) {
 		ghost := *dst
-		ghost.ID = ulid.Make()
+		ghost.ID = uuid.NewV7()
 		_, err := f.repo.RenameMove(f.ctx, f.acct.ID, nil, &ghost, "dst", "x")
 		requireErrIs(t, err, storeerrors.NotExistsError{Text: "parent folder does not exist"})
 	})
@@ -699,12 +699,12 @@ func TestEntry_CreateAndGetByRange(t *testing.T) {
 	}
 
 	t.Run("dangling folder", func(t *testing.T) {
-		err := f.repo.CreateEntry(f.ctx, folder.NewEntry(ulid.Make(), ids[0], 1, 1, time.Now()))
+		err := f.repo.CreateEntry(f.ctx, folder.NewEntry(uuid.NewV7(), ids[0], 1, 1, time.Now()))
 		require.ErrorIs(t, err, folder.ErrDanglingEntry)
 	})
 
 	t.Run("dangling message", func(t *testing.T) {
-		err := f.repo.CreateEntry(f.ctx, folder.NewEntry(fld.ID, ulid.Make(), 77, 1, time.Now()))
+		err := f.repo.CreateEntry(f.ctx, folder.NewEntry(fld.ID, uuid.NewV7(), 77, 1, time.Now()))
 		require.ErrorIs(t, err, folder.ErrDanglingEntry)
 	})
 }
@@ -716,7 +716,7 @@ func TestEntry_GetByRange_SeqNum(t *testing.T) {
 	f.mkEntries(fld, 5)
 
 	// Expunge UID 2 at modseq 10: sequence numbers at modseq >= 10 shift.
-	_, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, []ulid.ULID{f.entryMsg(fld, 2)}, 10)
+	_, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, []uuid.UUID{f.entryMsg(fld, 2)}, 10)
 	require.NoError(t, err)
 
 	t.Run("returnSeq at the latest state", func(t *testing.T) {
@@ -772,7 +772,7 @@ func TestEntry_GetByRange_SeqNum(t *testing.T) {
 }
 
 // entryMsg returns the message ID of the entry with the given UID.
-func (f *fixture) entryMsg(fld *folder.Folder, uid uint32) ulid.ULID {
+func (f *fixture) entryMsg(fld *folder.Folder, uid uint32) uuid.UUID {
 	f.t.Helper()
 
 	got, err := f.repo.GetEntryByRange(f.ctx, fld.ID, folder.Range{Values: []uint32{uid}}, false)
@@ -788,7 +788,7 @@ func TestEntry_GetByRange_AtSnapshot(t *testing.T) {
 	fld := f.mkFolder(f.acct, nil, folder.FolderINBOX)
 	f.mkEntries(fld, 4) // UIDs 1..4 created at modseq 1..4
 
-	_, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, []ulid.ULID{f.entryMsg(fld, 1)}, 6)
+	_, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, []uuid.UUID{f.entryMsg(fld, 1)}, 6)
 	require.NoError(t, err)
 
 	all := folder.Range{Intervals: []folder.NumInterval{{Since: 1, Until: 100}}}
@@ -828,7 +828,7 @@ func TestEntry_GetByIDs(t *testing.T) {
 	_, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, ids[3:], 9)
 	require.NoError(t, err)
 
-	got, err := f.repo.GetEntryByIDs(f.ctx, fld.ID, []ulid.ULID{ids[0], ids[2], ids[3], ulid.Make()})
+	got, err := f.repo.GetEntryByIDs(f.ctx, fld.ID, []uuid.UUID{ids[0], ids[2], ids[3], uuid.NewV7()})
 	require.NoError(t, err)
 
 	sort.Slice(got, func(i, j int) bool { return got[i].IMAPUID < got[j].IMAPUID })
@@ -842,7 +842,7 @@ func TestEntry_DeleteByIDs(t *testing.T) {
 	fld := f.mkFolder(f.acct, nil, folder.FolderINBOX)
 	ids := f.mkEntries(fld, 4)
 
-	got, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, []ulid.ULID{ids[1], ids[2], ulid.Make()}, 20)
+	got, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, []uuid.UUID{ids[1], ids[2], uuid.NewV7()}, 20)
 	require.NoError(t, err)
 
 	sort.Slice(got, func(i, j int) bool { return got[i].IMAPUID < got[j].IMAPUID })
@@ -858,7 +858,7 @@ func TestEntry_DeleteByIDs(t *testing.T) {
 	require.Equal(t, []uint32{1, 4}, uids(left))
 
 	t.Run("already deleted are skipped", func(t *testing.T) {
-		got, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, []ulid.ULID{ids[1]}, 21)
+		got, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, []uuid.UUID{ids[1]}, 21)
 		require.NoError(t, err)
 		require.Empty(t, got)
 	})
@@ -923,7 +923,7 @@ func TestEntry_ReplaceEntries(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, before, 1)
 
-		bad := folder.NewEntry(ulid.Make(), before[0].MsgID, 1, 31, time.Now()) // dangling folder
+		bad := folder.NewEntry(uuid.NewV7(), before[0].MsgID, 1, 31, time.Now()) // dangling folder
 		err = f.repo.ReplaceEntries(f.ctx, before, []folder.Entry{bad}, 31)
 		require.Error(t, err)
 
@@ -939,9 +939,9 @@ func TestEntry_TouchEntries(t *testing.T) {
 	fld := f.mkFolder(f.acct, nil, folder.FolderINBOX)
 	ids := f.mkEntries(fld, 3) // modseq 1, 2, 3
 
-	got, err := f.repo.TouchEntries(f.ctx, fld.ID, []ulid.ULID{ids[0], ids[2]}, 2)
+	got, err := f.repo.TouchEntries(f.ctx, fld.ID, []uuid.UUID{ids[0], ids[2]}, 2)
 	require.NoError(t, err)
-	require.Equal(t, map[ulid.ULID]folder.ModSeq{
+	require.Equal(t, map[uuid.UUID]folder.ModSeq{
 		ids[0]: 2, // raised
 		ids[2]: 3, // never lowered
 	}, got)
@@ -1023,11 +1023,11 @@ func TestIMAP_Folders(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, created[0], got)
 
-	many, err := f.imap.GetIMAPFolders(f.ctx, []ulid.ULID{a.ID, b.ID, ulid.Make()})
+	many, err := f.imap.GetIMAPFolders(f.ctx, []uuid.UUID{a.ID, b.ID, uuid.NewV7()})
 	require.NoError(t, err)
 	require.ElementsMatch(t, created, many)
 
-	_, err = f.imap.GetIMAPFolder(f.ctx, ulid.Make())
+	_, err = f.imap.GetIMAPFolder(f.ctx, uuid.NewV7())
 	require.ErrorIs(t, err, folder.ErrNotFound)
 
 	t.Run("NextUID", func(t *testing.T) {
@@ -1051,7 +1051,7 @@ func TestIMAP_Folders(t *testing.T) {
 	})
 
 	t.Run("NextUID missing folder", func(t *testing.T) {
-		_, err := f.imap.NextUID(f.ctx, ulid.Make(), 1)
+		_, err := f.imap.NextUID(f.ctx, uuid.NewV7(), 1)
 		require.ErrorIs(t, err, folder.ErrNotFound)
 	})
 }
@@ -1105,13 +1105,13 @@ func TestWatcher_Sync(t *testing.T) {
 	}
 
 	t.Run("none", func(t *testing.T) {
-		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{}, folder.ChangeNone)
+		got, err := w.Sync(f.ctx, []uuid.UUID{fld.ID}, folder.ModSeqState{}, folder.ChangeNone)
 		require.NoError(t, err)
 		require.Empty(t, got)
 	})
 
 	t.Run("new", func(t *testing.T) {
-		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{CreatesAt: 2, DeletesAt: 2}, folder.ChangeNewMessage)
+		got, err := w.Sync(f.ctx, []uuid.UUID{fld.ID}, folder.ModSeqState{CreatesAt: 2, DeletesAt: 2}, folder.ChangeNewMessage)
 		require.NoError(t, err)
 		require.Len(t, got, 2)
 
@@ -1134,7 +1134,7 @@ func TestWatcher_Sync(t *testing.T) {
 		_, err := f.repo.DeleteEntryByIDs(f.ctx, fld.ID, ids[1:2], 7)
 		require.NoError(t, err)
 
-		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{CreatesAt: 4, DeletesAt: 4}, folder.ChangeMessageDeleted)
+		got, err := w.Sync(f.ctx, []uuid.UUID{fld.ID}, folder.ModSeqState{CreatesAt: 4, DeletesAt: 4}, folder.ChangeMessageDeleted)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		require.NotNil(t, got[0].Deleted)
@@ -1145,7 +1145,7 @@ func TestWatcher_Sync(t *testing.T) {
 		require.Equal(t, folder.ModSeq(7), got[0].At)
 		require.False(t, got[0].Deleted.DeletedAt.IsZero())
 
-		got, err = w.Sync(f.ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{CreatesAt: 4, DeletesAt: 7}, folder.ChangeMessageDeleted)
+		got, err = w.Sync(f.ctx, []uuid.UUID{fld.ID}, folder.ModSeqState{CreatesAt: 4, DeletesAt: 7}, folder.ChangeMessageDeleted)
 		require.NoError(t, err)
 		require.Empty(t, got, "already seen at deletesSince")
 	})
@@ -1155,7 +1155,7 @@ func TestWatcher_Sync(t *testing.T) {
 
 		// UpdatesAt is the flag-update cursor: only message modseqs above it are
 		// reported.
-		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{CreatesAt: 8, UpdatesAt: 8, DeletesAt: 8}, folder.ChangeMessageUpdated)
+		got, err := w.Sync(f.ctx, []uuid.UUID{fld.ID}, folder.ModSeqState{CreatesAt: 8, UpdatesAt: 8, DeletesAt: 8}, folder.ChangeMessageUpdated)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		require.NotNil(t, got[0].Updated)
@@ -1164,7 +1164,7 @@ func TestWatcher_Sync(t *testing.T) {
 	})
 
 	t.Run("all types", func(t *testing.T) {
-		got, err := w.Sync(f.ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{}, folder.ChangeAllMessage)
+		got, err := w.Sync(f.ctx, []uuid.UUID{fld.ID}, folder.ModSeqState{}, folder.ChangeAllMessage)
 		require.NoError(t, err)
 
 		m := byUID(got)
@@ -1180,7 +1180,7 @@ func TestWatcher_Sync(t *testing.T) {
 	})
 
 	t.Run("other folders are not reported", func(t *testing.T) {
-		got, err := w.Sync(f.ctx, []ulid.ULID{ulid.Make()}, folder.ModSeqState{}, folder.ChangeAllMessage)
+		got, err := w.Sync(f.ctx, []uuid.UUID{uuid.NewV7()}, folder.ModSeqState{}, folder.ChangeAllMessage)
 		require.NoError(t, err)
 		require.Empty(t, got)
 	})
@@ -1189,7 +1189,7 @@ func TestWatcher_Sync(t *testing.T) {
 		ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
 		defer cancel()
 
-		got, err := w.Wait(ctx, []ulid.ULID{fld.ID}, folder.ModSeqState{CreatesAt: 8, UpdatesAt: 8, DeletesAt: 8}, folder.ChangeMessageUpdated)
+		got, err := w.Wait(ctx, []uuid.UUID{fld.ID}, folder.ModSeqState{CreatesAt: 8, UpdatesAt: 8, DeletesAt: 8}, folder.ChangeMessageUpdated)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 	})
@@ -1220,17 +1220,17 @@ func TestWatcher_Sync_ExpungeSeqNums_PerFolder(t *testing.T) {
 	// cut input below the highest deleted uid) would still yield the right
 	// answer. With two, any lost prefix row shifts UID 4's rank to 3, or drops
 	// it from the result and leaves SeqNum zero.
-	_, err := f.repo.DeleteEntryByIDs(f.ctx, small.ID, []ulid.ULID{smallIDs[1], smallIDs[3]}, 20)
+	_, err := f.repo.DeleteEntryByIDs(f.ctx, small.ID, []uuid.UUID{smallIDs[1], smallIDs[3]}, 20)
 	require.NoError(t, err)
 	_, err = f.repo.DeleteEntryByIDs(f.ctx, big.ID, bigIDs[6:7], 21)
 	require.NoError(t, err)
 
-	got, err := w.Sync(f.ctx, []ulid.ULID{small.ID, big.ID},
+	got, err := w.Sync(f.ctx, []uuid.UUID{small.ID, big.ID},
 		folder.ModSeqState{CreatesAt: 8, DeletesAt: 8}, folder.ChangeMessageDeleted)
 	require.NoError(t, err)
 	require.Len(t, got, 3)
 
-	seqs := map[ulid.ULID]map[uint32]uint32{}
+	seqs := map[uuid.UUID]map[uint32]uint32{}
 	for _, ch := range got {
 		require.NotNil(t, ch.Deleted)
 		if seqs[ch.Deleted.FolderID] == nil {

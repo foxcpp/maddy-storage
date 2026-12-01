@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
@@ -14,7 +15,6 @@ import (
 	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
-	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -47,7 +47,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 }
 
-func (f *fixture) mkFolder(name string) ulid.ULID {
+func (f *fixture) mkFolder(name string) uuid.UUID {
 	f.t.Helper()
 
 	fld, err := folder.NewFolder(nil, f.acct.ID, name, folder.RoleNone)
@@ -80,7 +80,7 @@ func TestTracker_AddGetCount(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint32(2), cnt)
 
-	cnt, err = f.tracker.CountRecent(f.ctx, ulid.Make())
+	cnt, err = f.tracker.CountRecent(f.ctx, uuid.NewV7())
 	require.NoError(t, err)
 	require.Zero(t, cnt)
 }
@@ -159,9 +159,9 @@ func TestTracker_AddRecentEntries(t *testing.T) {
 	a, b := f.mkFolder("a"), f.mkFolder("b")
 
 	ents := []folder.Entry{
-		folder.NewEntry(a, ulid.Make(), 1, 5, time.Now()),
-		folder.NewEntry(a, ulid.Make(), 2, 6, time.Now()),
-		folder.NewEntry(b, ulid.Make(), 1, 7, time.Now()),
+		folder.NewEntry(a, uuid.NewV7(), 1, 5, time.Now()),
+		folder.NewEntry(a, uuid.NewV7(), 2, 6, time.Now()),
+		folder.NewEntry(b, uuid.NewV7(), 1, 7, time.Now()),
 	}
 	require.NoError(t, f.tracker.AddRecentEntries(f.ctx, ents))
 	require.NoError(t, f.tracker.AddRecentEntries(f.ctx, ents), "duplicates must be ignored")
@@ -184,6 +184,6 @@ func TestTracker_AddRecentEntriesEmpty(t *testing.T) {
 func TestTracker_AddRecentUnknownFolder(t *testing.T) {
 	f := newFixture(t)
 
-	err := f.tracker.AddRecent(f.ctx, ulid.Make(), imap.UID(1), 1)
+	err := f.tracker.AddRecent(f.ctx, uuid.NewV7(), imap.UID(1), 1)
 	require.Error(t, err, "recent_uids references folders")
 }

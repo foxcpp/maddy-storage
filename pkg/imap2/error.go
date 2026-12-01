@@ -2,12 +2,12 @@ package imap2
 
 import (
 	"errors"
+	"uuid"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/pkg/mimeutils"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
@@ -24,7 +24,7 @@ func (s *session) asIMAPError(err error) error {
 
 	var valid storeerrors.ValidationError
 	if errors.As(err, &valid) {
-		if s.accountID != (ulid.ULID{}) { // log only for authenticated sessions to prevent log spam
+		if s.accountID != (uuid.UUID{}) { // log only for authenticated sessions to prevent log spam
 			s.log.Info("client error", zap.Error(err))
 		}
 		text := valid.Text

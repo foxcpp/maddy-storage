@@ -5,6 +5,7 @@ import (
 	"errors"
 	"runtime/trace"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
@@ -14,7 +15,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	"github.com/go-jet/jet/v2/qrm"
 	j "github.com/go-jet/jet/v2/sqlite"
-	"github.com/oklog/ulid/v2"
 )
 
 type repo struct {
@@ -61,7 +61,7 @@ func (r repo) GetAll(ctx context.Context, createdAtGt time.Time, order account.O
 	return models, nil
 }
 
-func (r repo) GetByID(ctx context.Context, id ulid.ULID) (*account.Account, error) {
+func (r repo) GetByID(ctx context.Context, id uuid.UUID) (*account.Account, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/account.repository.sqlite.GetByID").End()
 
 	var dto model.Accounts
@@ -128,7 +128,7 @@ func (r repo) Create(ctx context.Context, acct *account.Account) error {
 	return nil
 }
 
-func (r repo) Delete(ctx context.Context, id ulid.ULID) error {
+func (r repo) Delete(ctx context.Context, id uuid.UUID) error {
 	defer trace.StartRegion(ctx, "maddy-storage/account.repository.sqlite.Delete").End()
 
 	stmt := table.Accounts.DELETE().WHERE(table.Accounts.ID.EQ(j.Blob(id[:])))

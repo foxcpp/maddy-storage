@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/trace"
+	"uuid"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
@@ -13,12 +14,11 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
-	"github.com/oklog/ulid/v2"
 	"go.uber.org/zap"
 )
 
 type selectedMbox struct {
-	FolderID          ulid.ULID
+	FolderID          uuid.UUID
 	At                folder.ModSeqState
 	Msgs              uint32
 	MaxUID            uint32
@@ -35,7 +35,7 @@ type selectedMbox struct {
 }
 
 func (m *selectedMbox) isOpen() bool {
-	return m.FolderID != ulid.ULID{}
+	return m.FolderID != uuid.UUID{}
 }
 
 var errSeqOutOfRange = &imap.Error{
@@ -156,7 +156,7 @@ func (m *selectedMbox) searchIDsAsRange(set imap.NumSet) (folder.Range, error) {
 }
 
 func (b *Backend) newSession(c *imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
-	sid := ulid.Make()
+	sid := uuid.NewV7()
 
 	log := b.log.With(
 		zap.Stringer("session_id", sid))
@@ -176,24 +176,24 @@ func (b *Backend) newSession(c *imapserver.Conn) (imapserver.Session, *imapserve
 	})
 
 	return &session{
-			b:             b,
-			c:             c,
-			sid:           sid,
-			log:           log,
-			ctx:           ctx,
-			sessionCancel: sessionCancel,
-			sessionTask:   task,
-		}, &imapserver.GreetingData{
-			PreAuth: false,
-		}, nil
+		b:             b,
+		c:             c,
+		sid:           sid,
+		log:           log,
+		ctx:           ctx,
+		sessionCancel: sessionCancel,
+		sessionTask:   task,
+	}, &imapserver.GreetingData{
+		PreAuth: false,
+	}, nil
 }
 
 type session struct {
 	b   *Backend
 	c   *imapserver.Conn
-	sid ulid.ULID
+	sid uuid.UUID
 
-	accountID     ulid.ULID
+	accountID     uuid.UUID
 	rootNamespace *folder.Namespace
 	mbox          selectedMbox
 	enabledCaps   imap.CapSet // populated after first select
@@ -210,7 +210,7 @@ func (s *session) UnsetAccountID(ctx context.Context) error {
 			return err
 		}
 	}
-	s.accountID = ulid.ULID{}
+	s.accountID = uuid.UUID{}
 	s.rootNamespace = nil
 	s.log.Debug("unauthenticated")
 	s.ctx = contextlib.WithAdditionalMeta(ctx, map[string]string{

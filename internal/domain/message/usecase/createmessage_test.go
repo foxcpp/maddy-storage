@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
@@ -17,7 +18,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
-	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -678,14 +678,14 @@ m2 body
 
 			// clean volatile data
 			gotMsg.Partial = 0
-			gotMsg.ID = ulid.ULID{}
+			gotMsg.ID = uuid.UUID{}
 			gotMsg.CreatedAt = time.Time{}
 			gotMsg.UpdatedAt = time.Time{}
 			gotMsg.ModSeq = 0
 			gotMsg.CreatedAtModSeq = 0
 			gotMsg.Meta = metadata.New()
 			for i := range gotMsg.Parts {
-				gotMsg.Parts[i].ID = ulid.ULID{}
+				gotMsg.Parts[i].ID = uuid.UUID{}
 				gotMsg.Parts[i].ExternalBlobID = ""
 				gotMsg.Parts[i].Inline = nil
 			}

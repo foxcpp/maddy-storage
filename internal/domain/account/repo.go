@@ -3,9 +3,9 @@ package account
 import (
 	"context"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/oklog/ulid/v2"
 )
 
 var (
@@ -22,8 +22,8 @@ const (
 
 type Repo interface {
 	GetAll(ctx context.Context, createdAtGt time.Time, order Order) ([]Account, error)
-	GetByID(ctx context.Context, id ulid.ULID) (*Account, error)
+	GetByID(ctx context.Context, id uuid.UUID) (*Account, error)
 	GetByName(ctx context.Context, name string) (*Account, error)
 	Create(ctx context.Context, account *Account) error
-	Delete(ctx context.Context, id ulid.ULID) error
+	Delete(ctx context.Context, id uuid.UUID) error
 }

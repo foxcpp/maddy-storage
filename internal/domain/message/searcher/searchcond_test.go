@@ -3,8 +3,8 @@ package searcher
 import (
 	"strconv"
 	"testing"
+	"uuid"
 
-	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,7 +72,7 @@ func TestCond_And_MergesContentConditions(t *testing.T) {
 }
 
 func TestSearchCond_SplitMetaBody(t *testing.T) {
-	folderID := ulid.Make()
+	folderID := uuid.NewV7()
 
 	cases := []struct {
 		Input  Cond
@@ -133,7 +133,7 @@ func TestSearchCond_SplitMetaBody(t *testing.T) {
 		{
 			// Folder scope must never be lost by the split.
 			Input: Cond{
-				FolderIDs: []ulid.ULID{folderID},
+				FolderIDs: []uuid.UUID{folderID},
 				Not: []*Cond{
 					{
 						Header: []HeaderField{{Key: "Subject"}},
@@ -142,10 +142,10 @@ func TestSearchCond_SplitMetaBody(t *testing.T) {
 			},
 			Output: SplitSearchCond{
 				Metadata: &Cond{
-					FolderIDs: []ulid.ULID{folderID},
+					FolderIDs: []uuid.UUID{folderID},
 				},
 				Body: &Cond{
-					FolderIDs: []ulid.ULID{folderID},
+					FolderIDs: []uuid.UUID{folderID},
 					Not: []*Cond{
 						{
 							Header: []HeaderField{{Key: "Subject"}},

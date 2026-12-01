@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
@@ -18,7 +19,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
-	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -33,8 +33,8 @@ type fixture struct {
 	folders  folder.Repo
 	messages message.Repo
 	acct     *account.Account
-	inbox    ulid.ULID
-	other    ulid.ULID
+	inbox    uuid.UUID
+	other    uuid.UUID
 }
 
 func newFixture(t *testing.T, cfg searchersql.Cfg) *fixture {
@@ -72,7 +72,7 @@ func (f *fixture) newAccount(name string) *account.Account {
 	return acct
 }
 
-func (f *fixture) mkFolder(acct *account.Account, name string) ulid.ULID {
+func (f *fixture) mkFolder(acct *account.Account, name string) uuid.UUID {
 	f.t.Helper()
 
 	fld, err := folder.NewFolder(nil, acct.ID, name, folder.RoleNone)
@@ -108,12 +108,12 @@ func cc(name, addr string) opt {
 }
 
 // add stores a message with an entry in the folder. Returns the message ID.
-func (f *fixture) add(fld ulid.ULID, uid uint32, opts ...opt) ulid.ULID {
+func (f *fixture) add(fld uuid.UUID, uid uint32, opts ...opt) uuid.UUID {
 	f.t.Helper()
 
 	it := item{
 		msg: &message.Msg{
-			ID:              ulid.Make(),
+			ID:              uuid.NewV7(),
 			ReceivedAt:      base,
 			CreatedAtModSeq: 1,
 			ModSeq:          1,
@@ -123,7 +123,7 @@ func (f *fixture) add(fld ulid.ULID, uid uint32, opts ...opt) ulid.ULID {
 			TotalSize:       10,
 			Content:         &message.ContentData{Envelope: &message.ContentEnvelope{Date: base}},
 			Parts: []message.Part{{
-				ID: ulid.Make(), Path: message.Path{1}, Inline: []byte("x"),
+				ID: uuid.NewV7(), Path: message.Path{1}, Inline: []byte("x"),
 				Content: &message.ContentPartData{Type: "text/plain"},
 			}},
 		},
@@ -166,14 +166,14 @@ func (f *fixture) uids(cond *searcher.Cond) []uint32 {
 func (f *fixture) inboxUIDs(cond searcher.Cond) []uint32 {
 	f.t.Helper()
 
-	cond.FolderIDs = []ulid.ULID{f.inbox}
+	cond.FolderIDs = []uuid.UUID{f.inbox}
 	return f.uids(&cond)
 }
 
-func (f *fixture) deleteEntry(fld, msgID ulid.ULID, modSeq folder.ModSeq) {
+func (f *fixture) deleteEntry(fld, msgID uuid.UUID, modSeq folder.ModSeq) {
 	f.t.Helper()
 
-	_, err := f.folders.DeleteEntryByIDs(f.ctx, fld, []ulid.ULID{msgID}, modSeq)
+	_, err := f.folders.DeleteEntryByIDs(f.ctx, fld, []uuid.UUID{msgID}, modSeq)
 	require.NoError(f.t, err)
 }
 
@@ -183,7 +183,7 @@ func TestSearch_ReturnAllFields(t *testing.T) {
 	id1 := f.add(f.inbox, 1, size(100), msgModSeq(9), entModSeq(4), updated(base.Add(time.Hour)))
 	id2 := f.add(f.inbox, 2, size(50), msgModSeq(2), entModSeq(7))
 
-	res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true})
+	res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}, searcher.Opts{ReturnAll: true})
 
 	require.Len(t, res.All, 2)
 	require.Equal(t, searcher.FoundMsg{
@@ -216,11 +216,11 @@ func TestSearch_ScopedByFolderAndAccount(t *testing.T) {
 	foreign := f.mkFolder(otherAcct, "inbox")
 	f.add(foreign, 1)
 
-	require.Len(t, f.uids(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}), 1)
-	require.Len(t, f.uids(&searcher.Cond{FolderIDs: []ulid.ULID{f.other}}), 2)
-	require.Len(t, f.uids(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox, f.other}}), 3)
+	require.Len(t, f.uids(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}), 1)
+	require.Len(t, f.uids(&searcher.Cond{FolderIDs: []uuid.UUID{f.other}}), 2)
+	require.Len(t, f.uids(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox, f.other}}), 3)
 	require.Len(t, f.uids(nil), 3, "no folder condition means all folders of the account")
-	require.Empty(t, f.uids(&searcher.Cond{FolderIDs: []ulid.ULID{foreign}}), "folders of other accounts are invisible")
+	require.Empty(t, f.uids(&searcher.Cond{FolderIDs: []uuid.UUID{foreign}}), "folders of other accounts are invisible")
 }
 
 func TestSearch_EmptyFolderIDsMatchNothing(t *testing.T) {
@@ -228,7 +228,7 @@ func TestSearch_EmptyFolderIDsMatchNothing(t *testing.T) {
 
 	f.add(f.inbox, 1)
 
-	require.Empty(t, f.uids(&searcher.Cond{FolderIDs: []ulid.ULID{}}))
+	require.Empty(t, f.uids(&searcher.Cond{FolderIDs: []uuid.UUID{}}))
 }
 
 func TestSearch_DeletedEntries(t *testing.T) {
@@ -242,22 +242,22 @@ func TestSearch_DeletedEntries(t *testing.T) {
 		require.Equal(t, []uint32{1}, f.inboxUIDs(searcher.Cond{}))
 	})
 	t.Run("VisibleBeforeDeletion", func(t *testing.T) {
-		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 6}})
+		res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 6}})
 		require.Len(t, res.All, 1+1)
 		require.Equal(t, uint32(2), res.All[1].UID)
 		require.False(t, res.All[1].DeletedAt.IsZero(), "must be reported as deleted")
 		require.True(t, res.All[0].DeletedAt.IsZero())
 	})
 	t.Run("DeletesAtSeparate", func(t *testing.T) {
-		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 9, DeletesAt: 7}})
+		res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 9, DeletesAt: 7}})
 		require.Len(t, res.All, 2)
 	})
 	t.Run("GoneAfterDeletion", func(t *testing.T) {
-		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 9, DeletesAt: 9}})
+		res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 9, DeletesAt: 9}})
 		require.Len(t, res.All, 1)
 	})
 	t.Run("NotYetCreated", func(t *testing.T) {
-		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 3}})
+		res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 3}})
 		require.Len(t, res.All, 1)
 		require.Equal(t, uint32(1), res.All[0].UID)
 	})
@@ -269,7 +269,7 @@ func TestSearch_AtIgnoresLaterEntryModSeqBumps(t *testing.T) {
 	// The entry exists since modseq 2, flags were changed (modseq bumped) at 9.
 	f.add(f.inbox, 1, createdAt(2), entModSeq(9))
 
-	cond := &searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}
+	cond := &searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}
 
 	all := f.search(cond, searcher.Opts{ReturnAll: true, At: &folder.ModSeqState{CreatesAt: 5}})
 	require.Len(t, all.All, 1)
@@ -288,7 +288,7 @@ func TestSearch_SeqNums(t *testing.T) {
 	f.add(f.other, 4, createdAt(1))
 	f.deleteEntry(f.inbox, id2, 15)
 
-	cond := &searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}
+	cond := &searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}
 
 	t.Run("AtBeforeDeletion", func(t *testing.T) {
 		res := f.search(cond, searcher.Opts{ReturnAll: true, ReturnSeqNums: true, At: &folder.ModSeqState{CreatesAt: 10}})
@@ -350,7 +350,7 @@ func TestSearch_NumericIDs(t *testing.T) {
 			if c.rng[0].SeqNum {
 				opts.At = at
 			}
-			res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}, NumericIDs: c.rng}, opts)
+			res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}, NumericIDs: c.rng}, opts)
 			got := make([]uint32, 0, len(res.All))
 			for _, m := range res.All {
 				got = append(got, m.UID)
@@ -460,7 +460,7 @@ func TestSearch_RecentFlag(t *testing.T) {
 		return recent.WithSet(f.ctx, set)
 	}
 	search := func(ctx context.Context, cond searcher.Cond) []uint32 {
-		cond.FolderIDs = []ulid.ULID{f.inbox}
+		cond.FolderIDs = []uuid.UUID{f.inbox}
 		res, err := f.s.Search(ctx, f.acct.ID, &cond, searcher.Opts{ReturnAll: true})
 		require.NoError(t, err)
 		uids := make([]uint32, 0, len(res.All))
@@ -569,7 +569,7 @@ func TestSearch_Sort(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}, searcher.Opts{ReturnAll: true, Sort: c.keys})
+			res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}, searcher.Opts{ReturnAll: true, Sort: c.keys})
 			got := make([]uint32, len(res.All))
 			for i, m := range res.All {
 				got[i] = m.UID
@@ -586,7 +586,7 @@ func TestSearch_MaxResults(t *testing.T) {
 		f.add(f.inbox, uid)
 	}
 
-	require.Equal(t, []uint32{1, 2}, f.uids(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}))
+	require.Equal(t, []uint32{1, 2}, f.uids(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}))
 }
 
 func TestSearch_Aggregated(t *testing.T) {
@@ -597,7 +597,7 @@ func TestSearch_Aggregated(t *testing.T) {
 	f.add(f.inbox, 9, size(30), msgModSeq(1), entModSeq(1), flags(string(imap.FlagSeen)))
 	f.add(f.other, 1, size(40))
 
-	cond := &searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}}
+	cond := &searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}
 
 	t.Run("Everything", func(t *testing.T) {
 		res := f.search(cond, searcher.Opts{
@@ -621,18 +621,18 @@ func TestSearch_Aggregated(t *testing.T) {
 		require.Equal(t, searcher.SearchResult{}, res)
 	})
 	t.Run("WithCondition", func(t *testing.T) {
-		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}, Flag: []string{string(imap.FlagSeen)}},
+		res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}, Flag: []string{string(imap.FlagSeen)}},
 			searcher.Opts{ReturnCount: true, ReturnMinUID: true, ReturnMaxUID: true})
 		require.Equal(t, searcher.SearchResult{Count: 1, MinUID: 9, MaxUID: 9}, res)
 	})
 	t.Run("NoMatches", func(t *testing.T) {
-		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox}, Flag: []string{"nope"}},
+		res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}, Flag: []string{"nope"}},
 			searcher.Opts{ReturnCount: true, ReturnMinUID: true, ReturnMaxUID: true, ReturnModSeq: true, ReturnTotalSize: true})
 		require.Equal(t, searcher.SearchResult{}, res)
 	})
 	t.Run("SeqNumConditionWithoutSeqNumsReturned", func(t *testing.T) {
 		res := f.search(&searcher.Cond{
-			FolderIDs:  []ulid.ULID{f.inbox},
+			FolderIDs:  []uuid.UUID{f.inbox},
 			NumericIDs: []folder.Range{{SeqNum: true, Intervals: []folder.NumInterval{{Since: 2, Until: 3}}}},
 		}, searcher.Opts{ReturnCount: true, ReturnMinUID: true, At: &folder.ModSeqState{CreatesAt: 100}})
 		require.Equal(t, uint32(2), res.Count)
@@ -641,7 +641,7 @@ func TestSearch_Aggregated(t *testing.T) {
 	t.Run("DeletedExcluded", func(t *testing.T) {
 		id := f.add(f.other, 7)
 		f.deleteEntry(f.other, id, 50)
-		res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.other}}, searcher.Opts{ReturnCount: true})
+		res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.other}}, searcher.Opts{ReturnCount: true})
 		require.Equal(t, uint32(1), res.Count)
 	})
 }
@@ -654,7 +654,7 @@ func TestSearch_AggregatedGroupByFolder(t *testing.T) {
 	f.add(f.inbox, 2, size(20), msgModSeq(6))
 	f.add(f.other, 5, size(40), msgModSeq(9))
 
-	res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox, f.other, empty}}, searcher.Opts{
+	res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox, f.other, empty}}, searcher.Opts{
 		GroupByFolder: true, ReturnCount: true, ReturnMinUID: true, ReturnMaxUID: true,
 		ReturnModSeq: true, ReturnTotalSize: true,
 	})
@@ -682,7 +682,7 @@ func TestSearch_AggregatedGroupByFolderSeqNums(t *testing.T) {
 	f.add(f.inbox, 8)
 	f.add(f.other, 3)
 
-	res := f.search(&searcher.Cond{FolderIDs: []ulid.ULID{f.inbox, f.other}}, searcher.Opts{
+	res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox, f.other}}, searcher.Opts{
 		GroupByFolder: true, ReturnMinUID: true, ReturnMaxUID: true, ReturnSeqNums: true, At: &folder.ModSeqState{CreatesAt: 10},
 	})
 

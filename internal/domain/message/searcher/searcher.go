@@ -3,17 +3,17 @@ package searcher
 import (
 	"context"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
-	"github.com/oklog/ulid/v2"
 )
 
 type FoundMsg struct {
-	FolderID  ulid.ULID
+	FolderID  uuid.UUID
 	SeqNum    uint32 // requires Opts.ReturnSeqNums
 	UID       uint32
 	ModSeq    folder.ModSeq
-	MessageID ulid.ULID
+	MessageID uuid.UUID
 	UpdatedAt time.Time
 	TotalSize int64
 	DeletedAt time.Time // May be set if used with Opts.At/DeletesAt, means that the message was actually removed.
@@ -44,14 +44,14 @@ type SearchResult struct {
 	TotalSize      int64
 	MaxModSeq      folder.ModSeq
 
-	ByFolder map[ulid.ULID]*SearchResult
+	ByFolder map[uuid.UUID]*SearchResult
 }
 
 func (res *SearchResult) Add(opts *Opts, ent FoundMsg) {
 	res.add(opts, ent)
 	if opts.GroupByFolder {
 		if res.ByFolder == nil {
-			res.ByFolder = make(map[ulid.ULID]*SearchResult)
+			res.ByFolder = make(map[uuid.UUID]*SearchResult)
 		}
 
 		subRes := res.ByFolder[ent.FolderID]
@@ -87,13 +87,13 @@ func (res *SearchResult) add(opts *Opts, ent FoundMsg) {
 }
 
 type Searcher interface {
-	Search(ctx context.Context, accountID ulid.ULID, cond *Cond, opts Opts) (SearchResult, error)
+	Search(ctx context.Context, accountID uuid.UUID, cond *Cond, opts Opts) (SearchResult, error)
 
 	// Optimized shortcuts for IMAP4rev1.
 
-	SearchFolder(ctx context.Context, accountID, folderID ulid.ULID, opts Opts) (SearchResult, error)
-	SearchFlag(ctx context.Context, accountID, folderID ulid.ULID, flag string, opts Opts) (SearchResult, error)
-	SearchWithoutFlag(ctx context.Context, accountID, folderID ulid.ULID, flag string, opts Opts) (SearchResult, error)
+	SearchFolder(ctx context.Context, accountID, folderID uuid.UUID, opts Opts) (SearchResult, error)
+	SearchFlag(ctx context.Context, accountID, folderID uuid.UUID, flag string, opts Opts) (SearchResult, error)
+	SearchWithoutFlag(ctx context.Context, accountID, folderID uuid.UUID, flag string, opts Opts) (SearchResult, error)
 
 	Tx(ctx context.Context, inTx func(ctx context.Context, s Searcher) error) error
 }

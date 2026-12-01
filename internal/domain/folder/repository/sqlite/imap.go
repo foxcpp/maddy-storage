@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"runtime/trace"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
@@ -15,11 +16,10 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	"github.com/go-jet/jet/v2/qrm"
 	j "github.com/go-jet/jet/v2/sqlite"
-	"github.com/oklog/ulid/v2"
 )
 
 func imapFolderAsModel(dto *model.ImapFolders) (folder.IMAPFolder, error) {
-	id, err := ulidFromBlob(dto.FolderID)
+	id, err := sqlite.UUIDFromBlob(dto.FolderID)
 	if err != nil {
 		return folder.IMAPFolder{}, err
 	}
@@ -39,7 +39,7 @@ func NewIMAP(db sqlcommon.Tx) IMAPRepo {
 	return IMAPRepo{executor: db}
 }
 
-func (r IMAPRepo) CreateIMAPFolders(ctx context.Context, ids ...ulid.ULID) ([]folder.IMAPFolder, error) {
+func (r IMAPRepo) CreateIMAPFolders(ctx context.Context, ids ...uuid.UUID) ([]folder.IMAPFolder, error) {
 	if len(ids) == 0 {
 		return []folder.IMAPFolder{}, nil
 	}
@@ -67,7 +67,7 @@ func (r IMAPRepo) CreateIMAPFolders(ctx context.Context, ids ...ulid.ULID) ([]fo
 	return models, nil
 }
 
-func (r IMAPRepo) GetIMAPFolder(ctx context.Context, id ulid.ULID) (folder.IMAPFolder, error) {
+func (r IMAPRepo) GetIMAPFolder(ctx context.Context, id uuid.UUID) (folder.IMAPFolder, error) {
 	var dto model.ImapFolders
 
 	stmt := j.SELECT(table.ImapFolders.AllColumns).
@@ -88,7 +88,7 @@ func (r IMAPRepo) GetIMAPFolder(ctx context.Context, id ulid.ULID) (folder.IMAPF
 	return m, nil
 }
 
-func (r IMAPRepo) GetIMAPFolders(ctx context.Context, ids []ulid.ULID) ([]folder.IMAPFolder, error) {
+func (r IMAPRepo) GetIMAPFolders(ctx context.Context, ids []uuid.UUID) ([]folder.IMAPFolder, error) {
 	if len(ids) == 0 {
 		return []folder.IMAPFolder{}, nil
 	}
@@ -114,7 +114,7 @@ func (r IMAPRepo) GetIMAPFolders(ctx context.Context, ids []ulid.ULID) ([]folder
 	return models, nil
 }
 
-func (r IMAPRepo) NextUID(ctx context.Context, folderID ulid.ULID, n int) ([]uint32, error) {
+func (r IMAPRepo) NextUID(ctx context.Context, folderID uuid.UUID, n int) ([]uint32, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.NextUID").End()
 
 	if n <= 0 {
@@ -146,7 +146,7 @@ func (r IMAPRepo) NextUID(ctx context.Context, folderID ulid.ULID, n int) ([]uin
 	return uids, nil
 }
 
-func (r IMAPRepo) LastModSeq(ctx context.Context, accountID ulid.ULID) (folder.ModSeq, error) {
+func (r IMAPRepo) LastModSeq(ctx context.Context, accountID uuid.UUID) (folder.ModSeq, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.LastModSeq").End()
 
 	var dto model.Modseq
@@ -165,7 +165,7 @@ func (r IMAPRepo) LastModSeq(ctx context.Context, accountID ulid.ULID) (folder.M
 	return folder.ModSeq(dto.Modseq), nil
 }
 
-func (r IMAPRepo) NextModSeq(ctx context.Context, accountID ulid.ULID) (folder.ModSeq, error) {
+func (r IMAPRepo) NextModSeq(ctx context.Context, accountID uuid.UUID) (folder.ModSeq, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.NextModSeq").End()
 
 	var dto model.Modseq

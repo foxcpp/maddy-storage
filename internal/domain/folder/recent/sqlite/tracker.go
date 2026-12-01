@@ -3,6 +3,7 @@ package recentsql
 import (
 	"context"
 	"fmt"
+	"uuid"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
@@ -12,7 +13,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	j "github.com/go-jet/jet/v2/sqlite"
-	"github.com/oklog/ulid/v2"
 )
 
 type Tracker struct {
@@ -24,11 +24,11 @@ func New(db sqlcommon.DB) Tracker {
 	return Tracker{db: db}
 }
 
-func blob(id ulid.ULID) j.BlobExpression {
+func blob(id uuid.UUID) j.BlobExpression {
 	return j.Blob(id[:])
 }
 
-func asDTO(folderID ulid.ULID, uid uint32, modSeq folder.ModSeq) model.RecentUids {
+func asDTO(folderID uuid.UUID, uid uint32, modSeq folder.ModSeq) model.RecentUids {
 	return model.RecentUids{
 		FolderID: folderID[:],
 		UID:      int64(uid),
@@ -44,12 +44,12 @@ func asSet(rows []model.RecentUids) recent.Set {
 	return recent.Set{Set: set, Size: len(rows)}
 }
 
-func where(folderID ulid.ULID, modSeqLe folder.ModSeq) j.BoolExpression {
+func where(folderID uuid.UUID, modSeqLe folder.ModSeq) j.BoolExpression {
 	return table.RecentUids.FolderID.EQ(blob(folderID)).
 		AND(table.RecentUids.Modseq.LT_EQ(j.Int(int64(modSeqLe))))
 }
 
-func (t Tracker) PopRecents(ctx context.Context, folderID ulid.ULID, modSeqLe folder.ModSeq) (recent.Set, error) {
+func (t Tracker) PopRecents(ctx context.Context, folderID uuid.UUID, modSeqLe folder.ModSeq) (recent.Set, error) {
 	var rows []model.RecentUids
 	stmt := table.RecentUids.DELETE().
 		WHERE(where(folderID, modSeqLe)).
@@ -60,7 +60,7 @@ func (t Tracker) PopRecents(ctx context.Context, folderID ulid.ULID, modSeqLe fo
 	return asSet(rows), nil
 }
 
-func (t Tracker) GetRecents(ctx context.Context, folderID ulid.ULID, modSeqLe folder.ModSeq) (recent.Set, error) {
+func (t Tracker) GetRecents(ctx context.Context, folderID uuid.UUID, modSeqLe folder.ModSeq) (recent.Set, error) {
 	var rows []model.RecentUids
 	stmt := j.SELECT(table.RecentUids.AllColumns).
 		FROM(table.RecentUids).
@@ -86,7 +86,7 @@ func (t Tracker) insert(ctx context.Context, rows []model.RecentUids) error {
 	return nil
 }
 
-func (t Tracker) AddRecent(ctx context.Context, folderID ulid.ULID, uid imap.UID, modSeq folder.ModSeq) error {
+func (t Tracker) AddRecent(ctx context.Context, folderID uuid.UUID, uid imap.UID, modSeq folder.ModSeq) error {
 	return t.insert(ctx, []model.RecentUids{asDTO(folderID, uint32(uid), modSeq)})
 }
 
@@ -98,7 +98,7 @@ func (t Tracker) AddRecentEntries(ctx context.Context, ents []folder.Entry) erro
 	return t.insert(ctx, rows)
 }
 
-func (t Tracker) CountRecent(ctx context.Context, folderID ulid.ULID) (uint32, error) {
+func (t Tracker) CountRecent(ctx context.Context, folderID uuid.UUID) (uint32, error) {
 	var dest struct{ Count int64 }
 	stmt := j.SELECT(j.COUNT(j.STAR).AS("count")).
 		FROM(table.RecentUids).

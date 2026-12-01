@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"iter"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
-	"github.com/oklog/ulid/v2"
 )
 
 type PartialMsgMask int32
@@ -34,7 +34,7 @@ const PartialMsgFull = PartialMsgMetadata | PartialMsgFlags | PartialMsgContent 
 type Msg struct {
 	Partial PartialMsgMask
 
-	ID              ulid.ULID
+	ID              uuid.UUID
 	ReceivedAt      time.Time
 	CreatedAtModSeq folder.ModSeq
 	ModSeq          folder.ModSeq
@@ -65,7 +65,7 @@ func (m *Msg) Copy(modSeq folder.ModSeq) *Msg {
 
 	return &Msg{
 		Partial:         m.Partial,
-		ID:              ulid.Make(),
+		ID:              uuid.NewV7(),
 		ReceivedAt:      m.ReceivedAt,
 		CreatedAtModSeq: modSeq,
 		ModSeq:          modSeq,
@@ -131,7 +131,7 @@ func (m *Msg) SearchParts() iter.Seq[*Part] {
 type Part struct {
 	// Immutable - no fields can be changed after creation.
 
-	ID    ulid.ULID
+	ID    uuid.UUID
 	Order int
 	Path  Path
 
@@ -142,7 +142,7 @@ type Part struct {
 
 func (p *Part) Copy() *Part {
 	return &Part{
-		ID:             ulid.Make(),
+		ID:             uuid.NewV7(),
 		Order:          p.Order,
 		Path:           p.Path,
 		Content:        p.Content,
@@ -160,7 +160,7 @@ func (p *Part) IsText() bool           { return p.Content.IsText() }
 func (p *Part) IsMIMEPart() bool       { return p.Content.IsMIMEPart }
 
 type NewMsg struct {
-	ID      ulid.ULID
+	ID      uuid.UUID
 	ModSeq  folder.ModSeq
 	Date    time.Time // IMAP internal date, can be zero (will default to created_at)
 	Flags   []string
@@ -182,7 +182,7 @@ func (nm *NewMsg) Validate() error {
 }
 
 type NewPart struct {
-	ID    ulid.ULID
+	ID    uuid.UUID
 	Order int
 	Path  Path
 
@@ -218,8 +218,8 @@ func New(data *NewMsg, additionalMeta metadata.Md) (*Msg, error) {
 
 	parts := make([]Part, len(data.Parts))
 	for i, p := range data.Parts {
-		if p.ID == (ulid.ULID{}) {
-			p.ID = ulid.Make()
+		if p.ID == (uuid.UUID{}) {
+			p.ID = uuid.NewV7()
 		}
 		parts[i] = Part{
 			ID:             p.ID,
@@ -231,8 +231,8 @@ func New(data *NewMsg, additionalMeta metadata.Md) (*Msg, error) {
 		}
 	}
 
-	if data.ID == (ulid.ULID{}) {
-		data.ID = ulid.Make()
+	if data.ID == (uuid.UUID{}) {
+		data.ID = uuid.NewV7()
 	}
 
 	now := time.Now()
