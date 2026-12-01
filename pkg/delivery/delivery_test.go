@@ -81,28 +81,24 @@ var errTestUnlock = errors.New("test lock release failed")
 
 var errTestCreate = errors.New("test recipient create failed")
 
-// deliveryRepos gates after the first real transaction has committed and can
+// deliveryRepos can gate a transactional create or orphan registration and
 // inject a failure at a particular transactional message create.
 type deliveryRepos struct {
 	repos.Container
-	creates int
-	failAt  int
-	settled chan struct{}
-	resume  chan struct{}
+	creates     int
+	failAt      int
+	commitGate  *deliveryGate
+	cleanupGate *deliveryGate
 }
 
 func (r *deliveryRepos) Tx(ctx context.Context, opts *repos.TxOptions, fn func(context.Context, repos.Repos) error) error {
-	if r.creates == 1 && r.settled != nil {
-		close(r.settled)
-		select {
-		case <-r.resume:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
 	return r.Container.Tx(ctx, opts, func(ctx context.Context, tx repos.Repos) error {
 		return fn(ctx, deliveryTx{Repos: tx, owner: r})
 	})
+}
+
+func (r *deliveryRepos) Message() message.Repo {
+	return deliveryMessageRepo{Repo: r.Container.Message(), owner: r}
 }
 
 type deliveryTx struct {
@@ -124,18 +120,72 @@ func (r deliveryMessageRepo) Create(ctx context.Context, msgs ...message.Msg) er
 	if r.owner.creates == r.owner.failAt {
 		return errTestCreate
 	}
-	return r.Repo.Create(ctx, msgs...)
+	err := r.Repo.Create(ctx, msgs...)
+	if err == nil && r.owner.creates == 2 && r.owner.commitGate != nil {
+		r.owner.commitGate.wait()
+	}
+	return err
 }
 
+func (r deliveryMessageRepo) RegisterOrphanBlob(ctx context.Context, id string) error {
+	if r.owner.cleanupGate != nil {
+		r.owner.cleanupGate.wait()
+	}
+	return r.Repo.RegisterOrphanBlob(ctx, id)
+}
+
+type deliveryGate struct {
+	entered chan struct{}
+	resume  chan struct{}
+	once    sync.Once
+	open    sync.Once
+}
+
+func newDeliveryGate() *deliveryGate {
+	return &deliveryGate{entered: make(chan struct{}), resume: make(chan struct{})}
+}
+
+func (g *deliveryGate) wait() {
+	g.once.Do(func() { close(g.entered) })
+	<-g.resume
+}
+
+func (g *deliveryGate) release() { g.open.Do(func() { close(g.resume) }) }
+
 type deliveryLocker struct {
-	inner              *lockmemory.Locker
 	mu                 sync.Mutex
+	gates              map[string]chan struct{}
 	acquired, released []string
 	releaseErr         error
 }
 
+// acquire signals contention only after a live acquisition has found the gate
+// occupied. A successful contender really acquires the same gate as Delivery.
+func (l *deliveryLocker) acquire(ctx context.Context, name string, blocked chan<- struct{}) (func() error, error) {
+	l.mu.Lock()
+	gate := l.gates[name]
+	if gate == nil {
+		gate = make(chan struct{}, 1)
+		l.gates[name] = gate
+	}
+	l.mu.Unlock()
+	select {
+	case gate <- struct{}{}:
+	default:
+		if blocked != nil {
+			close(blocked)
+		}
+		select {
+		case gate <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return func() error { <-gate; return nil }, nil
+}
+
 func (l *deliveryLocker) Lock(ctx context.Context, name string) (func() error, error) {
-	release, err := l.inner.Lock(ctx, name)
+	release, err := l.acquire(ctx, name, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -160,11 +210,11 @@ func deliveryFixture(t *testing.T, failAt int, gate bool, releaseErr error) (*Co
 	t.Helper()
 	ctx := context.Background()
 	blobs, temp := storememory.New(), storememory.New()
-	locks := &deliveryLocker{inner: lockmemory.New(), releaseErr: releaseErr}
+	locks := &deliveryLocker{gates: make(map[string]chan struct{}), releaseErr: releaseErr}
 	db, base := testrepos.Sqlite(t)
 	r := &deliveryRepos{Container: base, failAt: failAt}
 	if gate {
-		r.settled, r.resume = make(chan struct{}), make(chan struct{})
+		r.commitGate = newDeliveryGate()
 	}
 	searcher := searchersqlcommon.New(db, searchersqlcommon.Cfg{})
 	accounts := accountusecase.NewAccount(accountusecase.Cfg{}, base, accountusecase.StubAuth{})
@@ -200,7 +250,7 @@ func requireDeliveryReleased(t *testing.T, d *Delivery, locks *deliveryLocker) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, name := range acquired {
-		release, err := locks.inner.Lock(ctx, name)
+		release, err := locks.acquire(ctx, name, nil)
 		require.NoError(t, err)
 		require.NoError(t, release())
 	}
@@ -227,44 +277,138 @@ func requireDeliveryBody(t *testing.T, c *Container, acct *account.Account) {
 	}
 }
 
-func TestDelivery_HoldsLocksThroughAllRecipients(t *testing.T) {
-	c, d, r, locks, _, recipients := deliveryFixture(t, 0, true, nil)
+// startDeliveryContenders waits until each live lock request has observed the
+// held gate, and leaves the requests waiting for the delivery outcome.
+func startDeliveryContenders(t *testing.T, locks *deliveryLocker) func() {
+	t.Helper()
+	names, _ := locks.snapshot()
+	require.Len(t, names, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	var workers sync.WaitGroup
+	t.Cleanup(func() { cancel(); workers.Wait() })
+	results := make([]<-chan error, 0, len(names))
+	guard, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	for _, name := range names {
+		blocked := make(chan struct{})
+		result := make(chan error, 1)
+		workers.Add(1)
+		go func(name string) {
+			defer workers.Done()
+			release, err := locks.acquire(ctx, name, blocked)
+			if err == nil {
+				err = release()
+			}
+			result <- err
+		}(name)
+		select {
+		case <-blocked:
+		case err := <-result:
+			t.Fatalf("competing lock %s acquired before delivery settled: %v", name, err)
+		case <-guard.Done():
+			t.Fatalf("competing lock %s did not reach the gate: %v", name, guard.Err())
+		}
+		results = append(results, result)
+	}
+	return func() {
+		t.Helper()
+		guard, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		for _, result := range results {
+			select {
+			case err := <-result:
+				require.NoError(t, err, "contender must acquire after delivery releases its guard")
+			case <-guard.Done():
+				t.Fatal("contender did not acquire after delivery settled", guard.Err())
+			}
+		}
+	}
+}
+
+func runGatedDelivery(t *testing.T, gate *deliveryGate, operation func(context.Context) error) func() error {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- d.Commit(ctx) }()
-	var resume sync.Once
+	go func() { done <- operation(ctx) }()
 	finished := false
-	defer func() {
-		resume.Do(func() { close(r.resume) })
+	t.Cleanup(func() {
+		gate.release()
+		cancel()
 		if !finished {
 			<-done
 		}
-	}()
+	})
 	select {
-	case <-r.settled:
+	case <-gate.entered:
+	case err := <-done:
+		finished = true
+		t.Fatalf("delivery returned before reaching gate: %v", err)
 	case <-ctx.Done():
-		t.Fatal("first recipient transaction did not settle", ctx.Err())
+		t.Fatal("delivery did not reach gate", ctx.Err())
 	}
-	// This signal occurs on entry to the second transaction, after the first
-	// transaction returned successfully to Delivery.
-	requireDeliveryBody(t, c, recipients[0])
-	acquired, released := locks.snapshot()
-	require.Len(t, acquired, 2)
+	return func() error {
+		gate.release()
+		select {
+		case err := <-done:
+			finished = true
+			return err
+		case <-ctx.Done():
+			t.Fatal("delivery did not finish", ctx.Err())
+			return ctx.Err()
+		}
+	}
+}
+
+func TestDelivery_HoldsLocksThroughAllRecipients(t *testing.T) {
+	c, d, r, locks, _, recipients := deliveryFixture(t, 0, true, nil)
+	// The second message has been inserted, but the transaction has not yet
+	// returned or committed; the first recipient has already committed.
+	finish := runGatedDelivery(t, r.commitGate, d.Commit)
+	contenders := startDeliveryContenders(t, locks)
+	_, released := locks.snapshot()
 	require.Empty(t, released)
-	for _, name := range acquired {
-		contended, stop := context.WithCancel(context.Background())
-		stop()
-		_, err := locks.inner.Lock(contended, name)
-		require.ErrorIs(t, err, context.Canceled, "blob lock %s must remain held between commits", name)
-	}
-	resume.Do(func() { close(r.resume) })
-	err := <-done
-	finished = true
-	require.NoError(t, err)
+	require.NoError(t, finish())
+	contenders()
 	requireDeliveryReleased(t, d, locks)
 	for _, acct := range recipients {
 		requireDeliveryBody(t, c, acct)
+	}
+}
+
+func TestDelivery_HoldsLocksDuringCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		failAt int
+	}{{"abort", 0}, {"failed commit", 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, d, r, locks, blobs, _ := deliveryFixture(t, tc.failAt, false, nil)
+			var uniqueID string
+			for _, part := range d.msg.Message.Parts {
+				if part.ExternalID != "" && !part.Deduped {
+					uniqueID = part.ExternalID
+				}
+			}
+			require.NotEmpty(t, uniqueID)
+			r.cleanupGate = newDeliveryGate()
+			operation := d.Close
+			if tc.failAt != 0 {
+				operation = d.Commit
+			}
+			finish := runGatedDelivery(t, r.cleanupGate, operation)
+			contenders := startDeliveryContenders(t, locks)
+			_, released := locks.snapshot()
+			require.Empty(t, released)
+			err := finish()
+			if tc.failAt != 0 {
+				require.ErrorIs(t, err, errTestCreate)
+			} else {
+				require.NoError(t, err)
+			}
+			contenders()
+			_, err = blobs.Open(context.Background(), uniqueID)
+			require.Error(t, err, "cleanup must remove its unreferenced unique blob")
+			requireDeliveryReleased(t, d, locks)
+		})
 	}
 }
 
