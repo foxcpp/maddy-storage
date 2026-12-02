@@ -17,8 +17,9 @@ import (
 // for the rename extension.
 func newBlobStore(t *testing.T) (blob.Store, string) {
 	t.Helper()
+
 	dir := t.TempDir()
-	return storefs.New(dir), dir
+	return storefs.NewTest(t, dir), dir
 }
 
 // entries returns the non-directory entries under root, so a leftover staging

@@ -22,7 +22,7 @@ import (
 
 var ErrBlobNotFound = blob.ErrNotFound
 
-func NewFS(path string) blob.Store {
+func NewFS(path string) (blob.Store, error) {
 	return storefs.New(path)
 }
 

@@ -19,7 +19,10 @@ import (
 )
 
 func storageInit(c *cli.Context) (storagecli.App, error) {
-	tempBlobStore := storefs.New(os.TempDir())
+	tempBlobStore, err := storefs.New(os.TempDir())
+	if err != nil {
+		return storagecli.App{}, err
+	}
 
 	logger := zap.L()
 	if c.IsSet("debug") {
@@ -33,7 +36,11 @@ func storageInit(c *cli.Context) (storagecli.App, error) {
 
 	var blobStore blob.Store
 	if c.IsSet("blobfs") {
-		blobStore = storefs.New(c.Path("blobfs"))
+		var err error
+		blobStore, err = storefs.New(c.Path("blobfs"))
+		if err != nil {
+			return storagecli.App{}, err
+		}
 	} else {
 		blobStore = blob.StubStore{}
 	}

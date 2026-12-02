@@ -17,10 +17,13 @@ import (
 // link count. See fs_nonunix_test.go for the stub used elsewhere.
 var nlinkSupported = runtime.GOOS != "windows" && runtime.GOOS != "plan9"
 
-func newStore(t *testing.T) (blob.RenameStore, string) {
+func newRenameStore(t *testing.T) (blob.RenameStore, string) {
 	t.Helper()
 	dir := t.TempDir()
-	s, ok := storefs.New(dir).(blob.RenameStore)
+
+	st := storefs.NewTest(t, dir)
+
+	s, ok := st.(blob.RenameStore)
 	require.True(t, ok, "filesystem store must implement blob.RenameStore")
 	return s, dir
 }
@@ -45,7 +48,7 @@ func readBlob(t *testing.T, s blob.Store, name string) string {
 }
 
 func TestRenameToFreeName(t *testing.T) {
-	rs, dir := newStore(t)
+	rs, dir := newRenameStore(t)
 	s := rs.(blob.Store)
 	writeBlob(t, s, "gen", "payload")
 	before, err := os.Stat(filepath.Join(dir, "gen"))
@@ -71,7 +74,7 @@ func TestRenameToFreeName(t *testing.T) {
 }
 
 func TestRenameOntoExistingNameReturnsErrExists(t *testing.T) {
-	rs, dir := newStore(t)
+	rs, dir := newRenameStore(t)
 	s := rs.(blob.Store)
 	writeBlob(t, s, "gen", "new")
 	writeBlob(t, s, "dedup/abc", "old")
@@ -96,16 +99,15 @@ func TestRenameRejectsNonLocalNames(t *testing.T) {
 		{"gen", absoluteName},
 		{escapeName, "dedup/abc"},
 	} {
-		rs, dir := newStore(t)
+		rs, dir := newRenameStore(t)
 		s := rs.(blob.Store)
 		writeBlob(t, s, "gen", "payload")
 
 		err := rs.Rename(context.Background(), tc.oldName, tc.newName)
 		require.Error(t, err, "%v -> %v", tc.oldName, tc.newName)
 
-		entries, rerr := os.ReadDir(dir)
-		require.NoError(t, rerr)
+		entries := entries(t, dir)
 		require.Len(t, entries, 1, "nothing may be created")
-		require.Equal(t, "gen", entries[0].Name(), "source must not be removed")
+		require.Equal(t, "gen", entries[0], "source must not be removed")
 	}
 }

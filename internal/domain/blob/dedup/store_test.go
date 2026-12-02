@@ -62,8 +62,10 @@ func renameEnv(t *testing.T) env {
 	t.Helper()
 	blobRoot := t.TempDir()
 	tempRoot := t.TempDir()
-	blobs := storefs.New(blobRoot)
-	temp := storefs.New(tempRoot)
+
+	blobs := storefs.NewTest(t, blobRoot)
+	temp := storefs.NewTest(t, tempRoot)
+
 	require.Implements(t, (*blob.RenameStore)(nil), blobs,
 		"the rename strategy needs a store that implements blob.RenameStore")
 
@@ -460,7 +462,7 @@ func TestCancellationDuringRenamePublish(t *testing.T) {
 		t.Run(fmt.Sprintf("existing-%t", existing), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			blobs := storefs.New(t.TempDir())
+			blobs := storefs.NewTest(t, "")
 			wrapped := cancelRenameStore{Store: blobs, rename: blobs.(blob.RenameStore), cancel: cancel}
 			svc, err := dedup.New(dedup.DefaultConfig(true), wrapped, nil)
 			require.NoError(t, err)
@@ -506,7 +508,7 @@ func TestCancellationAfterPrivateStageClose(t *testing.T) {
 			var blobs, temp blob.Store
 			if strategy == "rename" {
 				root := t.TempDir()
-				fs := storefs.New(root)
+				fs := storefs.NewTest(t, root)
 				blobs = cancelStageRenameStore{
 					cancelCloseStore: cancelCloseStore{Store: fs, cancel: cancel},
 					rename:           fs.(blob.RenameStore),
@@ -902,11 +904,11 @@ func TestConcurrentPublishReportsOneCreator(t *testing.T) {
 	t.Run("rename", func(t *testing.T) {
 		root := t.TempDir()
 		newSvc := func() dedup.Service {
-			svc, err := dedup.New(dedup.DefaultConfig(true), storefs.New(root), storefs.New(t.TempDir()))
+			svc, err := dedup.New(dedup.DefaultConfig(true), storefs.NewTest(t, root), storefs.NewTest(t, ""))
 			require.NoError(t, err)
 			return svc
 		}
-		runConcurrent(t, newSvc(), newSvc(), storefs.New(root))
+		runConcurrent(t, newSvc(), newSvc(), storefs.NewTest(t, root))
 	})
 
 	// The copy strategy needs no lock of its own any more: the blob store
@@ -1220,7 +1222,7 @@ func TestFallbackRequiresTempStore(t *testing.T) {
 	require.ErrorContains(t, err, "temp store")
 
 	// The rename path never opens the temp store, so nil is fine there.
-	svc, err = dedup.New(dedup.DefaultConfig(true), storefs.New(t.TempDir()), nil)
+	svc, err = dedup.New(dedup.DefaultConfig(true), storefs.NewTest(t, ""), nil)
 	require.NoError(t, err)
 	require.NotNil(t, svc)
 }

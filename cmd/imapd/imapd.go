@@ -45,10 +45,19 @@ func main() {
 
 	var container *maddy_storage.Container
 
-	tempBlobStore := storefs.New(os.TempDir())
+	tempBlobStore, err := storefs.New(os.TempDir())
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(2)
+	}
 	var blobStore blob.Store
 	if *blobFS != "" {
-		blobStore = storefs.New(*blobFS)
+		var err error
+		blobStore, err = storefs.New(*blobFS)
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(2)
+		}
 	} else {
 		fmt.Fprint(os.Stderr, "No blob storage provided")
 		os.Exit(2)
