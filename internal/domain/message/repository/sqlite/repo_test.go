@@ -297,6 +297,9 @@ func TestMessage_AddFlags(t *testing.T) {
 
 	m := f.store(withModSeq(3), withFlags(string(imap.FlagSeen)))
 
+	// pad out updated_at that is restricted to milliseconds
+	time.Sleep(2 * time.Millisecond)
+
 	changed, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{string(imap.FlagFlagged), string(imap.FlagSeen)}, 3, 7)
 	require.NoError(t, err)
 
