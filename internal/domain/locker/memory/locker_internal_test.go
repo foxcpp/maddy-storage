@@ -14,14 +14,12 @@ import (
 // Inspecting the gate registry is necessary to verify resource reclamation,
 // which is not observable through the locking API.
 func gateCount(l *Locker) int {
-	count := 0
-	l.gates.Range(func(_, _ any) bool { count++; return true })
-	return count
+	return len(l.gates)
 }
 
 func TestReclaimsIdleGates(t *testing.T) {
 	l := New()
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		release, err := l.Lock(context.Background(), fmt.Sprintf("ns/%d", i))
 		if err != nil {
 			t.Fatal(err)
@@ -63,7 +61,7 @@ func TestReclaimsGateAfterWaiterCancellation(t *testing.T) {
 }
 
 func TestWaiterCancellationRacesRelease(t *testing.T) {
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		synctest.Test(t, func(t *testing.T) {
 			l := New()
 			release, err := l.Lock(context.Background(), "ns/name")
@@ -122,9 +120,8 @@ func TestWaiterKeepsGateRegistered(t *testing.T) {
 		second := <-acquired
 
 		var wg sync.WaitGroup
-		for i := 0; i < 10; i++ {
-			wg.Add(1)
-			go func() { defer wg.Done(); _ = first() }()
+		for range 10 {
+			wg.Go(func() { _ = first() })
 		}
 		wg.Wait()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -160,12 +157,12 @@ func TestConcurrentGateLifecycle(t *testing.T) {
 	var overlaps atomic.Int32
 	var wg sync.WaitGroup
 	start := make(chan struct{})
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
 			<-start
-			for j := 0; j < iterations; j++ {
+			for j := range iterations {
 				ctx, cancel := context.WithCancel(context.Background())
 				if (id+j)%3 == 0 {
 					cancel()

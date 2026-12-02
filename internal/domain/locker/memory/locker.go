@@ -11,7 +11,7 @@ import (
 // Locker serializes access to each name within a process.
 type Locker struct {
 	mu    sync.Mutex
-	gates sync.Map
+	gates map[string]*gate
 }
 
 type gate struct {
@@ -21,7 +21,7 @@ type gate struct {
 
 var _ locker.Locker = (*Locker)(nil)
 
-func New() *Locker { return &Locker{} }
+func New() *Locker { return &Locker{gates: make(map[string]*gate)} }
 
 func (l *Locker) Lock(ctx context.Context, name string) (func() error, error) {
 	if err := ctx.Err(); err != nil {
@@ -30,8 +30,11 @@ func (l *Locker) Lock(ctx context.Context, name string) (func() error, error) {
 	// Registration and deletion share a mutex so no caller can retain a gate
 	// that has been removed and replaced by another gate for the same name.
 	l.mu.Lock()
-	value, _ := l.gates.LoadOrStore(name, &gate{ch: make(chan struct{}, 1)})
-	g := value.(*gate)
+	g, ok := l.gates[name]
+	if !ok {
+		g = &gate{ch: make(chan struct{}, 1)}
+		l.gates[name] = g
+	}
 	g.refs++
 	l.mu.Unlock()
 
@@ -61,6 +64,6 @@ func (l *Locker) drop(name string, g *gate) {
 	defer l.mu.Unlock()
 	g.refs--
 	if g.refs == 0 {
-		l.gates.Delete(name)
+		delete(l.gates, name)
 	}
 }
