@@ -72,6 +72,8 @@ func main() {
 		if *deduplicate {
 			// DefaultsSQLite already carries the documented values.
 			cfg.Deduplicate.Enabled = true
+			cfg.Deduplicate.AttachmentsOnly = false
+			cfg.Deduplicate.MinSize = 0
 		}
 
 		container, err = maddy_storage.NewUsingSQLite(

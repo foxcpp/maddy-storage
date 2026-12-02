@@ -2,20 +2,27 @@ package dedup
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash"
 	"io"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
+	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
+	"go.uber.org/zap"
 )
 
-// Staged holds private content until it is published or discarded.
-type Staged interface {
-	ID() string
-	IsDeduplicated() bool
-	Publish(ctx context.Context) (created bool, err error)
-	Discard() error
+// NamePrefix is the blob-name namespace deduplicated parts live in. It is
+// exported so tests outside this package can distinguish shared content-
+// addressed blobs from per-part generated names without mirroring the string.
+const NamePrefix = "dedup/"
+
+// nameFor renders the blob name for a digest. Names live under a fixed prefix so
+// they can never collide with the generated <account>_<message>_<part> names,
+// which contain no slash. Sharding is the blob store's business, not ours.
+func nameFor(h hash.Hash) string {
+	return NamePrefix + hex.EncodeToString(h.Sum(nil))
 }
 
 // Service stages external part content and decides the name to record.
@@ -29,143 +36,29 @@ func New(cfg Config, blobStore, tempStore blob.Store) (Service, error) {
 		return noop{blobStore: blobStore}, nil
 	}
 
-	hashName, pepper, err := resolveHash(cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	s := &dedupStore{
+	s := &store{
 		cfg:       cfg,
-		hashName:  hashName,
-		pepper:    pepper,
 		blobStore: blobStore,
 	}
-	if rs, ok := blobStore.(blob.RenameStore); ok {
-		s.rename = rs
-		return s, nil
+
+	if !isHashSupported(cfg.Hash) {
+		return nil, fmt.Errorf("dedup: unsupported hash function: %v", cfg.Hash)
 	}
-	if tempStore == nil {
-		return nil, errors.New("dedup: temp store is required when the blob store does not implement blob.RenameStore")
+
+	renameStore, ok := blobStore.(blob.RenameStore)
+	if !ok {
+		if tempStore == nil {
+			return nil, errors.New("dedup: temp store is required when the blob store does not implement blob.RenameStore")
+		}
+		s.tempStore = tempStore
+	} else {
+		s.rename = renameStore
 	}
-	s.tempStore = tempStore
+
 	return s, nil
 }
 
-// stageDirect retains the writer so the unique name is not published until Close.
-func stageDirect(ctx context.Context, store blob.Store, name string, r io.Reader) (Staged, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	w, err := store.Create(ctx, name)
-	if err != nil {
-		return nil, fmt.Errorf("dedup: create %s: %w", name, err)
-	}
-
-	if _, err := copyContext(ctx, w, r); err != nil {
-		if aerr := w.Abort(); aerr != nil {
-			err = errors.Join(err, fmt.Errorf("dedup: abort %s: %w", name, aerr))
-		}
-		return nil, err
-	}
-	return &stagedBlob{id: name, writer: w}, nil
-}
-
-type contextReader struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (r contextReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	n, err := r.r.Read(p)
-	if cerr := r.ctx.Err(); cerr != nil {
-		return 0, cerr
-	}
-	return n, err
-}
-
-func copyContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
-	n, err := io.Copy(dst, contextReader{ctx: ctx, r: src})
-	if err == nil {
-		err = ctx.Err()
-	}
-	return n, err
-}
-
-type stagedBlob struct {
-	id       string
-	uniqueID string
-	dedup    bool
-	writer   blob.Writer
-	store    *dedupStore
-	cleanup  context.Context
-}
-
-func (s *stagedBlob) ID() string { return s.id }
-
-func (s *stagedBlob) IsDeduplicated() bool { return s.dedup }
-
-func (s *stagedBlob) Discard() error {
-	if s.writer != nil {
-		w := s.writer
-		s.writer = nil
-		return w.Abort()
-	}
-	if s.store != nil {
-		d := s.store
-		s.store = nil
-		if d.rename != nil {
-			return d.blobStore.Delete(s.cleanup, s.uniqueID)
-		}
-		return d.tempStore.Delete(s.cleanup, s.uniqueID)
-	}
-	return nil
-}
-
-func (s *stagedBlob) Publish(ctx context.Context) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		if derr := s.Discard(); derr != nil {
-			err = errors.Join(err, fmt.Errorf("dedup: discard: %w", derr))
-		}
-		return false, err
-	}
-	if s.writer != nil {
-		w := s.writer
-		s.writer = nil
-		if err := w.Close(); err != nil {
-			return false, fmt.Errorf("dedup: close %s: %w", s.id, err)
-		}
-		return true, nil
-	}
-	if s.store == nil {
-		return false, errors.New("dedup: staged blob already consumed")
-	}
-
-	d := s.store
-	defer func() { _ = s.Discard() }()
-	if d.rename == nil {
-		return d.copyTo(ctx, s.id, s.uniqueID)
-	}
-	if err := d.rename.Rename(ctx, s.uniqueID, s.id); err != nil {
-		if errors.Is(err, blob.ErrExists) {
-			if cerr := ctx.Err(); cerr != nil {
-				return false, cerr
-			}
-			return false, nil
-		}
-		if derr := s.Discard(); derr != nil {
-			err = errors.Join(err, fmt.Errorf("dedup: delete %s: %w", s.uniqueID, derr))
-		}
-		return false, fmt.Errorf("dedup: publish %s: %w", s.id, err)
-	}
-	// Rename moved the staging object, so it no longer needs cleanup.
-	s.store = nil
-	return true, nil
-}
-
-type dedupStore struct {
+type store struct {
 	cfg       Config
 	hashName  string
 	pepper    string
@@ -174,21 +67,16 @@ type dedupStore struct {
 	rename    blob.RenameStore // nil when it is not
 }
 
-func (d *dedupStore) newHasher() hash.Hash {
-	h, err := newHasher(d.hashName)
-	if err != nil {
-		panic("dedup: hash was validated in New: " + err.Error())
-	}
-	// hash.Hash write cannot fail.
-	_, _ = io.WriteString(h, d.pepper)
-	return h
+func (d *store) newHasher() hash.Hash {
+	return createHash(d.cfg.Hash, d.cfg.HashPepper)
 }
 
-func (d *dedupStore) Stage(ctx context.Context, uniqueID string, r io.Reader, eligible bool) (Staged, error) {
+func (d *store) Stage(ctx context.Context, uniqueID string, r io.Reader, canDeduplicate bool) (Staged, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !eligible {
+
+	if !canDeduplicate {
 		return stageDirect(ctx, d.blobStore, uniqueID, r)
 	}
 	if d.rename != nil {
@@ -197,7 +85,10 @@ func (d *dedupStore) Stage(ctx context.Context, uniqueID string, r io.Reader, el
 	return d.stageByCopy(ctx, uniqueID, r)
 }
 
-func (d *dedupStore) stageByRename(ctx context.Context, uniqueID string, r io.Reader) (Staged, error) {
+func (d *store) stageByRename(ctx context.Context, uniqueID string, r io.Reader) (Staged, error) {
+	log := contextlib.Logger(ctx)
+	log.Debug("storing under unique ID", zap.String("unique_id", uniqueID))
+
 	w, err := d.blobStore.Create(ctx, uniqueID)
 	if err != nil {
 		return nil, fmt.Errorf("dedup: create %s: %w", uniqueID, err)
@@ -213,22 +104,38 @@ func (d *dedupStore) stageByRename(ctx context.Context, uniqueID string, r io.Re
 		}
 		return nil, err
 	}
+
 	if size < d.cfg.MinSize {
 		return &stagedBlob{id: uniqueID, writer: w}, nil
 	}
+
 	if err := w.Close(); err != nil {
 		return nil, fmt.Errorf("dedup: close %s: %w", uniqueID, err)
 	}
+
 	if err := ctx.Err(); err != nil {
 		if derr := d.blobStore.Delete(context.WithoutCancel(ctx), uniqueID); derr != nil {
 			err = errors.Join(err, fmt.Errorf("dedup: delete %s: %w", uniqueID, derr))
 		}
 		return nil, err
 	}
-	return &stagedBlob{id: nameFor(h), uniqueID: uniqueID, dedup: true, store: d, cleanup: context.WithoutCancel(ctx)}, nil
+
+	name := nameFor(h)
+	log.Debug("will rename to hash name", zap.String("unique_id", uniqueID), zap.String("name", name))
+
+	return &stagedBlob{
+		id:         name,
+		uniqueID:   uniqueID,
+		dedup:      true,
+		store:      d,
+		cleanupCtx: context.WithoutCancel(ctx),
+	}, nil
 }
 
-func (d *dedupStore) stageByCopy(ctx context.Context, uniqueID string, r io.Reader) (Staged, error) {
+func (d *store) stageByCopy(ctx context.Context, uniqueID string, r io.Reader) (Staged, error) {
+	log := contextlib.Logger(ctx)
+	log.Debug("storing under unique ID in temporary store", zap.String("unique_id", uniqueID))
+
 	h := d.newHasher()
 	w, err := d.tempStore.Create(ctx, uniqueID)
 	if err != nil {
@@ -240,6 +147,7 @@ func (d *dedupStore) stageByCopy(ctx context.Context, uniqueID string, r io.Read
 		_ = w.Abort()
 		return nil, err
 	}
+
 	if err := w.Close(); err != nil {
 		return nil, fmt.Errorf("dedup: close %s: %w", uniqueID, err)
 	}
@@ -249,18 +157,26 @@ func (d *dedupStore) stageByCopy(ctx context.Context, uniqueID string, r io.Read
 		}
 		return nil, err
 	}
+
 	id := uniqueID
 	deduplicated := size >= d.cfg.MinSize
 	if deduplicated {
 		id = nameFor(h)
 	}
-	return &stagedBlob{id: id, uniqueID: uniqueID, dedup: deduplicated, store: d, cleanup: context.WithoutCancel(ctx)}, nil
+
+	return &stagedBlob{
+		id:         id,
+		uniqueID:   uniqueID,
+		dedup:      deduplicated,
+		store:      d,
+		cleanupCtx: context.WithoutCancel(ctx),
+	}, nil
 }
 
 // copyTo publishes src from the temp store into the blob store under dst and
 // reports whether this call created it. A name already taken means identical
 // content was published first, so the existing object is adopted unchanged.
-func (d *dedupStore) copyTo(ctx context.Context, dst, src string) (bool, error) {
+func (d *store) copyTo(ctx context.Context, dst, src string) (bool, error) {
 	rc, err := d.tempStore.Open(ctx, src)
 	if err != nil {
 		return false, fmt.Errorf("dedup: open %s: %w", src, err)

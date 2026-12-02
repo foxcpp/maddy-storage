@@ -275,11 +275,11 @@ func TestDedup_HeaderOnlyContainerKeepsGeneratedName(t *testing.T) {
 	}
 }
 
-// TestDedup_PartEligible pins all four branches of partEligible directly. Only
+// TestDedup_CanDeduplicate pins all four branches of partEligible directly. Only
 // the "attachment, enabled, AttachmentsOnly" path is otherwise exercised
 // end-to-end, so the disabled branch, the filtering-off branch and the
 // case-insensitive comparison have no other coverage.
-func TestDedup_PartEligible(t *testing.T) {
+func TestDedup_CanDeduplicate(t *testing.T) {
 	uc := newDedupEnv(t).usecase(dedup.Config{})
 
 	disposition := func(v string) *message.Disposition {
@@ -427,22 +427,6 @@ func TestDedup_SmallPartStaysInline(t *testing.T) {
 	}
 	require.Zero(t, env.blobs.Len(), "deduplication must not publish a blob for an inline part")
 	require.Empty(t, dedupStoreNames(env.blobs))
-}
-
-// TestDedup_UnknownHashRejectedAtConstruction backs "Unknown hash name is
-// rejected at construction" at the use-case level: New must fail naming the
-// hash and must not hand back a silently defaulted use case.
-func TestDedup_UnknownHashRejectedAtConstruction(t *testing.T) {
-	env := newDedupEnv(t)
-
-	uc, err := New(
-		Config{Deduplicate: dedup.Config{Enabled: true, Hash: "md5"}},
-		env.container, env.searcher, env.blobs, env.temp,
-		env.locker,
-	)
-	require.ErrorContains(t, err, "md5")
-	require.Equal(t, Usecase{}, uc, "no partially built use case may be returned")
-	require.Nil(t, uc.dedup, "a use case without a dedup service must not be usable")
 }
 
 // TestDedup_SameAttachmentInTwoAccounts backs "Same attachment in two

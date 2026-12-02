@@ -248,7 +248,7 @@ func (d *Delivery) Close(ctx context.Context) error {
 	if d.msg != nil {
 		var err error
 		if d.anyCommitted {
-			err = d.msg.Release()
+			err = d.msg.Close()
 		} else {
 			err = d.c.msg.RemoveDanglingParts(ctx, d.msg)
 		}
@@ -314,7 +314,7 @@ func (d *Delivery) Commit(ctx context.Context) error {
 	}
 
 	d.committed = true
-	if err := d.msg.Release(); err != nil {
+	if err := d.msg.Close(); err != nil {
 		contextlib.Logger(ctx).Error("failed to release blob locks after commit",
 			zap.String("delivery_id", d.id), zap.Stringer("message_id", d.msg.Message.ID), zap.Error(err))
 	}

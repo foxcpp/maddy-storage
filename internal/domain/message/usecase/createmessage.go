@@ -110,7 +110,7 @@ func (uc *Usecase) CreateMessage(
 		return nil, fmt.Errorf("add message to folder: %w", err)
 	}
 
-	if err := newMsg.Release(); err != nil {
+	if err := newMsg.Close(); err != nil {
 		contextlib.Logger(ctx).Error("failed to release blob locks after commit",
 			zap.Stringer("message_id", newMsg.Message.ID), zap.Stringer("account_id", accountID), zap.Error(err))
 	}
@@ -228,7 +228,7 @@ func (uc *Usecase) PrepareMessageBuffered(
 
 func (uc *Usecase) RemoveDanglingParts(ctx context.Context, prepared *PreparedMessage) (err error) {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.RemoveDanglingParts").End()
-	defer func() { err = errors.Join(err, prepared.Release()) }()
+	defer func() { err = errors.Join(err, prepared.Close()) }()
 	ctx = context.WithoutCancel(ctx)
 
 	log := contextlib.Logger(ctx)
@@ -371,7 +371,7 @@ func (uc *Usecase) bufferStoreMessage(ctx context.Context, accountID uuid.UUID, 
 		return nil, errors.Join(err, uc.RemoveDanglingParts(ctx, prepared))
 	}
 
-	if err := prepared.Release(); err != nil {
+	if err := prepared.Close(); err != nil {
 		log.Error("failed to release blob locks after commit", zap.Stringer("account_id", accountID), zap.Error(err))
 	}
 	return msg, nil

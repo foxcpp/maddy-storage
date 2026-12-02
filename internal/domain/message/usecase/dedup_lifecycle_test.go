@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"uuid"
+
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
@@ -27,7 +29,6 @@ import (
 	j "github.com/go-jet/jet/v2/sqlite"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
-	"uuid"
 )
 
 // initDedupTestUsecase is initMessageTestUsecase with deduplication enabled. It
@@ -190,7 +191,7 @@ func TestDedup_PreparedReleaseIsIdempotent(t *testing.T) {
 	prepared, err := uc.PrepareMessage(ctx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
 	require.NoError(t, err)
 	require.NoError(t, uc.RemoveDanglingParts(ctx, prepared))
-	require.NoError(t, prepared.Release())
+	require.NoError(t, prepared.Close())
 	require.Len(t, l.released, 1)
 }
 
@@ -413,7 +414,7 @@ func prepareDanglingMessage(t *testing.T, uc Usecase, acct *account.Account, raw
 	msg, err := message.New(newMsg.Message, nil)
 	require.NoError(t, err)
 	require.NoError(t, uc.repos.Message().Create(ctx, *msg))
-	require.NoError(t, newMsg.Release())
+	require.NoError(t, newMsg.Close())
 	return msg
 }
 
@@ -598,7 +599,7 @@ func TestDedup_AdoptedBlobSurvivesFailureBeforeOwnerCommits(t *testing.T) {
 	require.NoError(t, err)
 	_, err = uc.AddMessageToFolder(ctx, acct.ID, prepared.Message, folder)
 	require.NoError(t, err)
-	require.NoError(t, prepared.Release())
+	require.NoError(t, prepared.Close())
 	adopted, err := uc.PrepareMessage(ctx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
 	require.NoError(t, err)
 	require.False(t, externalNewPart(t, adopted.Message).Created)

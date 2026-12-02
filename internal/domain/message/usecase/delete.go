@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/trace"
+	"slices"
 	"time"
 	"uuid"
 
@@ -41,11 +42,6 @@ func (uc *Usecase) releaseBlob(ctx context.Context, id string, deduped, created 
 // reclaimBatchSize bounds one sweep so it cannot hold the write lock for long.
 const reclaimBatchSize = 1000
 
-// deletedEntryRetention is how long a soft-deleted folder entry keeps its
-// message alive after EXPUNGE before cleanup may remove the entry and, if
-// nothing else references it, the message.
-const deletedEntryRetention = time.Hour
-
 // ReclaimOrphanBlobs removes deduplicated blobs published by writes that never
 // produced a part row. Each candidate is locked through its conditional claim
 // and unlink, serializing reclamation against writers publishing references.
@@ -65,12 +61,13 @@ func (uc *Usecase) ReclaimOrphanBlobs(ctx context.Context, gracePeriod time.Dura
 		// With no grace, include the current second despite its unknown fraction.
 		cutoff = cutoff.Add(time.Second)
 	}
-	ids, err := uc.repos.Message().OrphanExternalIDs(ctx, cutoff, reclaimBatchSize)
+	externalIDs, err := uc.repos.Message().OrphanExternalIDs(ctx, cutoff, reclaimBatchSize)
 	if err != nil {
 		return fmt.Errorf("fetch orphan blobs: %w", err)
 	}
+
 	claimed, removed := 0, 0
-	for _, id := range ids {
+	for _, id := range externalIDs {
 		wasClaimed, wasRemoved, err := uc.reclaimOrphanBlob(ctx, id, cutoff)
 		if err != nil {
 			return err
@@ -88,38 +85,39 @@ func (uc *Usecase) ReclaimOrphanBlobs(ctx context.Context, gracePeriod time.Dura
 	return nil
 }
 
-func (uc *Usecase) reclaimOrphanBlob(ctx context.Context, id string, cutoff time.Time) (claimed, removed bool, err error) {
-	release, err := uc.blobLocker.Lock(ctx, id)
+func (uc *Usecase) reclaimOrphanBlob(ctx context.Context, externalID string, cutoff time.Time) (claimed, removed bool, err error) {
+	release, err := uc.blobLocker.Lock(ctx, externalID)
 	if err != nil {
-		return false, false, fmt.Errorf("lock blob %s: %w", id, err)
+		return false, false, fmt.Errorf("lock blob %s: %w", externalID, err)
 	}
 	defer func() { err = errors.Join(err, release()) }()
 
 	var ids []string
 	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
-		var claimErr error
-		ids, claimErr = repos.Message().ClaimExpiredOrphanExternalIDs(ctx, []string{id}, cutoff)
-		if claimErr != nil {
-			return fmt.Errorf("claim orphan blobs: %w", claimErr)
+		var err error
+		ids, err = repos.Message().ClaimExpiredOrphanExternalIDs(ctx, []string{externalID}, cutoff)
+		if err != nil {
+			return fmt.Errorf("claim orphan blobs: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
 		return false, false, err
 	}
-	for _, claimedID := range ids {
-		if claimedID == id {
-			claimed = true
-			break
-		}
+
+	if slices.Contains(ids, externalID) {
+		claimed = true
 	}
 	if !claimed {
 		return false, false, nil
 	}
-	if deleteErr := uc.blobStore.Delete(ctx, id); errors.Is(deleteErr, context.Canceled) || errors.Is(deleteErr, context.DeadlineExceeded) {
-		return true, false, fmt.Errorf("delete orphan blob %s: %w", id, deleteErr)
-	} else if deleteErr != nil && !blob.IsNotFound(deleteErr) {
-		contextlib.Logger(ctx).Error("failed to delete orphan blob", zap.String("external_id", id), zap.Error(deleteErr))
+
+	err = uc.blobStore.Delete(ctx, externalID)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true, false, fmt.Errorf("delete orphan blob %s: %w", externalID, err)
+	}
+	if err != nil && !blob.IsNotFound(err) {
+		contextlib.Logger(ctx).Error("failed to delete orphan blob", zap.String("external_id", externalID), zap.Error(err))
 		return true, false, nil
 	}
 	return true, true, nil
@@ -394,15 +392,15 @@ func (uc *Usecase) CleanDanglingMessages(ctx context.Context) error {
 // CleanDeleted permanently removes expired soft-deleted entries of one folder
 // and the messages nothing references anymore, then reclaims the blobs of the
 // deleted messages.
-//
-// Entry removal and the message delete share one write transaction on purpose: a
-// moved message is referenced by both the moved-from and the destination entry,
-// so deleting it unconditionally while the moved-from entry expires would detach
-// the live destination (message_id becomes NULL) and its parts. Likewise, an
-// entry the sweep has not purged yet still pins its message, whatever state it
-// is in, so it must disappear in the same commit that decides message ownership.
 func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID uuid.UUID) error {
-	cutoff := time.Now().Add(-deletedEntryRetention)
+	// Entry removal and the message delete share one write transaction on purpose: a
+	// moved message is referenced by both the moved-from and the destination entry,
+	// so deleting it unconditionally while the moved-from entry expires would detach
+	// the live destination (message_id becomes NULL) and its parts. Likewise, an
+	// entry the sweep has not purged yet still pins its message, whatever state it
+	// is in, so it must disappear in the same commit that decides message ownership.
+
+	cutoff := time.Now().Add(-uc.cfg.DeletedEntryRetention)
 	ents, err := uc.repos.Folder().DeletedEntries(ctx, folderID, cutoff, 100)
 	if err != nil {
 		return fmt.Errorf("failed to fetch deleted entries for folder %v: %w", folderID, err)

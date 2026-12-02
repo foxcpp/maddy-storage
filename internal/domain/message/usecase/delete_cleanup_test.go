@@ -73,7 +73,7 @@ func TestCleanupWriterFirstPreservesBlob(t *testing.T) {
 			id := externalPart(t, doomed).ExternalBlobID
 			prepared, err := uc.PrepareMessage(env.ctx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
 			require.NoError(t, err)
-			t.Cleanup(func() { _ = prepared.Release() })
+			t.Cleanup(func() { _ = prepared.Close() })
 			requests := make(chan string, 1)
 			cleaner := uc
 			cleaner.blobLocker = cleanupRequestLocker{Locker: env.locker, requests: requests}
@@ -90,7 +90,7 @@ func TestCleanupWriterFirstPreservesBlob(t *testing.T) {
 			finished := false
 			t.Cleanup(func() {
 				cancel()
-				_ = prepared.Release()
+				_ = prepared.Close()
 				if !finished {
 					<-done
 				}
@@ -106,7 +106,7 @@ func TestCleanupWriterFirstPreservesBlob(t *testing.T) {
 			}
 			result, err := uc.AddMessageToFolder(env.ctx, acct.ID, prepared.Message, inbox)
 			require.NoError(t, err)
-			require.NoError(t, prepared.Release())
+			require.NoError(t, prepared.Close())
 			select {
 			case err := <-done:
 				finished = true
@@ -133,7 +133,7 @@ func TestCleanupWaitsForUniqueBlobDelivery(t *testing.T) {
 	raw := attachmentMessageRaw("a.txt", body)
 	prepared, err := uc.PrepareMessage(env.ctx, first.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = prepared.Release() })
+	t.Cleanup(func() { _ = prepared.Close() })
 	id := externalNewPart(t, prepared.Message).ExternalID
 	result, err := uc.AddMessageToFolder(env.ctx, first.ID, prepared.Message, inbox1)
 	require.NoError(t, err)
@@ -150,7 +150,7 @@ func TestCleanupWaitsForUniqueBlobDelivery(t *testing.T) {
 	finished := false
 	t.Cleanup(func() {
 		cancel()
-		_ = prepared.Release()
+		_ = prepared.Close()
 		if !finished {
 			<-done
 		}
@@ -170,7 +170,7 @@ func TestCleanupWaitsForUniqueBlobDelivery(t *testing.T) {
 	}
 	secondResult, err := uc.AddMessageToFolder(env.ctx, second.ID, prepared.Message, inbox2)
 	require.NoError(t, err)
-	require.NoError(t, prepared.Release())
+	require.NoError(t, prepared.Close())
 	select {
 	case err := <-done:
 		finished = true

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"uuid"
@@ -12,22 +13,23 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 )
 
-// PreparedMessage owns blob locks until the message is committed or aborted.
+// PreparedMessage holds blob locks until the message is committed or aborted.
 type PreparedMessage struct {
-	Message    *message.NewMsg
-	releases   []func() error
-	once       sync.Once
-	releaseErr error
+	Message *message.NewMsg
+
+	closeOnce sync.Once
+	closeFunc []func() error
+	closeErr  error
 }
 
-// Release releases all locks in reverse acquisition order. It is idempotent.
-func (p *PreparedMessage) Release() error {
-	p.once.Do(func() {
-		for i := len(p.releases) - 1; i >= 0; i-- {
-			p.releaseErr = errors.Join(p.releaseErr, p.releases[i]())
+// Close releases all locks in reverse acquisition order. It is idempotent.
+func (p *PreparedMessage) Close() error {
+	p.closeOnce.Do(func() {
+		for _, v := range slices.Backward(p.closeFunc) {
+			p.closeErr = errors.Join(p.closeErr, v())
 		}
 	})
-	return p.releaseErr
+	return p.closeErr
 }
 
 type pendingBlob struct {
@@ -41,15 +43,15 @@ type partStager struct {
 	pending []pendingBlob
 }
 
-func (s *partStager) discard() error {
+func (uc *partStager) discard() error {
 	var err error
-	for _, p := range s.pending {
+	for _, p := range uc.pending {
 		err = errors.Join(err, p.stage.Discard())
 	}
 	return err
 }
 
-func (s *partStager) finalize(ctx context.Context, msg *message.NewMsg) (_ *PreparedMessage, err error) {
+func (uc *partStager) finalize(ctx context.Context, msg *message.NewMsg) (_ *PreparedMessage, err error) {
 	p := &PreparedMessage{Message: msg}
 	defer func() {
 		if err != nil {
@@ -57,17 +59,17 @@ func (s *partStager) finalize(ctx context.Context, msg *message.NewMsg) (_ *Prep
 			for i := range msg.Parts {
 				part := &msg.Parts[i]
 				if part.Created {
-					err = errors.Join(err, s.deleteNewPart(cleanupCtx, part))
+					err = errors.Join(err, uc.deleteNewPart(cleanupCtx, part))
 				}
 			}
-			err = errors.Join(err, s.discard(), p.Release())
+			err = errors.Join(err, uc.discard(), p.Close())
 		}
 	}()
 
 	// Even generated names can be shared by multiple recipient commits. Hold
 	// their locks as well so cleanup cannot unlink between those commits.
 	names := make(map[string]struct{})
-	for _, pending := range s.pending {
+	for _, pending := range uc.pending {
 		names[pending.stage.ID()] = struct{}{}
 	}
 	ordered := make([]string, 0, len(names))
@@ -76,18 +78,18 @@ func (s *partStager) finalize(ctx context.Context, msg *message.NewMsg) (_ *Prep
 	}
 	sort.Strings(ordered)
 	for _, name := range ordered {
-		release, lockErr := s.blobLocker.Lock(ctx, name)
+		release, lockErr := uc.blobLocker.Lock(ctx, name)
 		if lockErr != nil {
 			return nil, fmt.Errorf("lock blob %s: %w", name, lockErr)
 		}
-		p.releases = append(p.releases, release)
+		p.closeFunc = append(p.closeFunc, release)
 	}
 
 	parts := make(map[uuid.UUID]*message.NewPart, len(msg.Parts))
 	for i := range msg.Parts {
 		parts[msg.Parts[i].ID] = &msg.Parts[i]
 	}
-	for _, pending := range s.pending {
+	for _, pending := range uc.pending {
 		created, publishErr := pending.stage.Publish(ctx)
 		if publishErr != nil {
 			return nil, fmt.Errorf("publish blob %s: %w", pending.stage.ID(), publishErr)

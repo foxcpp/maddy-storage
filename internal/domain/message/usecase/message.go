@@ -1,6 +1,8 @@
 package messageusecase
 
 import (
+	"time"
+
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
@@ -12,15 +14,21 @@ import (
 )
 
 const (
-	defaultInlineMaxPartSize   = 8192            // 8 KiB
-	defaultMemoryBufferMaxSize = 1 * 1024 * 1024 // 1 MiB
-	defaultMaxPartNesting      = 10
+	defaultInlineMaxPartSize     = 8192            // 8 KiB
+	defaultMemoryBufferMaxSize   = 1 * 1024 * 1024 // 1 MiB
+	defaultMaxPartNesting        = 10
+	defaultDeletedEntryRetention = time.Hour
 )
 
 type Config struct {
 	InlineMaxPartSize   int
 	MemoryBufferMaxSize int64
 	MaxPartNesting      int
+
+	// How long a soft-deleted folder entry keeps its message alive after
+	// EXPUNGE before cleanup may remove the entry and, if
+	// nothing else references it, the message.
+	DeletedEntryRetention time.Duration
 
 	// Deduplicate controls content-addressed storage of external parts. The zero
 	// value disables it and reproduces the behaviour of a build without the
@@ -76,6 +84,9 @@ func New(
 	}
 	if uc.cfg.MaxPartNesting == 0 {
 		uc.cfg.MaxPartNesting = defaultMaxPartNesting
+	}
+	if uc.cfg.DeletedEntryRetention == 0 {
+		uc.cfg.DeletedEntryRetention = defaultDeletedEntryRetention
 	}
 	return uc, nil
 }
