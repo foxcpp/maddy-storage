@@ -18,7 +18,7 @@ import (
 	"go.uber.org/zap"
 )
 
-type directory struct {
+type Dir struct {
 	root *os.Root
 }
 
@@ -28,7 +28,7 @@ func New(path string) (blob.Store, error) {
 		return nil, err
 	}
 
-	return &directory{root: root}, nil
+	return Dir{root: root}, nil
 }
 
 func NewTest(t *testing.T, name string) blob.Store {
@@ -45,7 +45,11 @@ func NewTest(t *testing.T, name string) blob.Store {
 	return st
 }
 
-func (d directory) createTemp(prefix string) (*os.File, error) {
+func (d Dir) Path() string {
+	return d.root.Name()
+}
+
+func (d Dir) createTemp(prefix string) (*os.File, error) {
 	try := 0
 	for {
 		random := strconv.FormatUint(rand.Uint64(), 10)
@@ -62,7 +66,7 @@ func (d directory) createTemp(prefix string) (*os.File, error) {
 	}
 }
 
-func (d directory) Create(ctx context.Context, path string) (blob.Writer, error) {
+func (d Dir) Create(ctx context.Context, path string) (blob.Writer, error) {
 	fsPath := filepath.FromSlash(path)
 
 	if err := d.root.MkdirAll(filepath.Dir(fsPath), 0777); err != nil {
@@ -162,15 +166,15 @@ func (w *fileWriter) finish(discard bool) error {
 	return nil
 }
 
-func (d directory) Open(ctx context.Context, path string) (io.ReadCloser, error) {
+func (d Dir) Open(ctx context.Context, path string) (io.ReadCloser, error) {
 	return d.root.Open(filepath.FromSlash(path))
 }
 
-func (d directory) Delete(ctx context.Context, path string) error {
+func (d Dir) Delete(ctx context.Context, path string) error {
 	return d.root.Remove(filepath.FromSlash(path))
 }
 
-func (d directory) Rename(ctx context.Context, oldName, newName string) error {
+func (d Dir) Rename(ctx context.Context, oldName, newName string) error {
 	oldPath := filepath.FromSlash(oldName)
 	newPath := filepath.FromSlash(newName)
 

@@ -13,17 +13,13 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	storagecli "github.com/foxcpp/maddy-storage/pkg/cli"
 	"github.com/urfave/cli/v2"
 	"go.uber.org/zap"
 )
 
 func storageInit(c *cli.Context) (storagecli.App, error) {
-	tempBlobStore, err := storefs.New(os.TempDir())
-	if err != nil {
-		return storagecli.App{}, err
-	}
-
 	logger := zap.L()
 	if c.IsSet("debug") {
 		dev, err := zap.NewDevelopment()
@@ -33,37 +29,48 @@ func storageInit(c *cli.Context) (storagecli.App, error) {
 		zap.ReplaceGlobals(dev)
 		logger = dev
 	}
+	c.Context = contextlib.WithLogger(c.Context, logger)
 
-	var blobStore blob.Store
+	comps := maddy_storage.Components{
+		Auth: maddy_storage.StubAuth{},
+	}
+	cfg := maddy_storage.Default()
+
+	var err error
+
+	comps.TempBlobStore, err = storefs.New(os.TempDir())
+	if err != nil {
+		return storagecli.App{}, err
+	}
+
 	if c.IsSet("blobfs") {
-		var err error
-		blobStore, err = storefs.New(c.Path("blobfs"))
+		comps.MessageBlobStore, err = storefs.New(c.Path("blobfs"))
 		if err != nil {
 			return storagecli.App{}, err
 		}
 	} else {
-		blobStore = blob.StubStore{}
+		comps.MessageBlobStore = blob.StubStore{}
 	}
 
-	var container *maddy_storage.Container
-	if c.IsSet("sqlite") {
-		var err error
-		cfg := maddy_storage.DefaultsSQLite
-		cfg.LockDir, err = flock.ResolveDirectory(c.String("lockdir"), c.String("blobfs"))
+	if c.IsSet("lockdir") {
+		comps.Locker, err = flock.New(c.Path("lockdir"))
 		if err != nil {
-			return storagecli.App{}, fmt.Errorf("resolve lock directory: %w", err)
+			return storagecli.App{}, err
 		}
-		container, err = maddy_storage.NewUsingSQLite(
-			cfg,
-			c.Path("sqlite"),
-			maddy_storage.StubAuth{},
-			blobStore,
-			tempBlobStore)
+	}
+
+	if c.IsSet("sqlite") {
+		comps.DB, err = sqlite.New(c.Path("sqlite"), maddy_storage.DefaultSQLiteConfig())
 		if err != nil {
-			logger.Fatal("failed to init db", zap.Error(err))
+			return storagecli.App{}, err
 		}
 	} else {
 		return storagecli.App{}, cli.Exit("Missing DB path", 2)
+	}
+
+	container, err := maddy_storage.New(comps, cfg)
+	if err != nil {
+		return storagecli.App{}, err
 	}
 
 	return container.CLI()
@@ -75,8 +82,7 @@ func main() {
 	app.ExitErrHandler = func(cCtx *cli.Context, err error) {
 		cli.HandleExitCoder(err)
 		if err != nil {
-			var internal storeerrors.InternalError
-			if errors.As(err, &internal) {
+			if _, ok := errors.AsType[storeerrors.InternalError](err); ok {
 				fmt.Println("Internal error:", err)
 			} else {
 				fmt.Println(err)

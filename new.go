@@ -1,0 +1,147 @@
+package maddystorage
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob"
+	storefs "github.com/foxcpp/maddy-storage/internal/domain/blob/store/fs"
+	recentsqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/sqlite"
+	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
+	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/locker"
+	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
+	"github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
+	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	metaonlysqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher/scan"
+	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
+	sqliterepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
+)
+
+func New(components Components, cfg Config) (*Container, error) {
+	if err := validateSetup(components, cfg); err != nil {
+		return nil, err
+	}
+
+	c := &Container{
+		Components: &components,
+		Cfg:        &cfg,
+	}
+
+	switch db := components.DB.(type) {
+	case sqlite.DB:
+		c.Repos = sqliterepos.New(sqliterepos.ReposConfig{}, db)
+		c.recents = recentsqlite.New(db)
+		c.watcher = foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
+			PollInterval:   time.Second,
+			MaxSyncEntries: 10000,
+		}, db)
+	default:
+		return nil, errors.New("database not supported")
+	}
+
+	if components.TempBlobStore == nil {
+		components.TempBlobStore = blob.StubStore{}
+	}
+	if components.MessageBlobStore == nil {
+		components.MessageBlobStore = blob.StubStore{}
+	}
+	if components.Auth == nil {
+		components.Auth = StubAuth{}
+	}
+	if components.Searcher == nil {
+		var err error
+		components.Searcher, err = defaultSearcher(c.Repos, &components, &cfg)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if components.Locker == nil {
+		var err error
+		components.Locker, err = defaultLocker(c.Repos, &components, &cfg)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	c.searcher = components.Searcher
+	c.accounts = accountusecase.NewAccount(
+		accountusecase.Cfg{},
+		c.Repos,
+		components.Auth,
+	)
+	c.folders = folderusecase.New(
+		c.Repos,
+		c.searcher,
+	)
+	var err error
+	c.message, err = messageusecase.New(
+		messageusecase.Config{Deduplicate: cfg.Deduplicate},
+		c.Repos,
+		c.searcher,
+		c.Components.MessageBlobStore,
+		c.Components.TempBlobStore,
+		c.Components.Locker,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("init message usecase: %w", err)
+	}
+
+	c.db = components.DB
+
+	return c, nil
+}
+
+func validateSetup(components Components, cfg Config) error {
+	if components.DB == nil {
+		return errors.New("db required")
+	}
+	if components.MessageBlobStore == nil {
+		return errors.New("message blob store required")
+	}
+	if components.TempBlobStore == nil {
+		return errors.New("temp blob store required")
+	}
+	return nil
+}
+
+func defaultSearcher(repos repos.Container, components *Components, cfg *Config) (searcher.Searcher, error) {
+	switch db := components.DB.(type) {
+	case sqlite.DB:
+		return scan.New(
+			scan.Cfg{
+				BatchSize: 100,
+			},
+			metaonlysqlite.New(db, metaonlysqlite.Cfg{
+				MaxResults: 1000,
+			}),
+			repos.Message(),
+			components.MessageBlobStore,
+		), nil
+	default:
+		return nil, errors.New("no default search implementation for used db")
+	}
+}
+
+func defaultLocker(repos repos.Container, components *Components, cfg *Config) (locker.Locker, error) {
+	switch store := components.MessageBlobStore.(type) {
+	case storefs.Dir:
+		root, err := filepath.Abs(store.Path())
+		if err != nil {
+			return nil, err
+		}
+		locksPath := root + ".locks"
+
+		return flock.New(locksPath)
+	case blob.StubStore:
+		return memory.New(), nil
+	default:
+		return nil, errors.New("no default locker implementation for used blob store")
+	}
+}
