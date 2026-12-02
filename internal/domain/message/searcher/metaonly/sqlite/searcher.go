@@ -463,6 +463,75 @@ func (s *Searcher) Search(ctx context.Context, accountID uuid.UUID, cond *search
 	return res, nil
 }
 
+// boundaryRow is a single row of the boundary-modseq lookup. It needs a named
+// type: jet maps result columns onto struct fields and ignores an anonymous one.
+type boundaryRow struct {
+	UID    uint32
+	ModSeq int64
+}
+
+// resolveBoundaryModSeqs fills in MinModSeq and MaxModSeqOfBound, the modseqs
+// of the messages sitting on the MIN and MAX boundaries.
+//
+// The aggregate statement cannot project them: max(a, b) is a scalar function
+// so FILTER rejects it, and referring to MIN(uid) inside a FILTER condition is
+// reported as aggregate misuse. Since the boundary UIDs are already known, one
+// small query over just those two UIDs is both simpler and cheaper than
+// restructuring the aggregate into two passes.
+//
+// Grouped results are resolved through this same helper once per folder, so
+// the boundary modseq always travels with the row that owns the boundary.
+func (s *Searcher) resolveBoundaryModSeqs(
+	ctx context.Context, accountID uuid.UUID, cond *searcher.Cond, folderScope []uuid.UUID,
+	opts searcher.Opts, res *searcher.SearchResult,
+) error {
+	if !opts.ReturnModSeq {
+		return nil
+	}
+
+	uids := make([]uint32, 0, 2)
+	maxUID := uint32(0)
+	if opts.ReturnMinUID && res.MinUID != 0 {
+		uids = append(uids, res.MinUID)
+	}
+	if opts.ReturnMaxUID && res.MaxUID != 0 {
+		uids = append(uids, res.MaxUID)
+		maxUID = res.MaxUID
+	}
+	if len(uids) == 0 {
+		return nil
+	}
+
+	e := table.FolderEntries
+	// Reuse the caller's filters, but restrict the lookup to the mailbox whose
+	// boundaries are being resolved: the same UID can exist in several
+	// mailboxes, and only the matching entry carries the right modseq.
+	scopeCond := *cond
+	scopeCond.FolderIDs = folderScope
+	q := newQuery(ctx, accountID, &scopeCond, opts, true)
+	stmt := j.SELECT(
+		e.UID.AS("boundary_row.uid"),
+		j.Func("max", e.Modseq, table.Messages.Modseq).AS("boundary_row.mod_seq"),
+	).
+		FROM(q.from).
+		WHERE(q.where.AND(e.UID.IN(sqlite.IntValues(uids)...)))
+
+	var rows []boundaryRow
+	if err := s.executor.Query(ctx, stmt, &rows); err != nil {
+		return err
+	}
+
+	for _, row := range rows {
+		if opts.ReturnMinUID && row.UID == res.MinUID {
+			res.MinModSeq = folder.ModSeq(row.ModSeq)
+		}
+		if opts.ReturnMaxUID && row.UID == maxUID {
+			res.MaxModSeqOfBound = folder.ModSeq(row.ModSeq)
+		}
+	}
+	return nil
+}
+
 func (s *Searcher) searchAggregated(ctx context.Context, accountID uuid.UUID, cond *searcher.Cond, opts searcher.Opts) (searcher.SearchResult, error) {
 	const alias = "aggregated_row."
 
@@ -508,7 +577,11 @@ func (s *Searcher) searchAggregated(ctx context.Context, accountID uuid.UUID, co
 		if err := s.executor.Query(ctx, stmt, &found); err != nil {
 			return searcher.SearchResult{}, err
 		}
-		return found.asModel(), nil
+		res := found.asModel()
+		if err := s.resolveBoundaryModSeqs(ctx, accountID, cond, cond.FolderIDs, opts, &res); err != nil {
+			return searcher.SearchResult{}, err
+		}
+		return res, nil
 	}
 
 	var found []aggregatedRow
@@ -552,6 +625,22 @@ func (s *Searcher) searchAggregated(ctx context.Context, accountID uuid.UUID, co
 		res.TotalSize += d.TotalSize
 
 		res.ByFolder[id] = &d
+	}
+
+	// Each per-folder row owns its own boundaries, so the modseqs are resolved
+	// against that folder alone. The global values are then taken from the row
+	// that actually won the overall minimum/maximum UID, keeping the modseq
+	// attached to the message it describes.
+	for id, sub := range res.ByFolder {
+		if err := s.resolveBoundaryModSeqs(ctx, accountID, cond, []uuid.UUID{id}, opts, sub); err != nil {
+			return searcher.SearchResult{}, err
+		}
+		if sub.MinUID != 0 && sub.MinUID == res.MinUID {
+			res.MinModSeq = sub.MinModSeq
+		}
+		if sub.MaxUID != 0 && sub.MaxUID == res.MaxUID {
+			res.MaxModSeqOfBound = sub.MaxModSeqOfBound
+		}
 	}
 
 	return res, nil

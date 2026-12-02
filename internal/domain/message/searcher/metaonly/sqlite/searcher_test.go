@@ -521,6 +521,71 @@ func TestSearch_ModSeqGteKeepsMaxModSeqAggregate(t *testing.T) {
 	require.Equal(t, folder.ModSeq(12), all.MaxModSeq, "the mailbox maximum the filtered query must not report")
 }
 
+func TestSearch_BoundaryModSeqFollowsMinAndMaxUID(t *testing.T) {
+	f := newFixture(t, searchersql.Cfg{})
+
+	// UIDs ascend while modseqs do not, so the message holding the maximum
+	// modseq is neither the MIN nor the MAX boundary. A result that reported
+	// the maximum for every request would answer 12 throughout.
+	f.add(f.inbox, 1, msgModSeq(5))
+	f.add(f.inbox, 2, msgModSeq(12))
+	f.add(f.inbox, 3, msgModSeq(7))
+
+	cond := &searcher.Cond{}
+	for _, returnAll := range []bool{false, true} {
+		// The aggregated SQL path and the in-memory Add path must agree: the
+		// IMAP adapter can be reached through either.
+		opts := searcher.Opts{ReturnModSeq: true, ReturnMinUID: true, ReturnMaxUID: true, ReturnAll: returnAll}
+		if returnAll {
+			opts.ReturnCount = true
+		}
+		res := f.search(cond, opts)
+
+		require.Equal(t, uint32(1), res.MinUID)
+		require.Equal(t, uint32(3), res.MaxUID)
+		require.Equal(t, folder.ModSeq(5), res.MinModSeq, "min boundary modseq (returnAll=%v)", returnAll)
+		require.Equal(t, folder.ModSeq(7), res.MaxModSeqOfBound, "max boundary modseq (returnAll=%v)", returnAll)
+		require.Equal(t, folder.ModSeq(12), res.MaxModSeq, "highest among all matches (returnAll=%v)", returnAll)
+
+		// RFC 4731 §3.2 selection, exercised through the same helper the
+		// adapter calls.
+		require.Equal(t, folder.ModSeq(5), res.ModSeq(true, false, false, false), "single MIN")
+		require.Equal(t, folder.ModSeq(7), res.ModSeq(false, true, false, false), "single MAX")
+		require.Equal(t, folder.ModSeq(7), res.ModSeq(true, true, false, false), "MIN and MAX together")
+		require.Equal(t, folder.ModSeq(12), res.ModSeq(true, true, false, true), "MIN and COUNT: not a single result option")
+		require.Equal(t, folder.ModSeq(12), res.ModSeq(false, false, true, false), "ALL")
+		require.Equal(t, folder.ModSeq(12), res.ModSeq(false, false, false, true), "COUNT alone")
+		require.Equal(t, folder.ModSeq(12), res.ModSeq(true, false, true, false), "MIN with ALL")
+	}
+}
+
+func TestSearch_BoundaryModSeqSurvivesGroupByFolder(t *testing.T) {
+	f := newFixture(t, searchersql.Cfg{})
+
+	// Two mailboxes: the global min boundary lives in inbox while the global
+	// max boundary lives in other, so per-folder rows must not be combined by
+	// simply taking the per-folder extremes independently. UIDs are unique
+	// across the two mailboxes here because a repeated UID makes the global
+	// boundary ambiguous: MinUID=1 would then match a message in both.
+	f.add(f.inbox, 1, msgModSeq(5))
+	f.add(f.inbox, 2, msgModSeq(9))
+	f.add(f.other, 3, msgModSeq(6))
+	f.add(f.other, 4, msgModSeq(4))
+
+	res := f.search(&searcher.Cond{}, searcher.Opts{
+		ReturnModSeq:  true,
+		ReturnMinUID:  true,
+		ReturnMaxUID:  true,
+		GroupByFolder: true,
+	})
+
+	require.Equal(t, uint32(1), res.MinUID)
+	require.Equal(t, uint32(4), res.MaxUID)
+	require.Equal(t, folder.ModSeq(5), res.MinModSeq, "min boundary modseq comes from inbox UID 1")
+	require.Equal(t, folder.ModSeq(4), res.MaxModSeqOfBound, "max boundary modseq comes from other UID 4")
+	require.Equal(t, folder.ModSeq(9), res.MaxModSeq)
+}
+
 func TestSearch_Flags(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
@@ -779,9 +844,11 @@ func TestSearch_AggregatedGroupByFolder(t *testing.T) {
 	require.Len(t, res.ByFolder, 3)
 	require.Equal(t, searcher.SearchResult{
 		Count: 2, MinUID: 1, MaxUID: 2, MaxModSeq: 6, TotalSize: 30,
+		MinModSeq: 4, MaxModSeqOfBound: 6,
 	}, *res.ByFolder[f.inbox])
 	require.Equal(t, searcher.SearchResult{
 		Count: 1, MinUID: 5, MaxUID: 5, MaxModSeq: 9, TotalSize: 40,
+		MinModSeq: 9, MaxModSeqOfBound: 9,
 	}, *res.ByFolder[f.other])
 	require.Equal(t, searcher.SearchResult{}, *res.ByFolder[empty])
 }

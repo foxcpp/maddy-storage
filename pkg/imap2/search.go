@@ -181,8 +181,13 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 	// RFC 7162 §3.1.6: the trailer is reported only for a SEARCH that carried a
 	// MODSEQ key, and only when something matched (the fork omits it for a zero
 	// result, so no extra check is needed here).
+	//
+	// RFC 4731 §3.2 refines which modseq to report when result options are
+	// present: a single MIN or MAX carries the modseq of that one found
+	// message, MIN+MAX without ALL/COUNT carries the higher of the two, and
+	// everything else carries the highest among all returned messages.
 	if hasModSeq {
-		data.ModSeq = uint64(result.MaxModSeq)
+		data.ModSeq = uint64(result.ModSeq(options.ReturnMin, options.ReturnMax, options.ReturnAll, options.ReturnCount))
 	}
 
 	if options.ReturnSave {
