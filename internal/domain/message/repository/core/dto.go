@@ -1,4 +1,4 @@
-package messagesqlite
+package messagecore
 
 import (
 	"fmt"
@@ -6,15 +6,16 @@ import (
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	foldercore "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	j "github.com/go-jet/jet/v2/sqlite"
 	"github.com/goccy/go-json"
 )
 
-func asDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.MessageParts, error) {
+// AsDTO converts a message and its parts to their database rows.
+func AsDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.MessageParts, error) {
 	metaJSON, err := json.Marshal(m.Meta)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to marshal metadata: %w", err)
@@ -38,9 +39,9 @@ func asDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.Messa
 		Content:         contentJSON,
 	}
 
-	asDTOEnvelopeColumns(m.Content, msg)
+	AsDTOEnvelopeColumns(m.Content, msg)
 
-	flags := flagsAsDTO(m.ID, m.Flags)
+	flags := FlagsAsDTO(m.ID, m.Flags)
 
 	parts := make([]model.MessageParts, len(m.Parts))
 	for i, p := range m.Parts {
@@ -55,7 +56,7 @@ func asDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.Messa
 			Order:     int64(p.Order),
 			Path:      p.Path.String(),
 			Content:   partJSON,
-			Inline:    nilIfNil(p.Inline),
+			Inline:    NilIfNil(p.Inline),
 		}
 		if p.ExternalBlobID != "" {
 			parts[i].ExternalBlobID = &p.ExternalBlobID
@@ -65,7 +66,7 @@ func asDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.Messa
 	return msg, flags, parts, nil
 }
 
-// asDTOEnvelopeColumns fills the denormalized envelope columns on the messages
+// AsDTOEnvelopeColumns fills the denormalized envelope columns on the messages
 // row. They exist so the searcher can filter and sort without reading the
 // content blob; the blob itself stays the source of truth.
 //
@@ -80,7 +81,7 @@ func asDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.Messa
 //   - a zero date is stored as-is rather than dropped, so that the sent-date
 //     sort orders it first (as the JSON text did) while the filters can still
 //     NULLIF it away in favour of received_at.
-func asDTOEnvelopeColumns(content *message.ContentData, msg *model.Messages) {
+func AsDTOEnvelopeColumns(content *message.ContentData, msg *model.Messages) {
 	if content == nil || content.Envelope == nil {
 		return
 	}
@@ -89,14 +90,14 @@ func asDTOEnvelopeColumns(content *message.ContentData, msg *model.Messages) {
 	date := env.Date
 	msg.EnvelopeDate = &date
 
-	msg.FromAddr, msg.FromName = firstAddress(env.From)
-	msg.ToAddr, msg.ToName = firstAddress(env.To)
-	msg.CcAddr, _ = firstAddress(env.Cc)
+	msg.FromAddr, msg.FromName = FirstAddress(env.From)
+	msg.ToAddr, msg.ToName = FirstAddress(env.To)
+	msg.CcAddr, _ = FirstAddress(env.Cc)
 }
 
-// firstAddress splits the first address of a list into its address and display
+// FirstAddress splits the first address of a list into its address and display
 // name parts, both NULL only when the list is empty.
-func firstAddress(addrs []*message.Address) (addr, name *string) {
+func FirstAddress(addrs []*message.Address) (addr, name *string) {
 	if len(addrs) == 0 || addrs[0] == nil {
 		return nil, nil
 	}
@@ -105,7 +106,8 @@ func firstAddress(addrs []*message.Address) (addr, name *string) {
 	return &a, &n
 }
 
-func flagsAsDTO(id uuid.UUID, flags []string) []model.MessageFlags {
+// FlagsAsDTO converts flag strings into message_flags rows for one message.
+func FlagsAsDTO(id uuid.UUID, flags []string) []model.MessageFlags {
 	dtos := make([]model.MessageFlags, len(flags))
 	for i, f := range flags {
 		dtos[i] = model.MessageFlags{MessageID: id[:], Flag: f}
@@ -113,15 +115,18 @@ func flagsAsDTO(id uuid.UUID, flags []string) []model.MessageFlags {
 	return dtos
 }
 
-// nilIfNil maps nil slice to NULL, empty non-nil slice is stored as is.
-func nilIfNil(b []byte) *[]byte {
+// NilIfNil maps a nil slice to SQL NULL; an empty non-nil slice is stored as is.
+func NilIfNil(b []byte) *[]byte {
 	if b == nil {
 		return nil
 	}
 	return &b
 }
 
-func partialMsgColumnList(partial message.PartialMsgMask) j.ColumnList {
+// PartialMsgColumnList is the projection a partial fetch selects. It stays in
+// core because it names generated table columns, which are cross-dialect
+// aliases even though the tables themselves are not.
+func PartialMsgColumnList(partial message.PartialMsgMask) j.ColumnList {
 	if partial == message.PartialMsgFull {
 		return table.Messages.AllColumns
 	}
@@ -148,8 +153,9 @@ func partialMsgColumnList(partial message.PartialMsgMask) j.ColumnList {
 	return columns
 }
 
-func asModel(partial message.PartialMsgMask, dto *model.Messages, flags []model.MessageFlags, parts []model.MessageParts) (*message.Msg, error) {
-	id, err := sqlite.UUIDFromBlob(dto.ID)
+// AsModel converts the queried rows back into a message.
+func AsModel(partial message.PartialMsgMask, dto *model.Messages, flags []model.MessageFlags, parts []model.MessageParts) (*message.Msg, error) {
+	id, err := foldercore.UUIDFromBlob(dto.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +199,7 @@ func asModel(partial message.PartialMsgMask, dto *model.Messages, flags []model.
 	if partial.Has(message.PartialMsgParts) {
 		msg.Parts = make([]message.Part, len(parts))
 		for i, p := range parts {
-			partID, err := sqlite.UUIDFromBlob(p.ID)
+			partID, err := foldercore.UUIDFromBlob(p.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -221,4 +227,32 @@ func asModel(partial message.PartialMsgMask, dto *model.Messages, flags []model.
 	}
 
 	return msg, nil
+}
+
+// Rejected is the decision half of acceptGuarded: given the modseqs of the ids
+// that passed the guard, it returns the ids the guard rejected, walked from the
+// input slice (not the map) so that MODIFIED responses are stable and
+// predictable (RFC 7162 §3.1.3).
+//
+// A nil modSeqLe means there is no guard: nothing is rejected. A guessed value
+// would silently lock or reject messages that should not be touched. Duplicate
+// inputs are reported once.
+func Rejected(ids []uuid.UUID, prev map[uuid.UUID]folder.ModSeq, modSeqLe *folder.ModSeq) []uuid.UUID {
+	if modSeqLe == nil {
+		return nil
+	}
+
+	seen := make(map[uuid.UUID]struct{}, len(ids))
+	var rejected []uuid.UUID
+	for _, id := range ids {
+		if _, ok := prev[id]; ok {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		rejected = append(rejected, id)
+	}
+	return rejected
 }

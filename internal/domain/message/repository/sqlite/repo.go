@@ -9,6 +9,7 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	messagecore "github.com/foxcpp/maddy-storage/internal/domain/message/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
@@ -133,7 +134,7 @@ func (r repo) GetByIDs(ctx context.Context, modSeqGt folder.ModSeq, partial mess
 	if modSeqGt != 0 {
 		where = where.AND(table.Messages.Modseq.GT(j.Int(int64(modSeqGt))))
 	}
-	msgsStmt := j.SELECT(partialMsgColumnList(partial)).
+	msgsStmt := j.SELECT(messagecore.PartialMsgColumnList(partial)).
 		FROM(table.Messages).
 		WHERE(where)
 	if err := r.executor.Query(ctx, msgsStmt, &msgs); err != nil {
@@ -184,7 +185,7 @@ func (r repo) GetByIDs(ctx context.Context, modSeqGt folder.ModSeq, partial mess
 		// Guard against duplicate ids in the input.
 		delete(byID, id)
 
-		m, err := asModel(partial, jm.msg, jm.flags, jm.parts)
+		m, err := messagecore.AsModel(partial, jm.msg, jm.flags, jm.parts)
 		if err != nil {
 			return nil, storeerrors.InternalError{Reason: fmt.Errorf("restore msg %v: %w", id, err)}
 		}
@@ -199,7 +200,7 @@ func (r repo) Create(ctx context.Context, msgs ...message.Msg) error {
 
 	return r.inTx(ctx, func(tx repo) error {
 		for i := range msgs {
-			msg, flags, parts, err := asDTO(&msgs[i])
+			msg, flags, parts, err := messagecore.AsDTO(&msgs[i])
 			if err != nil {
 				return storeerrors.InternalError{Reason: fmt.Errorf("as dto: %w", err)}
 			}
@@ -322,22 +323,7 @@ func (r repo) acceptGuarded(ctx context.Context, ids []uuid.UUID, modSeqLe *fold
 
 	// Ids the guard kept out of prev. Walking the input slice (not the map)
 	// makes MODIFIED stable and predictable for the caller.
-	var rejected []uuid.UUID
-	if modSeqLe != nil {
-		seen := make(map[uuid.UUID]struct{}, len(ids))
-		for _, id := range ids {
-			if _, ok := prev[id]; ok {
-				continue
-			}
-			if _, ok := seen[id]; ok {
-				continue
-			}
-			seen[id] = struct{}{}
-			rejected = append(rejected, id)
-		}
-	}
-
-	return prev, rejected, nil
+	return prev, messagecore.Rejected(ids, prev, modSeqLe), nil
 }
 
 // bumpMsgModSeq advances the modseq of ids to newModSeq. The modseq < newModSeq
@@ -442,7 +428,7 @@ func (r repo) AddFlags(ctx context.Context, ids []uuid.UUID, flags []string, mod
 
 		var changedIDs []uuid.UUID
 		for id := range accepted {
-			added, err := tx.addFlags(ctx, flagsAsDTO(id, flags))
+			added, err := tx.addFlags(ctx, messagecore.FlagsAsDTO(id, flags))
 			if err != nil {
 				return storeerrors.InternalError{Reason: fmt.Errorf("create flags: %w", err)}
 			}
@@ -509,7 +495,7 @@ func (r repo) ReplaceFlags(ctx context.Context, ids []uuid.UUID, flags []string,
 		}
 
 		for _, id := range acceptedIDs {
-			if _, err := tx.addFlags(ctx, flagsAsDTO(id, flags)); err != nil {
+			if _, err := tx.addFlags(ctx, messagecore.FlagsAsDTO(id, flags)); err != nil {
 				return storeerrors.InternalError{Reason: fmt.Errorf("create flags: %w", err)}
 			}
 		}

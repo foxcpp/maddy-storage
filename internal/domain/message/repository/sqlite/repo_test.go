@@ -1,6 +1,7 @@
 package messagesqlite_test
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"testing"
@@ -9,15 +10,14 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	foldercore "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
-	messagesqlite "github.com/foxcpp/maddy-storage/internal/domain/message/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
+	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
-	j "github.com/go-jet/jet/v2/sqlite"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -25,7 +25,9 @@ import (
 type fixture struct {
 	t    *testing.T
 	ctx  context.Context
-	db   sqlite.DB
+	db   sqlcommon.DB
+	rc   repos.Container
+	d    fixtureDialect
 	repo message.Repo
 }
 
@@ -33,14 +35,18 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+	db, rc := testrepos.New(t)
 
-	db, err := sqlite.NewMemory(sqlite.Cfg{
-		MigrateOnOpen: true,
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	d := dialectFor(t, db) // "sqlite" or "postgres", from testrepos.DBImplementation()
 
-	return &fixture{t: t, ctx: ctx, db: db, repo: messagesqlite.New(db)}
+	return &fixture{
+		t:    t,
+		ctx:  ctx,
+		db:   db,
+		rc:   rc,
+		d:    d,
+		repo: rc.Message(),
+	}
 }
 
 type msgOpt func(*message.Msg)
@@ -282,9 +288,7 @@ func TestMessage_DeleteUnreferencedByIDsCascades(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []uuid.UUID{keep.ID}, ids(got))
 
-	var flags []model.MessageFlags
-	require.NoError(t, f.db.Query(f.ctx, table.MessageFlags.SELECT(table.MessageFlags.AllColumns), &flags))
-	require.Len(t, flags, 1, "flags of deleted messages must be cascaded")
+	require.Len(t, f.d.Flags(f.t, f.ctx), 1, "flags of deleted messages must be cascaded")
 
 	none, err := f.repo.DeleteUnreferencedByIDs(f.ctx)
 	require.NoError(t, err)
@@ -333,17 +337,13 @@ func TestMessage_DeleteUnreferencedByIDsSoftDeletedEntryPinsMessage(t *testing.T
 	fldID := insertFolder(t, f)
 	msg := f.store()
 	insertEntry(t, f, fldID, msg.ID, 1)
-	_, err := f.db.Exec(f.ctx, table.FolderEntries.UPDATE().
-		SET(table.FolderEntries.DeletedAt.SET(j.Int64(time.Now().UnixMilli()))).
-		WHERE(table.FolderEntries.MessageID.EQ(j.Blob(msg.ID[:]))))
-	require.NoError(t, err)
+	f.d.BackdateEntryDeletedAt(t, f.ctx, f.db, msg.ID, time.Now())
 
 	deleted, err := f.repo.DeleteUnreferencedByIDs(f.ctx, msg.ID)
 	require.NoError(t, err)
 	require.Empty(t, deleted, "a soft-deleted entry still references its message")
 
-	var entries []model.FolderEntries
-	require.NoError(t, f.db.Query(f.ctx, table.FolderEntries.SELECT(table.FolderEntries.AllColumns), &entries))
+	entries := f.d.Entries(t, f.ctx)
 	require.Len(t, entries, 1, "the message must not be deleted behind a remaining entry")
 }
 
@@ -521,11 +521,7 @@ func TestMessage_ClaimUnreferencedExternalIDs(t *testing.T) {
 	f.storeExternal(shared)
 	f.storeExternal(solo)
 
-	_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.INSERT(
-		table.MessagesExternalIDCounters.ExternalID,
-		table.MessagesExternalIDCounters.Copies,
-	).VALUES(orphan, 0))
-	require.NoError(t, err)
+	f.d.InsertCounter(t, f.ctx, f.db, orphan, 0)
 
 	got, err := f.repo.ClaimUnreferencedExternalIDs(f.ctx, []string{shared, solo, orphan, "unknown"})
 	require.NoError(t, err)
@@ -557,16 +553,9 @@ func TestMessage_ClaimExpiredOrphanExternalIDs(t *testing.T) {
 		require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, id))
 	}
 	for id, stamp := range map[string]int64{"old": cutoff.Unix() - 1, "boundary": cutoff.Unix(), "fresh": cutoff.Unix() + 1} {
-		_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.UPDATE().
-			SET(table.MessagesExternalIDCounters.PendingSince.SET(j.Int(stamp))).
-			WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))))
-		require.NoError(t, err)
+		f.d.SetPendingSince(t, f.ctx, f.db, id, stamp)
 	}
-	_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.INSERT(
-		table.MessagesExternalIDCounters.ExternalID,
-		table.MessagesExternalIDCounters.Copies,
-	).VALUES("unstamped", 0))
-	require.NoError(t, err)
+	f.d.InsertCounter(t, f.ctx, f.db, "unstamped", 0)
 	f.storeExternal("referenced")
 
 	ids := []string{"old", "boundary", "fresh", "unstamped", "referenced", "missing"}
@@ -600,10 +589,7 @@ func TestMessage_OrphanCutoffSecondIsConservative(t *testing.T) {
 					cutoff := time.Unix(1700000000, tc.nanos)
 					for id, stamp := range map[string]int64{"old": cutoff.Unix() - 1, "same-second": cutoff.Unix()} {
 						require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, id))
-						_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.UPDATE().
-							SET(table.MessagesExternalIDCounters.PendingSince.SET(j.Int(stamp))).
-							WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))))
-						require.NoError(t, err)
+						f.d.SetPendingSince(t, f.ctx, f.db, id, stamp)
 					}
 					var got []string
 					var err error
@@ -624,10 +610,7 @@ func TestMessage_ClaimRetainsSameSecondRefreshedTombstone(t *testing.T) {
 	f := newFixture(t)
 	id := "dedup/refreshed"
 	require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, id))
-	_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.UPDATE().
-		SET(table.MessagesExternalIDCounters.PendingSince.SET(j.Int(1))).
-		WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))))
-	require.NoError(t, err)
+	f.d.SetPendingSince(t, f.ctx, f.db, id, 1)
 	selected, err := f.repo.OrphanExternalIDs(f.ctx, time.Now(), 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{id}, selected)
@@ -635,11 +618,7 @@ func TestMessage_ClaimRetainsSameSecondRefreshedTombstone(t *testing.T) {
 	msgID := f.storeExternal(id)
 	_, err = f.repo.DeleteUnreferencedByIDs(f.ctx, msgID)
 	require.NoError(t, err)
-	var row model.MessagesExternalIDCounters
-	err = f.db.Query(f.ctx, j.SELECT(table.MessagesExternalIDCounters.AllColumns).
-		FROM(table.MessagesExternalIDCounters).
-		WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))), &row)
-	require.NoError(t, err)
+	row := f.d.CounterRow(t, f.ctx, f.db, id)
 	require.NotNil(t, row.PendingSince)
 	cutoff := time.Unix(*row.PendingSince, 200000000)
 	claimed, err := f.repo.ClaimExpiredOrphanExternalIDs(f.ctx, selected, cutoff)
@@ -651,12 +630,11 @@ func TestMessage_ClaimAfterDeleteFiresTriggers(t *testing.T) {
 	f := newFixture(t)
 	msgID := f.storeExternal("gen-1")
 
-	err := f.db.Tx(f.ctx, false, func(tx sqlcommon.Tx) error {
-		repo := messagesqlite.NewTx(tx)
-		if _, err := repo.DeleteUnreferencedByIDs(f.ctx, msgID); err != nil {
+	err := f.rc.Tx(f.ctx, nil, func(ctx context.Context, r repos.Repos) error {
+		if _, err := r.Message().DeleteUnreferencedByIDs(ctx, msgID); err != nil {
 			return err
 		}
-		claimed, err := repo.ClaimUnreferencedExternalIDs(f.ctx, []string{"gen-1"})
+		claimed, err := r.Message().ClaimUnreferencedExternalIDs(ctx, []string{"gen-1"})
 		require.NoError(t, err)
 		require.Equal(t, []string{"gen-1"}, claimed,
 			"the decrement trigger must have produced a claimable row")
@@ -689,10 +667,7 @@ func TestMessage_RegisterOrphanBlobDoesNotResetDeadline(t *testing.T) {
 	// "register again and check it is recent" assertion cannot tell a reset from
 	// no-op, so the stamp is pinned to a value a reset would overwrite.
 	oldStamp := time.Now().Add(-24 * time.Hour).Unix()
-	_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.UPDATE().
-		SET(table.MessagesExternalIDCounters.PendingSince.SET(j.Int(oldStamp))).
-		WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String("dedup/aaa"))))
-	require.NoError(t, err)
+	f.d.SetPendingSince(t, f.ctx, f.db, "dedup/aaa", oldStamp)
 
 	require.NoError(t, f.repo.RegisterOrphanBlob(f.ctx, "dedup/aaa"))
 
@@ -750,11 +725,7 @@ func TestMessage_OrphanExternalIDsExcludesUnstampedRows(t *testing.T) {
 	// a tombstone that an adoption cancelled (the trigger's ELSE NULL clears the
 	// stamp) followed by a crash. Reclaiming it could delete a live blob, so it is
 	// left alone rather than assumed to be long past.
-	_, err := f.db.Exec(f.ctx, table.MessagesExternalIDCounters.INSERT(
-		table.MessagesExternalIDCounters.ExternalID,
-		table.MessagesExternalIDCounters.Copies,
-	).VALUES("unstamped", 0))
-	require.NoError(t, err)
+	f.d.InsertCounter(t, f.ctx, f.db, "unstamped", 0)
 
 	got, err := f.repo.OrphanExternalIDs(f.ctx, time.Now().Add(time.Hour), 10)
 	require.NoError(t, err)
@@ -829,11 +800,10 @@ func insertAccountFolder(t *testing.T, f *fixture, acctID uuid.UUID, name string
 	now := time.Now()
 	fldID := uuid.NewV7()
 
-	_, err := f.db.Exec(f.ctx, table.Folders.INSERT(table.Folders.AllColumns).MODEL(model.Folders{
+	f.d.InsertFolder(t, f.ctx, f.db, model.Folders{
 		ID: fldID[:], AccountID: acctID[:], Name: name, Path: name,
 		Subscribed: 1, SortOrder: 1, Meta: []byte("{}"), CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
-	}))
-	require.NoError(t, err)
+	})
 
 	return fldID
 }
@@ -846,10 +816,9 @@ func insertAccount(t *testing.T, f *fixture, name string) uuid.UUID {
 	now := time.Now()
 	acctID := uuid.NewV7()
 
-	_, err := f.db.Exec(f.ctx, table.Accounts.INSERT(table.Accounts.AllColumns).MODEL(model.Accounts{
+	f.d.InsertAccount(t, f.ctx, f.db, model.Accounts{
 		ID: acctID[:], Name: name, CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(), Namespace: []byte("{}"),
-	}))
-	require.NoError(t, err)
+	})
 
 	return acctID
 }
@@ -857,19 +826,17 @@ func insertAccount(t *testing.T, f *fixture, name string) uuid.UUID {
 func insertEntry(t *testing.T, f *fixture, fldID, msgID uuid.UUID, uid int64) {
 	t.Helper()
 
-	_, err := f.db.Exec(f.ctx, table.FolderEntries.INSERT(table.FolderEntries.AllColumns).MODEL(model.FolderEntries{
+	f.d.InsertEntry(t, f.ctx, f.db, model.FolderEntries{
 		FolderID: fldID[:], MessageID: new(msgID[:]), UID: uid, Modseq: 1, CreatedAtModseq: 1, CreatedAt: time.Now().UnixMilli(),
-	}))
-	require.NoError(t, err)
+	})
 }
 
 func insertIMAPFolder(t *testing.T, f *fixture, fldID uuid.UUID) {
 	t.Helper()
 
-	_, err := f.db.Exec(f.ctx, table.ImapFolders.INSERT(table.ImapFolders.AllColumns).MODEL(model.ImapFolders{
+	f.d.InsertIMAPFolder(t, f.ctx, f.db, model.ImapFolders{
 		FolderID: fldID[:], UIDValidity: 1, UIDNext: 1, HighestModseq: 1,
-	}))
-	require.NoError(t, err)
+	})
 }
 
 func TestMessage_GuardedNoopDoesNotBumpModSeq(t *testing.T) {
@@ -896,11 +863,7 @@ func TestMessage_AddFlagsAdvancesEntryModSeq(t *testing.T) {
 	_, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{"x"}, nil, 7)
 	require.NoError(t, err)
 
-	var rows []model.FolderEntries
-	require.NoError(t, f.db.Query(f.ctx,
-		table.FolderEntries.SELECT(table.FolderEntries.Modseq, table.FolderEntries.CreatedAtModseq).
-			WHERE(table.FolderEntries.MessageID.EQ(sqlite.ULID(m.ID))),
-		&rows))
+	rows := f.d.EntriesOfMessage(t, f.ctx, f.db, m.ID)
 	require.Len(t, rows, 1)
 	require.EqualValues(t, 7, rows[0].Modseq)
 	require.EqualValues(t, 1, rows[0].CreatedAtModseq, "created_at_modseq must not move")
@@ -923,21 +886,13 @@ func TestMessage_AddFlagsAdvancesEveryMailboxOfMessage(t *testing.T) {
 	_, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{"x"}, nil, 7)
 	require.NoError(t, err)
 
-	var entryRows []model.FolderEntries
-	require.NoError(t, f.db.Query(f.ctx,
-		table.FolderEntries.SELECT(table.FolderEntries.FolderID, table.FolderEntries.Modseq).
-			WHERE(table.FolderEntries.MessageID.EQ(sqlite.ULID(m.ID))),
-		&entryRows))
+	entryRows := f.d.EntriesOfMessage(t, f.ctx, f.db, m.ID)
 	require.Len(t, entryRows, 2)
 	for _, row := range entryRows {
 		require.EqualValues(t, 7, row.Modseq, "every mailbox of the message must advance")
 	}
 
-	var imapRows []model.ImapFolders
-	require.NoError(t, f.db.Query(f.ctx,
-		table.ImapFolders.SELECT(table.ImapFolders.FolderID, table.ImapFolders.HighestModseq).
-			WHERE(table.ImapFolders.FolderID.IN(sqlite.ULID(fld1), sqlite.ULID(fld2))),
-		&imapRows))
+	imapRows := f.d.IMAPFolders(t, f.ctx, f.db, fld1, fld2)
 	require.Len(t, imapRows, 2)
 	for _, row := range imapRows {
 		require.EqualValues(t, 7, row.HighestModseq, "every mailbox counter must advance")
@@ -955,11 +910,7 @@ func TestMessage_AddFlagsRaisesFolderCounter(t *testing.T) {
 	_, err := f.repo.AddFlags(f.ctx, []uuid.UUID{m.ID}, []string{"x"}, nil, 7)
 	require.NoError(t, err)
 
-	var rows []model.ImapFolders
-	require.NoError(t, f.db.Query(f.ctx,
-		table.ImapFolders.SELECT(table.ImapFolders.HighestModseq).
-			WHERE(table.ImapFolders.FolderID.EQ(sqlite.ULID(fldID))),
-		&rows))
+	rows := f.d.IMAPFolders(t, f.ctx, f.db, fldID)
 	require.Len(t, rows, 1)
 	require.EqualValues(t, 7, rows[0].HighestModseq)
 }
@@ -980,19 +931,11 @@ func TestMessage_EmptyFlagListDoesNotBumpModSeq(t *testing.T) {
 	require.Empty(t, res.Rejected, "the guard accepted it, so it is not MODIFIED")
 	require.Equal(t, folder.ModSeq(3), f.get(m.ID).ModSeq, "an empty flag list changes nothing")
 
-	var entryRows []model.FolderEntries
-	require.NoError(t, f.db.Query(f.ctx,
-		table.FolderEntries.SELECT(table.FolderEntries.Modseq).
-			WHERE(table.FolderEntries.MessageID.EQ(sqlite.ULID(m.ID))),
-		&entryRows))
+	entryRows := f.d.EntriesOfMessage(t, f.ctx, f.db, m.ID)
 	require.Len(t, entryRows, 1)
 	require.EqualValues(t, 1, entryRows[0].Modseq, "no real change, so the entry must not move")
 
-	var imapRows []model.ImapFolders
-	require.NoError(t, f.db.Query(f.ctx,
-		table.ImapFolders.SELECT(table.ImapFolders.HighestModseq).
-			WHERE(table.ImapFolders.FolderID.EQ(sqlite.ULID(fldID))),
-		&imapRows))
+	imapRows := f.d.IMAPFolders(t, f.ctx, f.db, fldID)
 	require.Len(t, imapRows, 1)
 	require.EqualValues(t, 1, imapRows[0].HighestModseq, "no real change, so the counter must not move")
 }
@@ -1011,19 +954,11 @@ func TestMessage_RejectedDoesNotFanOut(t *testing.T) {
 
 	require.Equal(t, []uuid.UUID{m.ID}, res.Rejected)
 
-	var entryRows []model.FolderEntries
-	require.NoError(t, f.db.Query(f.ctx,
-		table.FolderEntries.SELECT(table.FolderEntries.Modseq).
-			WHERE(table.FolderEntries.MessageID.EQ(sqlite.ULID(m.ID))),
-		&entryRows))
+	entryRows := f.d.EntriesOfMessage(t, f.ctx, f.db, m.ID)
 	require.Len(t, entryRows, 1)
 	require.EqualValues(t, 1, entryRows[0].Modseq, "a rejected message must not move its entry")
 
-	var imapRows []model.ImapFolders
-	require.NoError(t, f.db.Query(f.ctx,
-		table.ImapFolders.SELECT(table.ImapFolders.HighestModseq).
-			WHERE(table.ImapFolders.FolderID.EQ(sqlite.ULID(fldID))),
-		&imapRows))
+	imapRows := f.d.IMAPFolders(t, f.ctx, f.db, fldID)
 	require.Len(t, imapRows, 1)
 	require.EqualValues(t, 1, imapRows[0].HighestModseq, "a rejected message must not move the counter")
 }
@@ -1111,4 +1046,138 @@ func TestMessage_EmptyFlagListStillReportsRejected(t *testing.T) {
 
 	require.Empty(t, res.Changed)
 	require.Equal(t, []uuid.UUID{fresh.ID}, res.Rejected)
+}
+
+// TestMessage_AddFlagsRejectsInInputOrder pins the contract that Rejected
+// follows the input slice rather than the accepted map's iteration order.
+func TestMessage_AddFlagsRejectsInInputOrder(t *testing.T) {
+	f := newFixture(t)
+
+	a := f.store(withModSeq(1), withFlags(`\Seen`))
+	b := f.store(withModSeq(5), withFlags(`\Seen`))
+	c := f.store(withModSeq(2), withFlags(`\Seen`))
+
+	guard := folder.ModSeq(3) // a and c pass, b does not
+
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{c.ID, a.ID, b.ID},
+		[]string{`\Flagged`}, &guard, 10)
+	require.NoError(t, err)
+
+	require.Equal(t, []uuid.UUID{b.ID}, res.Rejected,
+		"Rejected must follow the input slice, not map iteration order")
+	require.Contains(t, res.Changed, a.ID)
+	require.Contains(t, res.Changed, c.ID)
+	require.NotContains(t, res.Changed, b.ID)
+}
+
+// TestMessage_AddFlagsNilGuardRejectsNothing pins that a nil guard adds no
+// modseq condition at all, however high the stored modseq is.
+func TestMessage_AddFlagsNilGuardRejectsNothing(t *testing.T) {
+	f := newFixture(t)
+
+	high := f.store(withModSeq(1000), withFlags(`\Seen`))
+
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{high.ID},
+		[]string{`\Flagged`}, nil, 1)
+	require.NoError(t, err)
+
+	require.Empty(t, res.Rejected,
+		"a nil guard must not reject anything, however high the stored modseq")
+	require.Contains(t, res.Changed, high.ID)
+}
+
+// TestMessage_AddFlagsRejectedOrderFollowsInputNotUUIDOrder proves the order
+// matters: two rejected ids are fed in reverse UUID order.
+func TestMessage_AddFlagsRejectedOrderFollowsInputNotUUIDOrder(t *testing.T) {
+	f := newFixture(t)
+
+	x := f.store(withModSeq(5), withFlags(`\Seen`))
+	y := f.store(withModSeq(6), withFlags(`\Seen`))
+	guard := folder.ModSeq(1)
+
+	// Feed the higher UUID first; a UUID-ordered implementation would swap these.
+	first, second := x.ID, y.ID
+	if bytes.Compare(second[:], first[:]) < 0 {
+		first, second = second, first
+	}
+
+	res, err := f.repo.AddFlags(f.ctx, []uuid.UUID{first, second},
+		[]string{`\Flagged`}, &guard, 10)
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{first, second}, res.Rejected)
+}
+
+// addToFolder links an already stored message into fldID with uid.
+func (f *fixture) addToFolder(msgID, fldID uuid.UUID, uid int64) {
+	f.t.Helper()
+
+	insertEntry(f.t, f, fldID, msgID, uid)
+}
+
+// foldersOf returns the folders whose entries reference msgID.
+func (f *fixture) foldersOf(msgID uuid.UUID) []uuid.UUID {
+	f.t.Helper()
+
+	var ids []uuid.UUID
+	for _, row := range f.d.EntriesOfMessage(f.t, f.ctx, f.db, msgID) {
+		id, err := foldercore.UUIDFromBlob(row.FolderID)
+		require.NoError(f.t, err)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// highestModSeq reads the mailbox HIGHESTMODSEQ counter of fldID.
+func (f *fixture) highestModSeq(fldID uuid.UUID) folder.ModSeq {
+	f.t.Helper()
+
+	rows := f.d.IMAPFolders(f.t, f.ctx, f.db, fldID)
+	require.Len(f.t, rows, 1)
+
+	return folder.ModSeq(rows[0].HighestModseq)
+}
+
+// createdAtModSeq reads the created_at_modseq of the message's entries, which
+// all share one value because the entry appeared at one point in time.
+func (f *fixture) createdAtModSeq(msgID uuid.UUID) folder.ModSeq {
+	f.t.Helper()
+
+	rows := f.d.EntriesOfMessage(f.t, f.ctx, f.db, msgID)
+	require.NotEmpty(f.t, rows)
+
+	got := folder.ModSeq(rows[0].CreatedAtModseq)
+	for _, row := range rows[1:] {
+		require.EqualValues(f.t, got, row.CreatedAtModseq, "entries of one message must agree")
+	}
+	return got
+}
+
+// TestMessage_FlagsAdvanceHighestModSeqOnEveryFolder pins the parity
+// requirement that a flag change advances every folder holding the message to
+// at least the applied modseq, while leaving created_at_modseq alone.
+func TestMessage_FlagsAdvanceHighestModSeqOnEveryFolder(t *testing.T) {
+	f := newFixture(t)
+
+	acctID := insertAccount(t, f, "fanout")
+	first := insertAccountFolder(t, f, acctID, "INBOX")
+	second := insertAccountFolder(t, f, acctID, "Archive")
+	insertIMAPFolder(t, f, first)
+	insertIMAPFolder(t, f, second)
+
+	msg := f.store(withModSeq(1), withFlags(`\Seen`))
+	f.addToFolder(msg.ID, first, 1)
+	f.addToFolder(msg.ID, second, 1)
+
+	_, err := f.repo.AddFlags(f.ctx, []uuid.UUID{msg.ID}, []string{`\Flagged`}, nil, 42)
+	require.NoError(t, err)
+
+	folders := f.foldersOf(msg.ID)
+	require.Len(t, folders, 2)
+	for _, fldID := range folders {
+		require.GreaterOrEqual(t, uint64(f.highestModSeq(fldID)), uint64(42),
+			"every folder holding the message must observe the change")
+	}
+
+	require.Equal(t, folder.ModSeq(1), f.createdAtModSeq(msg.ID),
+		"a flag change must not move created_at_modseq")
 }
