@@ -68,11 +68,65 @@ func pgFixture(t *testing.T) string {
 func pgTemplateDSN(t *testing.T) string {
 	t.Helper()
 
+	return pgCloneTemplate(t, pgFixture(t), pgTemplateDB)
+}
+
+// pgTemplateWithFixtures is pgTemplateDSN for tests that need rows to already
+// be present when the clone is created. Seed runs against the template
+// database after the schema is applied and before the pool used to build it is
+// closed, so the rows are copied into every clone.
+//
+// The seeded template is destroyed again when t finishes: it is unmarked and
+// dropped in a cleanup registered *before* the clone's, so the clone goes first
+// (cleanups run last-in-first-out) and a shared -test.pg-dsn server does not
+// accumulate one template per call.
+func pgTemplateWithFixtures(t *testing.T, seed func(*sql.DB) error) string {
+	t.Helper()
+
 	adminDSN := pgFixture(t)
+	templateDB := pgFreshTemplateName()
+
+	if err := pgBuildTemplate(adminDSN, templateDB, seed); err != nil {
+		_ = pgDestroyTemplate(adminDSN, templateDB)
+		t.Fatalf("postgres fixture: build seeded template database %q: %v", templateDB, err)
+	}
+
+	t.Cleanup(func() {
+		if err := pgDestroyTemplate(adminDSN, templateDB); err != nil {
+			t.Errorf("postgres fixture: clean up seeded template database %q: %v", templateDB, err)
+		}
+	})
+
+	return pgCloneTemplate(t, adminDSN, templateDB)
+}
+
+// pgDestroyTemplate lifts the template restrictions and drops the database. A
+// template cannot be dropped while it is marked as one, and ALLOW_CONNECTIONS =
+// false has to be cleared first: PostgreSQL refuses to clear IS_TEMPLATE on a
+// database that still forbids connections.
+func pgDestroyTemplate(adminDSN, name string) error {
+	for _, stmt := range []string{
+		fmt.Sprintf(`ALTER DATABASE %s ALLOW_CONNECTIONS = true`, pgQuoteIdent(name)),
+		fmt.Sprintf(`ALTER DATABASE %s IS_TEMPLATE = false`, pgQuoteIdent(name)),
+		fmt.Sprintf(`DROP DATABASE %s WITH (FORCE)`, pgQuoteIdent(name)),
+	} {
+		if err := pgExecAdmin(adminDSN, stmt); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// pgCloneTemplate creates a database cloned from templateDB and returns its
+// DSN. The clone is dropped when t finishes.
+func pgCloneTemplate(t *testing.T, adminDSN, templateDB string) string {
+	t.Helper()
+
 	name := pgFreshDatabaseName(t.Name())
 
 	if err := pgExecAdmin(adminDSN, fmt.Sprintf(`CREATE DATABASE %s TEMPLATE %s`,
-		pgQuoteIdent(name), pgQuoteIdent(pgTemplateDB))); err != nil {
+		pgQuoteIdent(name), pgQuoteIdent(templateDB))); err != nil {
 		t.Fatalf("postgres fixture: create database %q: %v", name, err)
 	}
 
@@ -97,7 +151,7 @@ func pgStartFixture() (adminDSN, templateDB string, err error) {
 	}
 
 	templateDB = pgFreshTemplateName()
-	if err := pgBuildTemplate(adminDSN, templateDB); err != nil {
+	if err := pgBuildTemplate(adminDSN, templateDB, nil); err != nil {
 		return "", "", fmt.Errorf("build template database %q: %w", templateDB, err)
 	}
 
@@ -128,10 +182,11 @@ func pgStartContainer() (string, error) {
 	return dsn, nil
 }
 
-// pgBuildTemplate creates templateDB, applies the schema into it, then freezes
-// it as a template. The database must be fully populated before the ALTER
-// statements: a template is cloned as-is, and marking it stops all further use.
-func pgBuildTemplate(adminDSN, templateDB string) error {
+// pgBuildTemplate creates templateDB, applies the schema into it, runs seed (if
+// non-nil) against it, then freezes it as a template. The database must be
+// fully populated before the ALTER statements: a template is cloned as-is, and
+// marking it stops all further use.
+func pgBuildTemplate(adminDSN, templateDB string, seed func(*sql.DB) error) error {
 	ctx := context.Background()
 
 	migSQL, err := pgMigrationUpSQL()
@@ -151,6 +206,15 @@ func pgBuildTemplate(adminDSN, templateDB string) error {
 	// lets the whole migration -- dollar-quoted function bodies included -- go
 	// through as a single Exec.
 	_, migrateErr := tmpl.ExecContext(ctx, migSQL)
+	if migrateErr == nil && seed != nil {
+		// Seed before the pool is closed: ALLOW_CONNECTIONS = false below
+		// rejects new sessions, so the database has to be fully populated
+		// first, and the seeding session must be gone by then.
+		if err := seed(tmpl); err != nil {
+			_ = tmpl.Close()
+			return fmt.Errorf("seed template database: %w", err)
+		}
+	}
 	closeErr := tmpl.Close()
 	if migrateErr != nil {
 		return fmt.Errorf("apply %s: %w", pgMigrationPath(), migrateErr)
