@@ -9,19 +9,24 @@ import (
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	storefs "github.com/foxcpp/maddy-storage/internal/domain/blob/store/fs"
+	recentpostgres "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/postgres"
 	recentsqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/sqlite"
+	folderpostgres "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/postgres"
 	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
 	"github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	metaonlypostgres "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/postgres"
 	metaonlysqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher/scan"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	quotausecase "github.com/foxcpp/maddy-storage/internal/domain/quota/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
+	postgresrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/postgres"
 	sqliterepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 )
 
@@ -40,6 +45,13 @@ func New(components Components, cfg Config) (*Container, error) {
 		c.Repos = sqliterepos.New(sqliterepos.ReposConfig{}, db)
 		c.recents = recentsqlite.New(db)
 		c.watcher = foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
+			PollInterval:   time.Second,
+			MaxSyncEntries: 10000,
+		}, db)
+	case postgres.DB:
+		c.Repos = postgresrepos.New(postgresrepos.ReposConfig{}, db)
+		c.recents = recentpostgres.New(db)
+		c.watcher = folderpostgres.NewWatcher(folderpostgres.WatcherConfig{
 			PollInterval:   time.Second,
 			MaxSyncEntries: 10000,
 		}, db)
@@ -124,6 +136,17 @@ func defaultSearcher(repos repos.Container, components *Components, cfg *Config)
 				BatchSize: 100,
 			},
 			metaonlysqlite.New(db, metaonlysqlite.Cfg{
+				MaxResults: 1000,
+			}),
+			repos.Message(),
+			components.MessageBlobStore,
+		), nil
+	case postgres.DB:
+		return scan.New(
+			scan.Cfg{
+				BatchSize: 100,
+			},
+			metaonlypostgres.New(db, metaonlypostgres.Cfg{
 				MaxResults: 1000,
 			}),
 			repos.Message(),

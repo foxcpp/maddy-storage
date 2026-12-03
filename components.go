@@ -10,6 +10,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 )
@@ -35,6 +36,17 @@ func DefaultSQLiteConfig() SQLiteConfig {
 
 func NewSQLite(path string, cfg SQLiteConfig) (DB, error) {
 	return sqlite.New(path, cfg)
+}
+
+// PostgresConfig is the PostgreSQL connection configuration. It aliases
+// postgres.Cfg so a caller can hand over the driver's own struct without an
+// adapter layer; the dsn argument of NewPostgres is authoritative, and the
+// struct's DSN field exists only because the driver's signature has both.
+type PostgresConfig = postgres.Cfg
+
+// NewPostgres opens the PostgreSQL backend.
+func NewPostgres(dsn string, cfg PostgresConfig) (DB, error) {
+	return postgres.New(dsn, cfg)
 }
 
 type Searcher = searcher.Searcher

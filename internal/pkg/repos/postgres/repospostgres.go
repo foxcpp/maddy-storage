@@ -119,11 +119,10 @@ func (s Container) Tx(ctx context.Context, opts *repos.TxOptions, f func(context
 	})
 }
 
-// New returns a container with the driver attached. The domain fields are
-// populated by the tasks that port each domain: 8 (account, changelog),
-// 9 (folder, IMAP folder), 11 (quota) and 12 (message). Until the last one
-// lands, its accessor returns nil, which keeps the package compiling and lets
-// callers be switched over one domain at a time.
+// New returns a container with the driver attached and every repository
+// constructed over it. Account, changelog (Task 8), folder and IMAP folder
+// (Task 9), quota (Task 11) and message (Task 12) are all wired; no getter
+// returns nil.
 func New(_ ReposConfig, db postgres.DB) repos.Container {
 	return &Container{
 		postgresRepos: postgresRepos{
@@ -133,6 +132,33 @@ func New(_ ReposConfig, db postgres.DB) repos.Container {
 			changeLog:   changelogpostgres.New(db),
 			message:     messagepostgres.New(db),
 			quota:       quotapostgres.New(db),
+		},
+		DB: db,
+	}
+}
+
+// NewDirect assembles a container from already-constructed repositories and a
+// driver, mirroring sqliterepos.NewDirect. It exists for callers that build the
+// repositories themselves (transactions, tests, custom wiring) and must keep
+// the trailing quota parameter: Quota() is part of repos.Repos, and leaving it
+// out would produce a container whose Quota() silently returns nil.
+func NewDirect(
+	db postgres.DB,
+	accounts account.Repo,
+	folders folder.Repo,
+	imapFolders folder.IMAPRepo,
+	message message.Repo,
+	changeLog changelog.Repo,
+	quota quota.Repo,
+) repos.Container {
+	return &Container{
+		postgresRepos: postgresRepos{
+			accounts:    accounts,
+			folders:     folders,
+			imapFolders: imapFolders,
+			message:     message,
+			changeLog:   changeLog,
+			quota:       quota,
 		},
 		DB: db,
 	}

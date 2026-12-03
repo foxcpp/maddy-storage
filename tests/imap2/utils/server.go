@@ -32,7 +32,7 @@ import (
 	quotausecase "github.com/foxcpp/maddy-storage/internal/domain/quota/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/pkg/imap2"
 )
 
@@ -71,7 +71,7 @@ type Server struct {
 	// by Quota. Tests change them through WithQuotas.
 	Quotas  quota.EffectiveQuota
 	Backend *imap2.Backend
-	DB      sqlite.DB
+	DB      sqlcommon.DB
 
 	// ReposWrap, when set by a TestServerOption, wraps the repository
 	// container before any usecase or the IMAP backend is constructed.
@@ -247,30 +247,31 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		recents       recent.Tracker
 		watcher       folder.Watcher
 		searcher      searcher.Searcher
-		db            sqlite.DB
-		rc            repos.Container
+		db            sqlcommon.DB
 	)
 
-	dbImpl := testrepos.DBImplementation()
-	t.Log("db implementation:", dbImpl)
-	if dbImpl == "sqlite" {
-		db, rc = testrepos.Sqlite(t)
-		repoContainer = rc
+	t.Log("db implementation:", testrepos.DBImplementation())
+	db, rc := testrepos.New(t)
+	repoContainer = rc
 
-		recents = recentsqlcommon.New(db)
-		watcher = foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
-			PollInterval:   time.Second,
-			MaxSyncEntries: 10000,
-		}, db)
+	// recents, watcher and searcher are still the SQLite-dialect
+	// implementations on both arms. That is deliberate and important: this
+	// task only makes the fixture dispatch on -test.db, while the dialect pair
+	// for each of the three is picked per backend in new.go (Task 15). Until
+	// then a -test.db=postgres run through this harness emits SQLite syntax
+	// (the X'..' blob literal) and fails inside APPEND and STATUS. Do not
+	// "fix" the mismatch here; it is Task 15's.
+	recents = recentsqlcommon.New(db)
+	watcher = foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
+		PollInterval:   time.Second,
+		MaxSyncEntries: 10000,
+	}, db)
 
-		searcher = scan.New(scan.Cfg{
-			BatchSize: 100,
-		}, metaonlysqlite.New(db, metaonlysqlite.Cfg{
-			MaxResults: 1000,
-		}), rc.Message(), blobStore)
-	} else {
-		t.Fatal("Unknown DB implementation:", dbImpl)
-	}
+	searcher = scan.New(scan.Cfg{
+		BatchSize: 100,
+	}, metaonlysqlite.New(db, metaonlysqlite.Cfg{
+		MaxResults: 1000,
+	}), rc.Message(), blobStore)
 
 	s := &Server{}
 	s.T = t
