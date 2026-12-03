@@ -8,6 +8,7 @@ import (
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
+	changelogcore "github.com/foxcpp/maddy-storage/internal/domain/changelog/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
@@ -68,7 +69,7 @@ func (r repo) changes(ctx context.Context, idCol j.ColumnBlob, id uuid.UUID, atG
 
 	entries := make([]changelog.Entry, len(dtos))
 	for i := range dtos {
-		e, err := asModel(&dtos[i])
+		e, err := changelogcore.AsModel(&dtos[i])
 		if err != nil {
 			return nil, storeerrors.InternalError{Reason: err}
 		}
@@ -123,7 +124,7 @@ func (r repo) Create(ctx context.Context, entries ...changelog.Entry) error {
 
 	dtos := make([]model.ChangelogEntries, len(entries))
 	for i := range entries {
-		dto, err := asDTO(&entries[i])
+		dto, err := changelogcore.AsDTO(&entries[i])
 		if err != nil {
 			return storeerrors.InternalError{Reason: err}
 		}

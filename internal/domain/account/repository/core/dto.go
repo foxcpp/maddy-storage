@@ -1,4 +1,4 @@
-package accountsql
+package accountcore
 
 import (
 	"fmt"
@@ -9,7 +9,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 )
 
-func asDTO(m *account.Account) (*model.Accounts, error) {
+func AsDTO(m *account.Account) (*model.Accounts, error) {
 	// The namespace column is NOT NULL and has no readers left, but the
 	// schema keeps it, so writes put an empty object there.
 	return &model.Accounts{
@@ -21,7 +21,7 @@ func asDTO(m *account.Account) (*model.Accounts, error) {
 	}, nil
 }
 
-func asModel(dto *model.Accounts) (*account.Account, error) {
+func AsModel(dto *model.Accounts) (*account.Account, error) {
 	acct := &account.Account{
 		Name:      dto.Name,
 		CreatedAt: time.UnixMilli(dto.CreatedAt),

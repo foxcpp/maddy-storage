@@ -1,4 +1,4 @@
-package changelogsqlite
+package changelogcore
 
 import (
 	"fmt"
@@ -7,12 +7,11 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/goccy/go-json"
 )
 
-func asDTO(ent *changelog.Entry) (*model.ChangelogEntries, error) {
+func AsDTO(ent *changelog.Entry) (*model.ChangelogEntries, error) {
 	md := ent.Metadata
 	if md == nil {
 		md = metadata.New()
@@ -45,14 +44,14 @@ func asDTO(ent *changelog.Entry) (*model.ChangelogEntries, error) {
 		At:        ent.At.UnixMilli(),
 		Type:      string(ent.Type),
 		AccountID: ent.AccountID[:],
-		FolderID:  sqlite.OptUUID(ent.FolderID),
-		MessageID: sqlite.OptUUID(ent.MessageID),
+		FolderID:  optUUID(ent.FolderID),
+		MessageID: optUUID(ent.MessageID),
 		Meta:      meta,
 		Data:      data,
 	}, nil
 }
 
-func asModel(dto *model.ChangelogEntries) (*changelog.Entry, error) {
+func AsModel(dto *model.ChangelogEntries) (*changelog.Entry, error) {
 	ent := &changelog.Entry{
 		At:       time.UnixMilli(dto.At),
 		Type:     changelog.Type(dto.Type),
@@ -60,16 +59,16 @@ func asModel(dto *model.ChangelogEntries) (*changelog.Entry, error) {
 	}
 
 	var err error
-	if ent.AccountID, err = sqlite.UUIDFromBlob(dto.AccountID); err != nil {
+	if ent.AccountID, err = uuidFromBlob(dto.AccountID); err != nil {
 		return nil, err
 	}
 	if dto.FolderID != nil {
-		if ent.FolderID, err = sqlite.UUIDFromBlob(*dto.FolderID); err != nil {
+		if ent.FolderID, err = uuidFromBlob(*dto.FolderID); err != nil {
 			return nil, err
 		}
 	}
 	if dto.MessageID != nil {
-		if ent.MessageID, err = sqlite.UUIDFromBlob(*dto.MessageID); err != nil {
+		if ent.MessageID, err = uuidFromBlob(*dto.MessageID); err != nil {
 			return nil, err
 		}
 	}

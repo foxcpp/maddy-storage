@@ -8,6 +8,7 @@ import (
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
+	accountcore "github.com/foxcpp/maddy-storage/internal/domain/account/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
@@ -25,17 +26,6 @@ func New(db sqlcommon.Tx) account.Repo {
 	return repo{executor: db}
 }
 
-func orderKey(o account.Order) j.OrderByClause {
-	switch o {
-	case account.OrderID:
-		return table.Accounts.ID.ASC()
-	case account.OrderName:
-		return table.Accounts.Name.ASC()
-	default:
-		panic("unknown order key")
-	}
-}
-
 func (r repo) GetAll(ctx context.Context, createdAtGt time.Time, order account.Order) ([]account.Account, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/account.repository.sqlite.GetAll").End()
 
@@ -44,14 +34,14 @@ func (r repo) GetAll(ctx context.Context, createdAtGt time.Time, order account.O
 	stmt := j.SELECT(table.Accounts.AllColumns).
 		FROM(table.Accounts).
 		WHERE(table.Accounts.CreatedAt.GT(j.Int64(createdAtGt.UnixMilli()))).
-		ORDER_BY(orderKey(order))
+		ORDER_BY(accountcore.OrderKey(order))
 	if err := r.executor.Query(ctx, stmt, &dtos); err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
 	}
 
 	models := make([]account.Account, len(dtos))
 	for i, d := range dtos {
-		dto, err := asModel(&d)
+		dto, err := accountcore.AsModel(&d)
 		if err != nil {
 			return nil, storeerrors.InternalError{Reason: err}
 		}
@@ -77,7 +67,7 @@ func (r repo) GetByID(ctx context.Context, id uuid.UUID) (*account.Account, erro
 		return nil, storeerrors.InternalError{Reason: err}
 	}
 
-	m, err := asModel(&dto)
+	m, err := accountcore.AsModel(&dto)
 	if err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
 	}
@@ -101,7 +91,7 @@ func (r repo) GetByName(ctx context.Context, name string) (*account.Account, err
 		return nil, storeerrors.InternalError{Reason: err}
 	}
 
-	m, err := asModel(&dto)
+	m, err := accountcore.AsModel(&dto)
 	if err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
 	}
@@ -112,7 +102,7 @@ func (r repo) GetByName(ctx context.Context, name string) (*account.Account, err
 func (r repo) Create(ctx context.Context, acct *account.Account) error {
 	defer trace.StartRegion(ctx, "maddy-storage/account.repository.sqlite.Create").End()
 
-	dto, err := asDTO(acct)
+	dto, err := accountcore.AsDTO(acct)
 	if err != nil {
 		return storeerrors.InternalError{Reason: err}
 	}
