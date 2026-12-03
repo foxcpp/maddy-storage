@@ -196,6 +196,7 @@ CREATE TABLE message_parts (
 CREATE TABLE messages_external_id_counters (
     external_id TEXT NOT NULL PRIMARY KEY,
     copies INTEGER NOT NULL DEFAULT 1,
+    pending_since INTEGER DEFAULT NULL,
 
     CHECK(copies >= 0)
 ) STRICT, WITHOUT ROWID;
@@ -242,7 +243,8 @@ CREATE TRIGGER messages_external_id_counters_dec
     FOR EACH ROW WHEN OLD.external_blob_id IS NOT NULL
 BEGIN
     UPDATE messages_external_id_counters
-    SET copies = copies - 1
+    SET copies = copies - 1,
+        pending_since = CASE WHEN copies - 1 = 0 THEN unixepoch('now') END
     WHERE external_id = OLD.external_blob_id;
 END;
 -- +goose StatementEnd
