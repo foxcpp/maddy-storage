@@ -344,13 +344,20 @@ func warmPool(t *testing.T, f *fixture, n int) {
 	}
 }
 
-// TestConcurrentTryAddUsageSums checks that two concurrent increments both
-// survive.
+// concurrencyGoroutines is deliberately well above two. Two callers do not
+// reliably overlap: at low counts the goroutines are serialised either by
+// connection establishment or by the speculative insertion that the
+// ON CONFLICT DO NOTHING row materialisation takes, so a two-goroutine test
+// passes even with the row lock removed. Eight proved to fail deterministically
+// without the lock and to stay green with it.
+const concurrencyGoroutines = 8
+
+// TestConcurrentTryAddUsageSums checks that every concurrent increment survives.
 //
 // The SQLite arm of this test always passes for a reason unrelated to the SQLite
 // code's concurrency safety: testrepos.Sqlite uses sqlite.NewMemory, which calls
-// db.SetMaxOpenConns(1). Both goroutines are therefore serialised by the
-// connection pool before either reaches the database, so the read-then-write in
+// db.SetMaxOpenConns(1). All goroutines are therefore serialised by the
+// connection pool before any reaches the database, so the read-then-write in
 // quotasqlite.TryAddUsage is never actually interleaved. Read the SQLite green
 // as "no regression", never as a correctness guarantee. The armour this test
 // exercises is the PostgreSQL row lock, and only -test.db=postgres can fail it.
@@ -358,10 +365,19 @@ func TestConcurrentTryAddUsageSums(t *testing.T) {
 	f := newFixture(t) // the account has no usage row yet: the widest window
 	eff := quota.EffectiveQuota{}
 
-	warmPool(t, f, 2)
+	// Materialise the row first. Without it every caller fights the same
+	// INSERT ... ON CONFLICT DO NOTHING, which serialises them on speculative
+	// insertion before the usage row is ever read, hiding the lost update the
+	// lock exists to prevent. First-use serialisation is covered by
+	// TestConcurrentAtLimitAdmitsExactlyOne, which starts from a clean account.
+	admitted, err := f.repo.TryAddUsage(f.ctx, f.acct.ID, quota.UsageDelta{}, eff)
+	require.NoError(t, err)
+	require.True(t, admitted)
 
-	results := make([]bool, 2)
-	errs := make([]error, 2)
+	warmPool(t, f, concurrencyGoroutines)
+
+	results := make([]bool, concurrencyGoroutines)
+	errs := make([]error, concurrencyGoroutines)
 	var wg sync.WaitGroup
 	for i := range results {
 		wg.Add(1)
@@ -373,43 +389,51 @@ func TestConcurrentTryAddUsageSums(t *testing.T) {
 	}
 	wg.Wait()
 
-	require.NoError(t, errs[0])
-	require.NoError(t, errs[1])
-	require.True(t, results[0])
-	require.True(t, results[1])
+	for i := range results {
+		require.NoError(t, errs[i])
+		require.True(t, results[i], "an unlimited quota must admit every increment")
+	}
 
 	u, err := f.repo.GetUsage(f.ctx, f.acct.ID)
 	require.NoError(t, err)
-	require.Equal(t, uint32(2), u.MessagesCount, "both increments must survive")
-	require.Equal(t, uint64(200), u.StorageBytes, "both increments must survive")
+	require.Equal(t, uint32(concurrencyGoroutines), u.MessagesCount,
+		"every increment must survive; a lost update leaves fewer")
+	require.Equal(t, uint64(100*concurrencyGoroutines), u.StorageBytes,
+		"every increment must survive; a lost update leaves fewer")
 }
 
 func TestConcurrentAtLimitAdmitsExactlyOne(t *testing.T) {
-	f := newFixture(t)
+	f := newFixture(t) // no usage row: also covers concurrent first use
 	eff := quota.EffectiveQuota{MaxMessagesCount: 1}
 
-	warmPool(t, f, 2)
+	warmPool(t, f, concurrencyGoroutines)
 
-	admitted := make([]bool, 2)
+	admitted := make([]bool, concurrencyGoroutines)
+	errs := make([]error, concurrencyGoroutines)
 	var wg sync.WaitGroup
 	for i := range admitted {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			var err error
-			admitted[i], err = f.repo.TryAddUsage(f.ctx, f.acct.ID,
+			admitted[i], errs[i] = f.repo.TryAddUsage(f.ctx, f.acct.ID,
 				quota.UsageDelta{MessagesCount: 1}, eff)
-			require.NoError(t, err)
 		}(i)
 	}
 	wg.Wait()
 
-	require.NotEqual(t, admitted[0], admitted[1], "exactly one must be admitted")
+	n := 0
+	for i, ok := range admitted {
+		require.NoError(t, errs[i])
+		if ok {
+			n++
+		}
+	}
+	require.Equal(t, 1, n, "a one-message limit must admit exactly one caller")
 
 	u, err := f.repo.GetUsage(f.ctx, f.acct.ID)
 	require.NoError(t, err)
 	require.Equal(t, uint32(1), u.MessagesCount,
-		"a lost update would leave the usage below the single admitted increment")
+		"the usage must equal the single admitted increment, never more")
 }
 
 // TestTryAddUsageExactlyAtLimitIsAllowed pins the boundary rule that
