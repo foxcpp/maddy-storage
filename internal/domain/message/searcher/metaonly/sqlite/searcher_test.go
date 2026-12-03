@@ -8,17 +8,17 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
-	accountsql "github.com/foxcpp/maddy-storage/internal/domain/account/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
-	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
-	messagesqlite "github.com/foxcpp/maddy-storage/internal/domain/message/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	metaonlypostgres "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/postgres"
 	searchersql "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
+	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -28,7 +28,8 @@ var base = time.Date(2024, 3, 10, 12, 0, 0, 0, time.UTC)
 type fixture struct {
 	t        *testing.T
 	ctx      context.Context
-	db       sqlite.DB
+	db       sqlcommon.DB
+	rc       repos.Container
 	s        searcher.Searcher
 	folders  folder.Repo
 	messages message.Repo
@@ -37,23 +38,27 @@ type fixture struct {
 	other    uuid.UUID
 }
 
+// newSearcher builds the metaonly searcher for the backend selected by
+// -test.db, so this one suite exercises both kernels.
+func newSearcher(db sqlcommon.DB, cfg searchersql.Cfg) searcher.Searcher {
+	if testrepos.DBImplementation() == "postgres" {
+		return metaonlypostgres.New(db, metaonlypostgres.Cfg{MaxResults: cfg.MaxResults})
+	}
+	return searchersql.New(db, cfg)
+}
+
 func newFixture(t *testing.T, cfg searchersql.Cfg) *fixture {
 	t.Helper()
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
-	db, err := sqlite.NewMemory(sqlite.Cfg{
-		SlowLogThreshold: time.Second,
-		MigrateOnOpen:    true,
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	db, rc := testrepos.New(t)
 
 	f := &fixture{
-		t: t, ctx: ctx, db: db,
-		s:        searchersql.New(db, cfg),
-		folders:  foldersqlite.New(db),
-		messages: messagesqlite.New(db),
+		t: t, ctx: ctx, db: db, rc: rc,
+		s:        newSearcher(db, cfg),
+		folders:  rc.Folder(),
+		messages: rc.Message(),
 	}
 	f.acct = f.newAccount("test")
 	f.inbox = f.mkFolder(f.acct, "inbox")
@@ -67,7 +72,7 @@ func (f *fixture) newAccount(name string) *account.Account {
 
 	acct, err := account.NewAccount(name)
 	require.NoError(f.t, err)
-	require.NoError(f.t, accountsql.New(f.db).Create(f.ctx, acct))
+	require.NoError(f.t, f.rc.Account().Create(f.ctx, acct))
 
 	return acct
 }

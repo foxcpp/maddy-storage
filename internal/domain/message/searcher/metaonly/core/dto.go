@@ -1,16 +1,16 @@
-package searchersqlite
+package metaonlycore
 
 import (
 	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	foldercore "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 )
 
-// foundRow is a single row of the "return all" query. Fields are matched
-// to the projections by the "found_row.<field>" aliases.
-type foundRow struct {
+// FoundRow is a single row of the "return all" query. Fields are matched to
+// the projections by the "found_row.<field>" aliases.
+type FoundRow struct {
 	FolderID  []byte
 	MessageID []byte
 	UID       uint32
@@ -21,12 +21,13 @@ type foundRow struct {
 	DeletedAt *int64
 }
 
-func (r *foundRow) asModel() (searcher.FoundMsg, error) {
-	folderID, err := sqlite.UUIDFromBlob(r.FolderID)
+// AsModel converts a row of the "return all" query into a searcher.FoundMsg.
+func (r *FoundRow) AsModel() (searcher.FoundMsg, error) {
+	folderID, err := foldercore.UUIDFromBlob(r.FolderID)
 	if err != nil {
 		return searcher.FoundMsg{}, err
 	}
-	msgID, err := sqlite.UUIDFromBlob(r.MessageID)
+	msgID, err := foldercore.UUIDFromBlob(r.MessageID)
 	if err != nil {
 		return searcher.FoundMsg{}, err
 	}
@@ -46,9 +47,9 @@ func (r *foundRow) asModel() (searcher.FoundMsg, error) {
 	return m, nil
 }
 
-// aggregatedRow is a single row of the aggregating query. Fields are matched
+// AggregatedRow is a single row of the aggregating query. Fields are matched
 // to the projections by the "aggregated_row.<field>" aliases.
-type aggregatedRow struct {
+type AggregatedRow struct {
 	FolderID  []byte
 	MinUID    uint32
 	MaxUID    uint32
@@ -59,7 +60,8 @@ type aggregatedRow struct {
 	TotalSize int64
 }
 
-func (r *aggregatedRow) asModel() searcher.SearchResult {
+// AsModel converts a row of the aggregating query into a search result.
+func (r *AggregatedRow) AsModel() searcher.SearchResult {
 	return searcher.SearchResult{
 		Count:     r.Count,
 		MinUID:    r.MinUID,

@@ -3,15 +3,12 @@ package searchersqlite
 import (
 	"context"
 	"runtime/trace"
-	"slices"
-	"strings"
-	"time"
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
-	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
-	"github.com/foxcpp/maddy-storage/internal/domain/folder/repository/core"
+	foldercore "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	metaonlycore "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
@@ -31,27 +28,6 @@ type Searcher struct {
 	executor sqlcommon.Tx
 }
 
-var (
-	// sentDate is the parsed envelope date, falling back to received_at when the
-	// envelope carried no usable date.
-	//
-	// The envelope_date column stores a zero date verbatim (the sent-date sort
-	// needs to order it first, exactly as the JSON text did), so filters must
-	// explicitly discard it here. Binding the sentinel as a parameter keeps the
-	// comparison in jet's timestamp representation instead of relying on how
-	// SQLite happens to render year 1.
-	sentDate = j.TimestampExp(j.COALESCE(
-		j.NULLIF(table.Messages.EnvelopeDate, zeroTimestamp),
-		table.Messages.ReceivedAt,
-	))
-)
-
-// zeroTimestamp is time.Time{} as written by the repository, used to recognise
-// an unparsed envelope date.
-var zeroTimestamp = func() j.TimestampExpression {
-	return sqlite.Timestamp(time.Time{})
-}()
-
 func New(db sqlcommon.DB, cfg Cfg) *Searcher {
 	return &Searcher{
 		cfg:      cfg,
@@ -60,17 +36,38 @@ func New(db sqlcommon.DB, cfg Cfg) *Searcher {
 	}
 }
 
-// andExpression joins conditions, returns nil if there are none.
-func andExpression(conds []j.BoolExpression) j.BoolExpression {
-	if len(conds) == 0 {
-		return nil
+// sqliteColumns fills the dialect-neutral column struct from the generated
+// tables. It is the only place in this package that names the search tables.
+func sqliteColumns() metaonlycore.Columns {
+	return metaonlycore.Columns{
+		Entries: foldercore.EntryColumns{
+			FolderID:        table.FolderEntries.FolderID,
+			MessageID:       table.FolderEntries.MessageID,
+			UID:             table.FolderEntries.UID,
+			ModSeq:          table.FolderEntries.Modseq,
+			CreatedAtModSeq: table.FolderEntries.CreatedAtModseq,
+			DeletedAtModSeq: table.FolderEntries.DeletedAtModseq,
+		},
+		EnvelopeDate:   table.Messages.EnvelopeDate,
+		ReceivedAt:     table.Messages.ReceivedAt,
+		UpdatedAt:      table.Messages.UpdatedAt,
+		TotalSize:      table.Messages.TotalSize,
+		MsgModseq:      table.Messages.Modseq,
+		Flag:           table.MessageFlags.Flag,
+		FlagMessageID:  table.MessageFlags.MessageID,
+		EntryMessageID: table.FolderEntries.MessageID,
+		FromAddr:       table.Messages.FromAddr,
+		FromName:       table.Messages.FromName,
+		ToAddr:         table.Messages.ToAddr,
+		ToName:         table.Messages.ToName,
+		CcAddr:         table.Messages.CcAddr,
 	}
+}
 
-	res := conds[0]
-	for _, c := range conds[1:] {
-		res = res.AND(c)
-	}
-	return res
+// joinConds translates the condition to the list of ANDed expressions, seq is
+// the sequence number column of the query (nil if not joined).
+func joinConds(ctx context.Context, filter *searcher.Cond, seq j.ColumnInteger) []j.BoolExpression {
+	return metaonlycore.JoinConds(ctx, filter, sqliteColumns(), seq, searcherKernel{})
 }
 
 // visibleAt limits entries to the ones existing at the account state
@@ -118,276 +115,6 @@ func seqNums(at *folder.ModSeqState, folders []uuid.UUID, maxUID uint32) (sub j.
 	return sub, e.FolderID.From(sub), e.UID.From(sub), j.IntegerColumn("seq").From(sub)
 }
 
-// condMaxUID returns the highest UID the condition can match, or 0 when it does
-// not limit UIDs. Ranges expressed in sequence numbers are ignored: their
-// values are positions, not UIDs, and using them as a UID bound would drop rows.
-func condMaxUID(cond *searcher.Cond) uint32 {
-	var res uint32
-	for _, rang := range cond.NumericIDs {
-		if rangMaxUID := rang.MaxUID(); res == 0 || rangMaxUID > res {
-			res = rangMaxUID
-		}
-	}
-	return res
-}
-
-// rangeConds returns nil if the range does not limit anything.
-func rangeConds(rang folder.Range, seq j.ColumnInteger) j.BoolExpression {
-	col := table.FolderEntries.UID
-	if rang.SeqNum {
-		col = seq
-	}
-
-	var conds []j.BoolExpression
-	if len(rang.Values) != 0 {
-		conds = append(conds, col.IN(sqlite.IntValues(rang.Values)...))
-	}
-	for _, inter := range rang.Intervals {
-		conds = append(conds, col.BETWEEN(j.Int(int64(inter.Since)), j.Int(int64(inter.Until))))
-	}
-
-	switch {
-	case len(conds) == 0 && rang.Values != nil:
-		// Explicitly empty set matches nothing. Do not rely on "IN (NULL)"
-		// here as it is NULL (not false) and so survives no negation.
-		return j.Bool(false)
-	case len(conds) == 0:
-		return nil
-	}
-
-	cond := conds[0]
-	for _, c := range conds[1:] {
-		cond = cond.OR(c)
-	}
-	return cond
-}
-
-func flagsInCond(flags []string) j.BoolExpression {
-	lower := make([]j.Expression, len(flags))
-	for i, f := range flags {
-		lower[i] = j.String(strings.ToLower(f))
-	}
-	return j.LOWER(table.MessageFlags.Flag).IN(lower...)
-}
-
-// hasAllFlags matches entries whose message carries every one of flags.
-//
-// The subquery is correlated on folder_entries.message_id rather than
-// messages.id: the column values are equal for any row that survives the
-// messages join, but using the folder_entries column keeps the subquery
-// answerable when messages is not joined at all.
-func hasAllFlags(flags []string) j.BoolExpression {
-	return j.EXISTS(
-		j.SELECT(j.Int(1)).
-			FROM(table.MessageFlags).
-			WHERE(table.MessageFlags.MessageID.EQ(table.FolderEntries.MessageID).
-				AND(flagsInCond(flags))).
-			GROUP_BY(table.MessageFlags.MessageID).
-			HAVING(j.COUNT(j.STAR).EQ(j.Int(int64(len(flags))))),
-	)
-}
-
-func hasAnyFlag(flags []string) j.BoolExpression {
-	return j.EXISTS(
-		j.SELECT(j.Int(1)).
-			FROM(table.MessageFlags).
-			WHERE(table.MessageFlags.MessageID.EQ(table.FolderEntries.MessageID).
-				AND(flagsInCond(flags))),
-	)
-}
-
-// joinConds translates the condition to the list of ANDed expressions, seq is the
-// sequence number column of the query (nil if not joined).
-func joinConds(ctx context.Context, filter *searcher.Cond, seqNumColumn j.ColumnInteger) []j.BoolExpression {
-	if filter == nil {
-		return nil
-	}
-
-	var res []j.BoolExpression
-
-	if filter.FolderIDs != nil {
-		if len(filter.FolderIDs) == 0 {
-			res = append(res, j.Bool(false))
-		} else {
-			res = append(res, table.FolderEntries.FolderID.IN(sqlite.ULIDList(filter.FolderIDs)...))
-		}
-	}
-
-	for _, rang := range filter.NumericIDs {
-		if c := rangeConds(rang, seqNumColumn); c != nil {
-			res = append(res, c)
-		}
-	}
-
-	if filter.SentDateOnly {
-		// Compare whole days by taking the date part of the stored value
-		// verbatim, the same way the JSON text was sliced before the envelope
-		// was denormalized. DATE() must not be used here: it converts to UTC,
-		// so a message sent at 2007-03-26T00:00:00+03:00 would compare as
-		// 2007-03-25 and land in the wrong day across every timezone boundary
-		// (which is exactly what SENTSINCE/SENTBEFORE in a non-UTC zone test).
-		if !filter.SentAfter.IsZero() {
-			res = append(res,
-				j.StringExp(j.Func("substr", sentDate, j.Int(1), j.Int(10))).
-					GT_EQ(j.StringExp(j.Func("substr", sqlite.Timestamp(filter.SentAfter), j.Int(1), j.Int(10)))),
-			)
-		}
-		if !filter.SentBefore.IsZero() {
-			res = append(res,
-				j.StringExp(j.Func("substr", sentDate, j.Int(1), j.Int(10))).
-					LT(j.StringExp(j.Func("substr", sqlite.Timestamp(filter.SentBefore), j.Int(1), j.Int(10)))),
-			)
-		}
-	} else {
-		if !filter.SentAfter.IsZero() {
-			res = append(res,
-				j.IntExp(j.Func("unixepoch", sentDate)).
-					GT(j.IntExp(j.Func("unixepoch", sqlite.Timestamp(filter.SentAfter)))),
-			)
-		}
-		if !filter.SentBefore.IsZero() {
-			res = append(res,
-				j.IntExp(j.Func("unixepoch", sentDate)).
-					LT(j.IntExp(j.Func("unixepoch", sqlite.Timestamp(filter.SentBefore)))),
-			)
-		}
-	}
-
-	if filter.ReceivedDateOnly {
-		// Same reasoning as the sent-date branch above: RECEIVEDON/SINCE/BEFORE
-		// disregard the timezone, so the calendar date must be read verbatim.
-		// received_at keeps the offset the client appended with, and DATE()
-		// would shift it across the day boundary in any non-UTC zone.
-		if !filter.ReceivedAfter.IsZero() {
-			res = append(res,
-				j.StringExp(j.Func("substr", table.Messages.ReceivedAt, j.Int(1), j.Int(10))).
-					GT_EQ(j.StringExp(j.Func("substr", sqlite.Timestamp(filter.ReceivedAfter), j.Int(1), j.Int(10)))),
-			)
-		}
-		if !filter.ReceivedBefore.IsZero() {
-			res = append(res,
-				j.StringExp(j.Func("substr", table.Messages.ReceivedAt, j.Int(1), j.Int(10))).
-					LT(j.StringExp(j.Func("substr", sqlite.Timestamp(filter.ReceivedBefore), j.Int(1), j.Int(10)))),
-			)
-		}
-	} else {
-		if !filter.ReceivedAfter.IsZero() {
-			res = append(res, table.Messages.ReceivedAt.GT(sqlite.Timestamp(filter.ReceivedAfter)))
-		}
-		if !filter.ReceivedBefore.IsZero() {
-			res = append(res, table.Messages.ReceivedAt.LT(sqlite.Timestamp(filter.ReceivedBefore)))
-		}
-	}
-
-	if !filter.UpdatedGt.IsZero() {
-		res = append(res, table.Messages.UpdatedAt.GT(j.Int64(filter.UpdatedGt.UnixMilli())))
-	}
-	if !filter.UpdatedLt.IsZero() {
-		res = append(res, table.Messages.UpdatedAt.LT(j.Int64(filter.UpdatedLt.UnixMilli())))
-	}
-	if filter.SizeGt != 0 {
-		res = append(res, table.Messages.TotalSize.GT(j.Int(int64(filter.SizeGt))))
-	}
-	if filter.SizeLt != 0 {
-		res = append(res, table.Messages.TotalSize.LT(j.Int(int64(filter.SizeLt))))
-	}
-	if filter.ModSeqGte != 0 {
-		res = append(res, j.IntExp(j.Func("max", table.FolderEntries.Modseq, table.Messages.Modseq)).
-			GT_EQ(j.Int(int64(filter.ModSeqGte))))
-	}
-
-	if filter.Flag != nil {
-		hasRecent, otherFlags := recent.FilterRecentFlag(filter.Flag)
-		if len(otherFlags) > 0 {
-			res = append(res, hasAllFlags(otherFlags))
-		}
-		if hasRecent {
-			uids := recentUIDs(ctx)
-			if len(uids) != 0 {
-				res = append(res, table.FolderEntries.UID.IN(sqlite.IntValues(uids)...))
-			} else {
-				// No recent messages, so condition is always false.
-				res = append(res, j.Bool(false))
-			}
-		}
-	}
-	if filter.NoFlag != nil {
-		hasRecent, otherFlags := recent.FilterRecentFlag(filter.NoFlag)
-		if len(otherFlags) > 0 {
-			res = append(res, j.NOT(hasAnyFlag(otherFlags)))
-		}
-		if hasRecent {
-			if uids := recentUIDs(ctx); len(uids) != 0 {
-				res = append(res, table.FolderEntries.UID.NOT_IN(sqlite.IntValues(uids)...))
-			}
-		}
-	}
-
-	for _, not := range filter.Not {
-		// XXX: NOT of a condition that does not limit anything is ignored, it
-		// should match nothing instead.
-		if c := andExpression(joinConds(ctx, not, seqNumColumn)); c != nil {
-			res = append(res, j.NOT(c))
-		}
-	}
-
-	for _, or := range filter.Or {
-		a, b := andExpression(joinConds(ctx, or[0], seqNumColumn)), andExpression(joinConds(ctx, or[1], seqNumColumn))
-		// An operand that does not limit anything matches everything, so does
-		// the OR.
-		if a != nil && b != nil {
-			res = append(res, a.OR(b))
-		}
-	}
-
-	return res
-}
-
-func recentUIDs(ctx context.Context) []int {
-	set, ok := recent.SetFromContext(ctx)
-	if !ok || set.Empty() {
-		return nil
-	}
-	return set.AsIMAPUIDList()
-}
-
-// aggregateNeedsMessages reports whether the aggregated query reads any
-// messages column in its projections.
-func aggregateNeedsMessages(cond *searcher.Cond, opts searcher.Opts) bool {
-	if opts.ReturnModSeq || opts.ReturnTotalSize {
-		return true
-	}
-	return condNeedsMessages(cond)
-}
-
-// condNeedsMessages reports whether evaluating the condition reads a messages
-// column. Flag subqueries are correlated on folder_entries.message_id, which
-// is a folder_entries column, so they do not count.
-func condNeedsMessages(cond *searcher.Cond) bool {
-	if cond == nil {
-		return false
-	}
-
-	if !cond.SentAfter.IsZero() || !cond.SentBefore.IsZero() ||
-		!cond.ReceivedAfter.IsZero() || !cond.ReceivedBefore.IsZero() ||
-		!cond.UpdatedGt.IsZero() || !cond.UpdatedLt.IsZero() ||
-		cond.SizeGt != 0 || cond.SizeLt != 0 ||
-		cond.ModSeqGte != 0 {
-		return true
-	}
-
-	if slices.ContainsFunc(cond.Not, condNeedsMessages) {
-		return true
-	}
-	for _, or := range cond.Or {
-		if slices.ContainsFunc(or, condNeedsMessages) {
-			return true
-		}
-	}
-
-	return false
-}
-
 // query is the part shared by all searches: entries joined with their messages
 // and folders, limited to the account and visible at the requested state.
 //
@@ -421,7 +148,7 @@ func newQuery(ctx context.Context, accountID uuid.UUID, cond *searcher.Cond, opt
 
 	switch {
 	case cond.NeedsSeqNum() || opts.ReturnSeqNums:
-		sub, subFolder, subUID, subSeq := seqNums(opts.At, cond.FolderIDs, condMaxUID(cond))
+		sub, subFolder, subUID, subSeq := seqNums(opts.At, cond.FolderIDs, metaonlycore.CondMaxUID(cond))
 		q.from = q.from.INNER_JOIN(sub, subUID.EQ(e.UID).AND(subFolder.EQ(e.FolderID)))
 		q.seq = subSeq
 	case opts.At != nil:
@@ -502,7 +229,7 @@ func (s *Searcher) resolveBoundaryModSeqs(
 	q := newQuery(ctx, accountID, &scopeCond, opts, true)
 	stmt := j.SELECT(
 		e.UID.AS("boundary_row.uid"),
-		j.Func("max", e.Modseq, table.Messages.Modseq).AS("boundary_row.mod_seq"),
+		searcherKernel{}.Greatest(e.Modseq, table.Messages.Modseq).AS("boundary_row.mod_seq"),
 	).
 		FROM(q.from).
 		WHERE(q.where.AND(e.UID.IN(sqlite.IntValues(uids)...)))
@@ -532,7 +259,7 @@ func (s *Searcher) searchAggregated(ctx context.Context, accountID uuid.UUID, co
 	if opts.GroupByFolder {
 		proj = append(proj, e.FolderID.AS(alias+"folder_id"))
 	}
-	q := newQuery(ctx, accountID, cond, opts, aggregateNeedsMessages(cond, opts))
+	q := newQuery(ctx, accountID, cond, opts, metaonlycore.AggregateNeedsMessages(cond, opts))
 	if opts.ReturnMinUID {
 		proj = append(proj, j.MIN(e.UID).AS(alias+"min_uid"))
 		if opts.ReturnSeqNums {
@@ -549,7 +276,7 @@ func (s *Searcher) searchAggregated(ctx context.Context, accountID uuid.UUID, co
 		proj = append(proj, j.COUNT(e.UID).AS(alias+"count"))
 	}
 	if opts.ReturnModSeq {
-		proj = append(proj, j.Func("max", j.MAX(e.Modseq), j.MAX(table.Messages.Modseq)).AS(alias+"max_mod_seq"))
+		proj = append(proj, searcherKernel{}.Greatest(j.MAX(e.Modseq), j.MAX(table.Messages.Modseq)).AS(alias+"max_mod_seq"))
 	}
 	if opts.ReturnTotalSize {
 		proj = append(proj, j.SUM(table.Messages.TotalSize).AS(alias+"total_size"))
@@ -564,18 +291,18 @@ func (s *Searcher) searchAggregated(ctx context.Context, accountID uuid.UUID, co
 		WHERE(q.where)
 
 	if !opts.GroupByFolder {
-		var found aggregatedRow
+		var found metaonlycore.AggregatedRow
 		if err := s.executor.Query(ctx, stmt, &found); err != nil {
 			return searcher.SearchResult{}, err
 		}
-		res := found.asModel()
+		res := found.AsModel()
 		if err := s.resolveBoundaryModSeqs(ctx, accountID, cond, cond.FolderIDs, opts, &res); err != nil {
 			return searcher.SearchResult{}, err
 		}
 		return res, nil
 	}
 
-	var found []aggregatedRow
+	var found []metaonlycore.AggregatedRow
 	if err := s.executor.Query(ctx, stmt.GROUP_BY(e.FolderID), &found); err != nil {
 		return searcher.SearchResult{}, err
 	}
@@ -601,8 +328,8 @@ func (s *Searcher) searchAggregated(ctx context.Context, accountID uuid.UUID, co
 	}
 
 	for i := range found {
-		d := found[i].asModel()
-		id, err := sqlite.UUIDFromBlob(found[i].FolderID)
+		d := found[i].AsModel()
+		id, err := foldercore.UUIDFromBlob(found[i].FolderID)
 		if err != nil {
 			return searcher.SearchResult{}, err
 		}
@@ -651,7 +378,7 @@ func (s *Searcher) searchAll(ctx context.Context, accountID uuid.UUID, cond *sea
 		e.FolderID.AS(alias + "folder_id"),
 		e.MessageID.AS(alias + "message_id"),
 		e.UID.AS(alias + "uid"),
-		j.Func("max", e.Modseq, table.Messages.Modseq).AS(alias + "modseq"),
+		searcherKernel{}.Greatest(e.Modseq, table.Messages.Modseq).AS(alias + "modseq"),
 		table.Messages.UpdatedAt.AS(alias + "updated_at"),
 		table.Messages.TotalSize.AS(alias + "total_size"),
 		e.DeletedAtModseq.AS(alias + "deleted_at"),
@@ -663,12 +390,12 @@ func (s *Searcher) searchAll(ctx context.Context, accountID uuid.UUID, cond *sea
 	stmt := j.SELECT(proj[0], proj[1:]...).
 		FROM(q.from).
 		WHERE(q.where).
-		ORDER_BY(orderClauses(opts.Sort)...)
+		ORDER_BY(metaonlycore.OrderClauses(opts.Sort, sqliteColumns())...)
 	if s.cfg.MaxResults != 0 {
 		stmt = stmt.LIMIT(int64(s.cfg.MaxResults))
 	}
 
-	var rows []foundRow
+	var rows []metaonlycore.FoundRow
 	if err := s.executor.Query(ctx, stmt, &rows); err != nil {
 		return searcher.SearchResult{}, err
 	}
@@ -677,7 +404,7 @@ func (s *Searcher) searchAll(ctx context.Context, accountID uuid.UUID, cond *sea
 		All: make([]searcher.FoundMsg, 0, len(rows)),
 	}
 	for i := range rows {
-		m, err := rows[i].asModel()
+		m, err := rows[i].AsModel()
 		if err != nil {
 			return searcher.SearchResult{}, err
 		}

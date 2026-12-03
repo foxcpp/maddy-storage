@@ -89,11 +89,21 @@ func NullInteger() ps.IntegerExpression {
 	return ps.CAST(ps.NULL).AS_BIGINT()
 }
 
-// Greatest is max(a, b) on SQLite and GREATEST(a, b) on PostgreSQL (design D6).
-// PostgreSQL has no two-argument max, and GREATEST returns the generic
-// jet.Expression, so the result is wrapped back into an integer expression.
-func Greatest(a, b ps.IntegerExpression) ps.IntegerExpression {
-	return ps.IntExp(ps.GREATEST(a, b))
+// Greatest is the two-argument scalar max. PostgreSQL spells it GREATEST and
+// it returns the bare jet.Expression, so every use site needs the IntExp
+// wrapper; naming the wrapper here keeps that from being forgotten.
+//
+// It is variadic over ps.Expression because the searcher's aggregate site
+// passes MAX(a)/MAX(b), and MAX returns the bare jet.Expression rather than an
+// IntegerExpression. Callers pass ready-made expressions and must not nest a
+// second IntExp around the result.
+func Greatest(values ...ps.Expression) ps.IntegerExpression {
+	if len(values) < 2 {
+		// GREATEST(a) is legal SQL but meaningless for a max of two columns;
+		// a one-argument call is a mistake at the call site.
+		panic("kernel: Greatest needs at least two values")
+	}
+	return ps.IntExp(ps.GREATEST(values[0], values[1:]...))
 }
 
 // FilteredAggregate renders "agg FILTER (WHERE cond)". Neither dialect's jet
