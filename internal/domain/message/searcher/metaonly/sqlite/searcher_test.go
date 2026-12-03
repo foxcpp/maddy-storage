@@ -760,6 +760,60 @@ func TestSearch_Sort(t *testing.T) {
 	}
 }
 
+// TestSearch_AbsentAndEmptyEnvelopeValuesStayDistinct pins the denormalized
+// envelope columns to json_extract's NULL-versus-value behaviour: a missing
+// address is NULL, an address holding "" is an empty string, and the two must
+// remain separate sort groups. Collapsing "" into NULL would merge them, which
+// the descending cases below detect: the empty value sorts with the values
+// while the absent one stays pinned to the front by NULLS FIRST.
+func TestSearch_AbsentAndEmptyEnvelopeValuesStayDistinct(t *testing.T) {
+	f := newFixture(t, searchersql.Cfg{})
+
+	emptyID := f.add(f.inbox, 1, from("", ""), to("", ""))
+	f.add(f.inbox, 2 /* no From/To at all: the columns are NULL */)
+	f.add(f.inbox, 3, from("Amy", "a@x"), to("Ann", "a@x"))
+
+	cases := []struct {
+		name string
+		keys []searcher.SortKey
+		want []uint32
+	}{
+		// uid 2 has no address (NULL, sorts first), uid 1 has "" (sorts before
+		// any non-empty value), uid 3 has a real address.
+		{"From", []searcher.SortKey{{Field: searcher.SortFrom}}, []uint32{2, 1, 3}},
+		// Descending flips the value order but NULLS FIRST keeps uid 2 in front.
+		// Had "" been stored as NULL, uid 1 would join that front group and this
+		// order would be [1, 2, 3].
+		{"FromReverse", []searcher.SortKey{{Field: searcher.SortFrom, Reverse: true}}, []uint32{2, 3, 1}},
+		{"DisplayFrom", []searcher.SortKey{{Field: searcher.SortDisplayFrom}}, []uint32{2, 1, 3}},
+		{"DisplayFromReverse", []searcher.SortKey{{Field: searcher.SortDisplayFrom, Reverse: true}}, []uint32{2, 3, 1}},
+		{"To", []searcher.SortKey{{Field: searcher.SortTo}}, []uint32{2, 1, 3}},
+		{"ToReverse", []searcher.SortKey{{Field: searcher.SortTo, Reverse: true}}, []uint32{2, 3, 1}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}, searcher.Opts{ReturnAll: true, Sort: c.keys})
+			got := make([]uint32, len(res.All))
+			for i, m := range res.All {
+				got[i] = m.UID
+			}
+			require.Equal(t, c.want, got)
+		})
+	}
+
+	t.Run("EmptyValueSurvivesRoundTrip", func(t *testing.T) {
+		msg, err := f.messages.GetByID(f.ctx, message.PartialMsgFull, emptyID)
+		require.NoError(t, err)
+		require.NotNil(t, msg.Content)
+		require.NotNil(t, msg.Content.Envelope)
+		require.Len(t, msg.Content.Envelope.From, 1)
+		require.NotNil(t, msg.Content.Envelope.From[0])
+
+		addr := msg.Content.Envelope.From[0].Address
+		require.Equal(t, "", addr, "an empty header value must be stored and returned as an empty value, not dropped")
+	})
+}
+
 func TestSearch_MaxResults(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{MaxResults: 2})
 
