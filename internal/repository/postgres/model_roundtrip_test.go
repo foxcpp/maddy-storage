@@ -1,4 +1,4 @@
-package jetdb
+package postgres_test
 
 import (
 	"testing"
@@ -10,6 +10,11 @@ import (
 
 // A compile-time assertion that the shared model matches the PostgreSQL column
 // types: a nullable envelope column and a non-nullable one, plus a []byte id.
+//
+// The PostgreSQL binding is generated with -skip-model and shares the sqlite
+// model package, which only works while every column keeps a type that maps to
+// the same Go type in both dialects: bytea rather than uuid, bigint rather than
+// boolean, timestamp without time zone rather than timestamptz.
 func TestModelShape(t *testing.T) {
 	m := model.Messages{
 		ID:              []byte{1},
