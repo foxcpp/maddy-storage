@@ -6,6 +6,12 @@ import (
 	"testing"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
+	// Blank import so this package's test binary registers the shared -test.db
+	// and -test.sqlite-file flags. testrepos is the single owner of those flags
+	// (see DBImplementation), and without it "go test ./internal/domain/quota/..."
+	// cannot be pointed at one backend as a whole, even though these particular
+	// tests are backend-independent.
+	_ "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/stretchr/testify/require"
 )
 

@@ -79,6 +79,16 @@ func NullBytea() ps.ByteaExpression {
 	return ps.ByteaExp(ps.NULL)
 }
 
+// NullInteger is a typed SQL NULL for a bigint column: CAST(NULL) AS bigint.
+//
+// The cast must name the column's real type. Every quota column is bigint, so
+// AS_INTEGER would produce a NULL of the wrong type, and a statement that mixes
+// it with bigint values (a COALESCE, a UNION, a comparison) would then be typed
+// by the integer arm rather than the column's own type.
+func NullInteger() ps.IntegerExpression {
+	return ps.CAST(ps.NULL).AS_BIGINT()
+}
+
 // Greatest is max(a, b) on SQLite and GREATEST(a, b) on PostgreSQL (design D6).
 // PostgreSQL has no two-argument max, and GREATEST returns the generic
 // jet.Expression, so the result is wrapped back into an integer expression.

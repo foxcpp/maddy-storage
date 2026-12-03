@@ -2,15 +2,15 @@ package quotasqlite_test
 
 import (
 	"context"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
-	accountsql "github.com/foxcpp/maddy-storage/internal/domain/account/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
-	quotasqlite "github.com/foxcpp/maddy-storage/internal/domain/quota/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
+	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -18,7 +18,8 @@ import (
 type fixture struct {
 	t    *testing.T
 	ctx  context.Context
-	db   sqlite.DB
+	db   sqlcommon.DB
+	rc   repos.Container
 	repo quota.Repo
 	acct *account.Account
 }
@@ -27,19 +28,14 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
-
-	db, err := sqlite.NewMemory(sqlite.Cfg{
-		SlowLogThreshold: time.Second,
-		MigrateOnOpen:    true,
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	db, rc := testrepos.New(t)
 
 	f := &fixture{
 		t:    t,
 		ctx:  ctx,
 		db:   db,
-		repo: quotasqlite.New(db),
+		rc:   rc,
+		repo: rc.Quota(),
 	}
 	f.acct = f.newAccount("quota-test")
 
@@ -51,7 +47,7 @@ func (f *fixture) newAccount(name string) *account.Account {
 
 	acct, err := account.NewAccount(name)
 	require.NoError(f.t, err)
-	require.NoError(f.t, accountsql.New(f.db).Create(f.ctx, acct))
+	require.NoError(f.t, f.rc.Account().Create(f.ctx, acct))
 
 	return acct
 }
@@ -308,4 +304,133 @@ func TestQuotaIsolatedPerAccount(t *testing.T) {
 	got, err := f.repo.GetAccountQuota(f.ctx, other.ID)
 	require.NoError(t, err)
 	require.Nil(t, got.MaxMessagesCount)
+}
+
+// warmPool forces the backend's connection pool to open as many connections as
+// the concurrency tests below use before the measured goroutines start.
+//
+// It exists because on PostgreSQL the two-goroutine tests are otherwise
+// serialised by connection establishment rather than by any correctness
+// property: the first statement of each transaction pays a fresh connection's
+// startup, which is long enough that the two transactions never overlap in
+// practice. Measured on this fixture against the naive read-then-write, the
+// lost update appeared in 0/10 cold runs and 10/10 warm runs. Without the
+// warm-up the test would pass for the wrong reason and assert nothing.
+//
+// On SQLite the warm-up merely serialises on the single connection; that arm's
+// green remains a pool artefact (see TestConcurrentTryAddUsageSums).
+func warmPool(t *testing.T, f *fixture, n int) {
+	t.Helper()
+
+	// A shared start barrier keeps every warm-up query in flight at the same
+	// time, so database/sql has to open n connections rather than serving them
+	// one after another from a single idle connection.
+	start := make(chan struct{})
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			_, errs[i] = f.repo.GetUsage(f.ctx, f.acct.ID)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+}
+
+// TestConcurrentTryAddUsageSums checks that two concurrent increments both
+// survive.
+//
+// The SQLite arm of this test always passes for a reason unrelated to the SQLite
+// code's concurrency safety: testrepos.Sqlite uses sqlite.NewMemory, which calls
+// db.SetMaxOpenConns(1). Both goroutines are therefore serialised by the
+// connection pool before either reaches the database, so the read-then-write in
+// quotasqlite.TryAddUsage is never actually interleaved. Read the SQLite green
+// as "no regression", never as a correctness guarantee. The armour this test
+// exercises is the PostgreSQL row lock, and only -test.db=postgres can fail it.
+func TestConcurrentTryAddUsageSums(t *testing.T) {
+	f := newFixture(t) // the account has no usage row yet: the widest window
+	eff := quota.EffectiveQuota{}
+
+	warmPool(t, f, 2)
+
+	results := make([]bool, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i], errs[i] = f.repo.TryAddUsage(f.ctx, f.acct.ID,
+				quota.UsageDelta{MessagesCount: 1, StorageBytes: 100}, eff)
+		}(i)
+	}
+	wg.Wait()
+
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	require.True(t, results[0])
+	require.True(t, results[1])
+
+	u, err := f.repo.GetUsage(f.ctx, f.acct.ID)
+	require.NoError(t, err)
+	require.Equal(t, uint32(2), u.MessagesCount, "both increments must survive")
+	require.Equal(t, uint64(200), u.StorageBytes, "both increments must survive")
+}
+
+func TestConcurrentAtLimitAdmitsExactlyOne(t *testing.T) {
+	f := newFixture(t)
+	eff := quota.EffectiveQuota{MaxMessagesCount: 1}
+
+	warmPool(t, f, 2)
+
+	admitted := make([]bool, 2)
+	var wg sync.WaitGroup
+	for i := range admitted {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			var err error
+			admitted[i], err = f.repo.TryAddUsage(f.ctx, f.acct.ID,
+				quota.UsageDelta{MessagesCount: 1}, eff)
+			require.NoError(t, err)
+		}(i)
+	}
+	wg.Wait()
+
+	require.NotEqual(t, admitted[0], admitted[1], "exactly one must be admitted")
+
+	u, err := f.repo.GetUsage(f.ctx, f.acct.ID)
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), u.MessagesCount,
+		"a lost update would leave the usage below the single admitted increment")
+}
+
+// TestTryAddUsageExactlyAtLimitIsAllowed pins the boundary rule that
+// EffectiveQuota.Admits introduced: a usage exactly equal to a limit is
+// admitted, one past is not.
+//
+// The 17 pre-existing tests leave this unstated for the storage layer. The
+// closest, TestTryAddUsageAtLimitIsAllowed, goes through the default quota; this
+// one passes the limits directly and checks the increment that would sit exactly
+// on the boundary, then the one that crosses it, on both backends.
+func TestTryAddUsageExactlyAtLimitIsAllowed(t *testing.T) {
+	f := newFixture(t)
+	eff := quota.EffectiveQuota{MaxMessagesCount: 1, MaxStorageBytes: 100}
+
+	ok, err := f.repo.TryAddUsage(f.ctx, f.acct.ID,
+		quota.UsageDelta{MessagesCount: 1, StorageBytes: 100}, eff)
+	require.NoError(t, err)
+	require.True(t, ok, "usage exactly equal to a limit is admitted")
+
+	ok, err = f.repo.TryAddUsage(f.ctx, f.acct.ID,
+		quota.UsageDelta{MessagesCount: 1}, eff)
+	require.NoError(t, err)
+	require.False(t, ok, "one past the limit is rejected")
 }

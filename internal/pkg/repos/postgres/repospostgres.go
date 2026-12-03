@@ -14,6 +14,7 @@ import (
 	folderpostgres "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
+	quotapostgres "github.com/foxcpp/maddy-storage/internal/domain/quota/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
@@ -69,8 +70,10 @@ func (s postgresTx) ChangeLog() changelog.Repo {
 }
 
 func (s postgresTx) Quota() quota.Repo {
-	// TODO(task 11)
-	return nil
+	if s.quota == nil {
+		s.quota = quotapostgres.NewTx(s.tx)
+	}
+	return s.quota
 }
 
 type Container struct {
@@ -115,9 +118,9 @@ func (s Container) Tx(ctx context.Context, opts *repos.TxOptions, f func(context
 
 // New returns a container with the driver attached. The domain fields are
 // populated by the tasks that port each domain: 8 (account, changelog),
-// 9 (folder, IMAP folder), 11 (quota) and 12 (message). Until then the
-// accessors return nil, which keeps the package compiling and lets callers be
-// switched over one domain at a time.
+// 9 (folder, IMAP folder), 11 (quota) and 12 (message). Until the last one
+// lands, its accessor returns nil, which keeps the package compiling and lets
+// callers be switched over one domain at a time.
 func New(_ ReposConfig, db postgres.DB) repos.Container {
 	return &Container{
 		postgresRepos: postgresRepos{
@@ -125,6 +128,7 @@ func New(_ ReposConfig, db postgres.DB) repos.Container {
 			folders:     folderpostgres.New(db),
 			imapFolders: folderpostgres.NewIMAP(db),
 			changeLog:   changelogpostgres.New(db),
+			quota:       quotapostgres.New(db),
 		},
 		DB: db,
 	}
