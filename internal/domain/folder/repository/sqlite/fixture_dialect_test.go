@@ -43,6 +43,8 @@ func dialectFor(t *testing.T, db sqlcommon.DB) fixtureDialect {
 	switch impl := testrepos.DBImplementation(); impl {
 	case "sqlite":
 		return newSQLiteDialect(t, db)
+	case "postgres":
+		return newPostgresDialect(t, db)
 	default:
 		t.Fatalf("unknown -test.db %q", impl)
 		return nil

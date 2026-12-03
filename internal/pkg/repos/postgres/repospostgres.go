@@ -11,6 +11,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	changelogpostgres "github.com/foxcpp/maddy-storage/internal/domain/changelog/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	folderpostgres "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
@@ -42,13 +43,17 @@ func (s postgresTx) Account() account.Repo {
 }
 
 func (s postgresTx) Folder() folder.Repo {
-	// TODO(task 9)
-	return nil
+	if s.folders == nil {
+		s.folders = folderpostgres.NewTx(s.tx)
+	}
+	return s.folders
 }
 
 func (s postgresTx) IMAPFolder() folder.IMAPRepo {
-	// TODO(task 9)
-	return nil
+	if s.imapFolders == nil {
+		s.imapFolders = folderpostgres.NewIMAP(s.tx)
+	}
+	return s.imapFolders
 }
 
 func (s postgresTx) Message() message.Repo {
@@ -116,8 +121,10 @@ func (s Container) Tx(ctx context.Context, opts *repos.TxOptions, f func(context
 func New(_ ReposConfig, db postgres.DB) repos.Container {
 	return &Container{
 		postgresRepos: postgresRepos{
-			accounts:  accountpostgres.New(db),
-			changeLog: changelogpostgres.New(db),
+			accounts:    accountpostgres.New(db),
+			folders:     folderpostgres.New(db),
+			imapFolders: folderpostgres.NewIMAP(db),
+			changeLog:   changelogpostgres.New(db),
 		},
 		DB: db,
 	}
