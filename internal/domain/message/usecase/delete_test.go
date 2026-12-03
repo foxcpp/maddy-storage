@@ -15,7 +15,6 @@ import (
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
-	searchersqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
@@ -45,7 +44,7 @@ func initDeleteTestUsecase(t *testing.T) (Usecase, *storememory.Store, repos.Rep
 	uc, err := New(
 		Config{},
 		repoContainer,
-		searchersqlite.New(db, searchersqlite.Cfg{}),
+		newSearcher(db),
 		blobStore, blobStore,
 		lockmemory.New(),
 	)

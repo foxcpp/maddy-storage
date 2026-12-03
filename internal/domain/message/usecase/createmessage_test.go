@@ -18,7 +18,6 @@ import (
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
-	searchersqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
@@ -45,7 +44,7 @@ func initMessageTestUsecase(t *testing.T) (Usecase, *storememory.Store, *account
 		t.Fatal(err)
 	}
 
-	searcher := searchersqlite.New(db, searchersqlite.Cfg{})
+	searcher := newSearcher(db)
 
 	uc, err := New(
 		Config{},

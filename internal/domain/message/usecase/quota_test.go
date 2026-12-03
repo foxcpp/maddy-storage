@@ -14,7 +14,6 @@ import (
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
-	searchersqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
@@ -53,7 +52,7 @@ func newQuotaFixture(t *testing.T, cfg messageusecase.Config) *quotaFixture {
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	blobs := storememory.New()
 	db, rs := testrepos.New(t)
-	srch := searchersqlite.New(db, searchersqlite.Cfg{})
+	srch := newSearcher(db)
 
 	acctUC := accountusecase.NewAccount(accountusecase.Cfg{}, rs, accountusecase.StubAuth{})
 	acct, err := acctUC.Create(ctx, "quota-test")
@@ -62,7 +61,7 @@ func newQuotaFixture(t *testing.T, cfg messageusecase.Config) *quotaFixture {
 	msgUC, err := messageusecase.New(
 		cfg,
 		rs,
-		searchersqlite.New(db, searchersqlite.Cfg{}),
+		newSearcher(db),
 		blobs, blobs,
 		lockmemory.New(),
 	)

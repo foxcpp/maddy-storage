@@ -37,7 +37,6 @@ import (
 )
 
 var (
-	flagDBImpl  = flag.String("test.db", "sqlite", "Database/repository implementation to use")
 	flagIMAPLog = flag.Bool("test.imap-log", false, "Write IMAP commands to test log")
 	flagDedup   = flag.Bool("test.dedup-enabled", false,
 		"Force content-addressed deduplication of external parts on for every test server the suite builds")
@@ -252,8 +251,9 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		rc            repos.Container
 	)
 
-	t.Log("db implementation:", *flagDBImpl)
-	if *flagDBImpl == "sqlite" {
+	dbImpl := testrepos.DBImplementation()
+	t.Log("db implementation:", dbImpl)
+	if dbImpl == "sqlite" {
 		db, rc = testrepos.Sqlite(t)
 		repoContainer = rc
 
@@ -269,7 +269,7 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 			MaxResults: 1000,
 		}), rc.Message(), blobStore)
 	} else {
-		t.Fatal("Unknown DB implementation:", *flagDBImpl)
+		t.Fatal("Unknown DB implementation:", dbImpl)
 	}
 
 	s := &Server{}

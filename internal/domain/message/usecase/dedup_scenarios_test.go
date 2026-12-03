@@ -17,7 +17,6 @@ import (
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
-	searchersqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
@@ -51,7 +50,7 @@ func newDedupEnv(t *testing.T) *dedupEnv {
 		ctx:       contextlib.WithLogger(context.Background(), zaptest.NewLogger(t)),
 		db:        db,
 		container: container,
-		searcher:  searchersqlite.New(db, searchersqlite.Cfg{}),
+		searcher:  newSearcher(db),
 		blobs:     storememory.New(),
 		temp:      storememory.New(),
 		locker:    lockmemory.New(),

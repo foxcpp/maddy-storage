@@ -19,7 +19,6 @@ import (
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
-	searchersqlcommon "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
@@ -53,7 +52,7 @@ func initTestContainerCfg(
 	t *testing.T, cfg messageusecase.Config,
 ) (*Container, *storememory.Store, repos.Container) {
 	blobStore := storememory.New()
-	db, repos := testrepos.Sqlite(t)
+	db, repos := testrepos.New(t)
 
 	acctUC := accountusecase.NewAccount(
 		accountusecase.Cfg{},
@@ -61,7 +60,7 @@ func initTestContainerCfg(
 		accountusecase.StubAuth{},
 	)
 
-	searcher := searchersqlcommon.New(db, searchersqlcommon.Cfg{})
+	searcher := newSearcher(db)
 
 	msgUC, err := messageusecase.New(
 		cfg,
@@ -223,12 +222,12 @@ func deliveryFixture(t *testing.T, failAt int, gate bool, releaseErr error) (*Co
 	ctx := context.Background()
 	blobs, temp := storememory.New(), storememory.New()
 	locks := &deliveryLocker{gates: make(map[string]chan struct{}), releaseErr: releaseErr}
-	db, base := testrepos.Sqlite(t)
+	db, base := testrepos.New(t)
 	r := &deliveryRepos{Container: base, failAt: failAt}
 	if gate {
 		r.commitGate = newDeliveryGate()
 	}
-	searcher := searchersqlcommon.New(db, searchersqlcommon.Cfg{})
+	searcher := newSearcher(db)
 	accounts := accountusecase.NewAccount(accountusecase.Cfg{}, base, accountusecase.StubAuth{})
 	msg, err := messageusecase.New(messageusecase.Config{Deduplicate: dedup.DefaultConfig(true)}, r, searcher, blobs, temp, locks)
 	require.NoError(t, err)
@@ -535,8 +534,8 @@ func TestDelivery_ReleaseFailureAfterCommit(t *testing.T) {
 	ctx := context.Background()
 	blobs, temp := storememory.New(), storememory.New()
 	locks := &failingReleaseLocker{inner: lockmemory.New()}
-	db, repos := testrepos.Sqlite(t)
-	searcher := searchersqlcommon.New(db, searchersqlcommon.Cfg{})
+	db, repos := testrepos.New(t)
+	searcher := newSearcher(db)
 	accounts := accountusecase.NewAccount(accountusecase.Cfg{}, repos, accountusecase.StubAuth{})
 	msg, err := messageusecase.New(messageusecase.Config{Deduplicate: dedup.DefaultConfig(true)}, repos, searcher, blobs, temp, locks)
 	require.NoError(t, err)
@@ -583,8 +582,8 @@ func TestDelivery_PreparedGuardSurvivesPartialCommit(t *testing.T) {
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	blobs, temp := storememory.New(), storememory.New()
 	locks := lockmemory.New()
-	db, repos := testrepos.Sqlite(t)
-	searcher := searchersqlcommon.New(db, searchersqlcommon.Cfg{})
+	db, repos := testrepos.New(t)
+	searcher := newSearcher(db)
 	accounts := accountusecase.NewAccount(accountusecase.Cfg{}, repos, accountusecase.StubAuth{})
 	msg, err := messageusecase.New(messageusecase.Config{Deduplicate: dedup.DefaultConfig(true)}, repos, searcher, blobs, temp, locks)
 	require.NoError(t, err)

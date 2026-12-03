@@ -20,7 +20,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
-	searchersqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
@@ -65,7 +64,7 @@ func initDedupTestUsecaseDB(t *testing.T, cfg dedup.Config) (Usecase, *storememo
 	uc, err := New(
 		Config{Deduplicate: cfg},
 		container,
-		searchersqlite.New(db, searchersqlite.Cfg{}),
+		newSearcher(db),
 		blobStore, tempStore,
 		lockmemory.New(),
 	)
