@@ -2,8 +2,11 @@ package quota
 
 import (
 	"errors"
+	"math"
 
 	"uuid"
+
+	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 )
 
 var (
@@ -52,11 +55,37 @@ func (q Quota) Effective(defaultValues EffectiveQuota) EffectiveQuota {
 	return eff
 }
 
+// Admits reports whether the usage fits the quota. A zero field means
+// unlimited, and a usage exactly equal to a limit is admitted.
+func (e EffectiveQuota) Admits(count uint32, size uint64) bool {
+	if e.MaxMessagesCount != 0 && count > e.MaxMessagesCount {
+		return false
+	}
+	if e.MaxStorageBytes != 0 && size > e.MaxStorageBytes {
+		return false
+	}
+	return true
+}
+
 type Usage struct {
 	AccountID uuid.UUID
 
 	MessagesCount uint32
 	StorageBytes  uint64
+}
+
+// Check adds delta to the usage, reporting the result and failing when either
+// field would overflow its storage width.
+func (u Usage) Check(delta UsageDelta) (count uint32, size uint64, err error) {
+	// The count is widened before the addition so the comparison below sees the
+	// true sum instead of a wrapped uint32.
+	newCount := uint64(u.MessagesCount) + uint64(delta.MessagesCount)
+	newSize := u.StorageBytes + delta.StorageBytes
+	if newCount > math.MaxUint32 || newSize < u.StorageBytes {
+		return 0, 0, storeerrors.InternalError{Reason: errors.New("quota usage overflow")}
+	}
+
+	return uint32(newCount), newSize, nil
 }
 
 type UsageDelta struct {

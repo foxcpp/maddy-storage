@@ -2,7 +2,6 @@ package quotasqlite
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
+	quotacore "github.com/foxcpp/maddy-storage/internal/domain/quota/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
@@ -67,53 +67,7 @@ func (r repo) GetAccountQuota(ctx context.Context, accountID uuid.UUID) (*quota.
 		return &quota.Quota{AccountID: accountID}, nil
 	}
 
-	return quotaFromModel(accountID, dto[0])
-}
-
-// quotaFromModel converts a stored row into the domain type, refusing values
-// the domain cannot represent.
-func quotaFromModel(accountID uuid.UUID, m model.AccountQuotas) (*quota.Quota, error) {
-	size, err := toUint32Ptr(m.MaxMessageSize, "max_message_size")
-	if err != nil {
-		return nil, err
-	}
-	count, err := toUint32Ptr(m.MaxMessageCount, "max_message_count")
-	if err != nil {
-		return nil, err
-	}
-	total, err := toUint64Ptr(m.MaxTotalSize, "max_total_size")
-	if err != nil {
-		return nil, err
-	}
-
-	return &quota.Quota{
-		AccountID:        accountID,
-		MaxMessageSize:   size,
-		MaxMessagesCount: count,
-		MaxStorageBytes:  total,
-	}, nil
-}
-
-func toUint32Ptr(v *int64, field string) (*uint32, error) {
-	if v == nil {
-		return nil, nil
-	}
-	if *v < 0 || *v > math.MaxUint32 {
-		return nil, storeerrors.InternalError{Reason: fmt.Errorf("%s out of range: %d", field, *v)}
-	}
-	u := uint32(*v)
-	return &u, nil
-}
-
-func toUint64Ptr(v *int64, field string) (*uint64, error) {
-	if v == nil {
-		return nil, nil
-	}
-	if *v < 0 {
-		return nil, storeerrors.InternalError{Reason: fmt.Errorf("%s out of range: %d", field, *v)}
-	}
-	u := uint64(*v)
-	return &u, nil
+	return quotacore.QuotaFromModel(accountID, dto[0])
 }
 
 func (r repo) UpdateAccountQuota(ctx context.Context, accountID uuid.UUID, q *quota.Quota) error {
@@ -194,29 +148,7 @@ func (r repo) GetUsage(ctx context.Context, accountID uuid.UUID) (*quota.Usage, 
 		return &quota.Usage{AccountID: accountID}, nil
 	}
 
-	return usageFromModel(accountID, dto[0])
-}
-
-func usageFromModel(accountID uuid.UUID, m model.AccountQuotasUsage) (*quota.Usage, error) {
-	var count, size int64
-	if m.MessageCount != nil {
-		count = *m.MessageCount
-	}
-	if m.TotalSize != nil {
-		size = *m.TotalSize
-	}
-	if count < 0 || count > math.MaxUint32 {
-		return nil, storeerrors.InternalError{Reason: fmt.Errorf("message_count out of range: %d", count)}
-	}
-	if size < 0 {
-		return nil, storeerrors.InternalError{Reason: fmt.Errorf("total_size out of range: %d", size)}
-	}
-
-	return &quota.Usage{
-		AccountID:     accountID,
-		MessagesCount: uint32(count),
-		StorageBytes:  uint64(size),
-	}, nil
+	return quotacore.UsageFromModel(accountID, dto[0])
 }
 
 func (r repo) TryAddUsage(ctx context.Context, accountID uuid.UUID, delta quota.UsageDelta, defaultValues quota.EffectiveQuota) (bool, error) {
@@ -232,21 +164,19 @@ func (r repo) TryAddUsage(ctx context.Context, accountID uuid.UUID, delta quota.
 			return err
 		}
 
-		newCount := uint64(usage.MessagesCount) + uint64(delta.MessagesCount)
-		newSize := usage.StorageBytes + delta.StorageBytes
-		if newCount > math.MaxUint32 || newSize < usage.StorageBytes {
-			return storeerrors.InternalError{Reason: errors.New("quota usage overflow")}
+		count, size, err := usage.Check(delta)
+		if err != nil {
+			return err
 		}
 
-		eff := overrides.Effective(defaultValues)
-		if eff.MaxMessagesCount != 0 && newCount > uint64(eff.MaxMessagesCount) {
-			return nil
-		}
-		if eff.MaxStorageBytes != 0 && newSize > eff.MaxStorageBytes {
+		// The limits live in EffectiveQuota.Admits so both backends share one
+		// rule; this read-then-write sequence is safe only because SQLite
+		// serialises writers (see design D9 and the postgres twin).
+		if !overrides.Effective(defaultValues).Admits(count, size) {
 			return nil
 		}
 
-		if err := r.writeUsage(ctx, accountID, uint32(newCount), newSize); err != nil {
+		if err := r.writeUsage(ctx, accountID, count, size); err != nil {
 			return err
 		}
 		applied = true
