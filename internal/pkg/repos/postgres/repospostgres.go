@@ -7,7 +7,9 @@ import (
 	"database/sql"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
+	accountpostgres "github.com/foxcpp/maddy-storage/internal/domain/account/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
+	changelogpostgres "github.com/foxcpp/maddy-storage/internal/domain/changelog/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
@@ -33,8 +35,10 @@ type postgresTx struct {
 }
 
 func (s postgresTx) Account() account.Repo {
-	// TODO(task 8)
-	return nil
+	if s.accounts == nil {
+		s.accounts = accountpostgres.New(s.tx)
+	}
+	return s.accounts
 }
 
 func (s postgresTx) Folder() folder.Repo {
@@ -53,8 +57,10 @@ func (s postgresTx) Message() message.Repo {
 }
 
 func (s postgresTx) ChangeLog() changelog.Repo {
-	// TODO(task 8)
-	return nil
+	if s.changeLog == nil {
+		s.changeLog = changelogpostgres.New(s.tx)
+	}
+	return s.changeLog
 }
 
 func (s postgresTx) Quota() quota.Repo {
@@ -109,6 +115,10 @@ func (s Container) Tx(ctx context.Context, opts *repos.TxOptions, f func(context
 // switched over one domain at a time.
 func New(_ ReposConfig, db postgres.DB) repos.Container {
 	return &Container{
+		postgresRepos: postgresRepos{
+			accounts:  accountpostgres.New(db),
+			changeLog: changelogpostgres.New(db),
+		},
 		DB: db,
 	}
 }

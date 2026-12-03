@@ -6,11 +6,12 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
-	changelogsqlite "github.com/foxcpp/maddy-storage/internal/domain/changelog/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
+	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -18,6 +19,7 @@ import (
 type fixture struct {
 	t    *testing.T
 	ctx  context.Context
+	rc   repos.Container
 	repo changelog.Repo
 }
 
@@ -26,11 +28,9 @@ func newFixture(t *testing.T) *fixture {
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
-	db, err := sqlite.NewMemory(sqlite.Cfg{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	_, rc := testrepos.New(t)
 
-	return &fixture{t: t, ctx: ctx, repo: changelogsqlite.New(db)}
+	return &fixture{t: t, ctx: ctx, rc: rc, repo: rc.ChangeLog()}
 }
 
 // at returns a deterministic timestamp, n seconds after a fixed base.
@@ -135,6 +135,27 @@ func TestCreate_EntriesDoNotRequireExistingRows(t *testing.T) {
 	e.At = at(1)
 
 	require.NoError(t, f.repo.Create(f.ctx, *e))
+}
+
+func TestCreate_EntriesOutliveAccountDeletion(t *testing.T) {
+	// There is no foreign key from changelog_entries to accounts, so deleting
+	// the account must leave its entries in place: the log is what tells a
+	// resynchronising client that the account is gone.
+	f := newFixture(t)
+	acct, err := account.NewAccount("doomed")
+	require.NoError(t, err)
+	require.NoError(t, f.rc.Account().Create(f.ctx, acct))
+
+	e := changelog.NewAccount(changelog.TypeAccountCreated, acct.ID, &changelog.AccountEntry{})
+	e.At = at(1)
+	f.create(*e)
+
+	require.NoError(t, f.rc.Account().Delete(f.ctx, acct.ID))
+
+	got, err := f.repo.GetAccountChanges(f.ctx, acct.ID, time.Time{}, 0)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, changelog.Type(changelog.TypeAccountCreated), got[0].Type)
 }
 
 func TestGetChanges_ScopedToID(t *testing.T) {
