@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	"github.com/foxcpp/maddy-storage/internal/domain/folder/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
@@ -19,7 +20,7 @@ import (
 )
 
 func imapFolderAsModel(dto *model.ImapFolders) (folder.IMAPFolder, error) {
-	id, err := sqlite.UUIDFromBlob(dto.FolderID)
+	id, err := foldercore.UUIDFromBlob(dto.FolderID)
 	if err != nil {
 		return folder.IMAPFolder{}, err
 	}

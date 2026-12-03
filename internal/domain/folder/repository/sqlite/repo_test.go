@@ -10,16 +10,13 @@ import (
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
-	accountsql "github.com/foxcpp/maddy-storage/internal/domain/account/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
-	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
+	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
-	j "github.com/go-jet/jet/v2/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -27,9 +24,11 @@ import (
 type fixture struct {
 	t    *testing.T
 	ctx  context.Context
-	db   sqlite.DB
+	db   sqlcommon.DB
+	rc   repos.Container
+	d    fixtureDialect
 	repo folder.Repo
-	imap foldersqlite.IMAPRepo
+	imap folder.IMAPRepo
 	acct *account.Account
 }
 
@@ -37,20 +36,17 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+	db, rc := testrepos.New(t)
 
-	db, err := sqlite.NewMemory(sqlite.Cfg{
-		SlowLogThreshold: time.Second,
-		MigrateOnOpen:    true,
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-
+	d := dialectFor(t, db) // "sqlite" or "postgres", from testrepos.DBImplementation()
 	f := &fixture{
 		t:    t,
 		ctx:  ctx,
 		db:   db,
-		repo: foldersqlite.New(db),
-		imap: foldersqlite.NewIMAP(db),
+		rc:   rc,
+		d:    d,
+		repo: rc.Folder(),
+		imap: rc.IMAPFolder(),
 	}
 	f.acct = f.newAccount("test")
 
@@ -62,7 +58,7 @@ func (f *fixture) newAccount(name string) *account.Account {
 
 	acct, err := account.NewAccount(name)
 	require.NoError(f.t, err)
-	require.NoError(f.t, accountsql.New(f.db).Create(f.ctx, acct))
+	require.NoError(f.t, f.rc.Account().Create(f.ctx, acct))
 
 	return acct
 }
@@ -85,44 +81,19 @@ func (f *fixture) mkFolder(acct *account.Account, parent *folder.Folder, name st
 func (f *fixture) mkMessage(modSeq uint64) uuid.UUID {
 	f.t.Helper()
 
-	id := uuid.NewV7()
-	now := time.Now()
-	stmt := table.Messages.INSERT(table.Messages.AllColumns).MODEL(model.Messages{
-		ID:              id[:],
-		Date:            now,
-		ReceivedAt:      now,
-		Modseq:          int64(modSeq),
-		CreatedAtModseq: int64(modSeq),
-		CreatedAt:       now.UnixMilli(),
-		UpdatedAt:       now.UnixMilli(),
-		Meta:            []byte("{}"),
-		Content:         []byte("{}"),
-	})
-	_, err := f.db.Exec(f.ctx, stmt)
-	require.NoError(f.t, err)
-
-	return id
+	return f.d.MKMessage(f.t, f.ctx, modSeq, 0)
 }
 
 func (f *fixture) setMessageModSeq(id uuid.UUID, modSeq uint64) {
 	f.t.Helper()
 
-	stmt := table.Messages.UPDATE(table.Messages.Modseq).
-		SET(j.Int(int64(modSeq))).
-		WHERE(table.Messages.ID.EQ(j.Blob(id[:])))
-	_, err := f.db.Exec(f.ctx, stmt)
-	require.NoError(f.t, err)
+	f.d.SetMessageModSeq(f.t, f.ctx, id, modSeq)
 }
 
 func (f *fixture) addFlag(msgID uuid.UUID, flag string) {
 	f.t.Helper()
 
-	stmt := table.MessageFlags.INSERT(table.MessageFlags.AllColumns).MODEL(model.MessageFlags{
-		MessageID: msgID[:],
-		Flag:      flag,
-	})
-	_, err := f.db.Exec(f.ctx, stmt)
-	require.NoError(f.t, err)
+	f.d.AddFlag(f.t, f.ctx, msgID, flag)
 }
 
 // mkEntries creates n entries with UIDs and modseqs 1..n, each pointing to
@@ -553,6 +524,43 @@ func TestFolder_RenameMove(t *testing.T) {
 		_, err := f.repo.RenameMove(f.ctx, f.acct.ID, nil, &ghost, "dst", "x")
 		requireErrIs(t, err, storeerrors.NotExistsError{Text: "parent folder does not exist"})
 	})
+}
+
+// TestSubtreeMatchesCaseVariant pins the ILIKE requirement (design D5): a
+// subtree rename issued for "Work" must also rewrite descendants whose stored
+// path differs only in case.
+//
+// Two root folders "Work" and "work" coexist because the uniqueness constraint
+// is on (parent_id, name) and parent_id is NULL for both -- NULLs are distinct
+// in both backends. The rename matches Work/% and, on SQLite (case-insensitive
+// LIKE) and on PostgreSQL (ILIKE), also reaches work/other and work/other/leaf.
+//
+// Exactly five rows move, not the whole "work" branch: the case-variant ROOT
+// "work" is a sibling of "Work" (its path is "work", which "Work/%" does not
+// match) and is intentionally left behind, while its two descendants match the
+// prefix. The grandchildren on both sides ("Work/Sub/Deep" and
+// "work/other/leaf") make a direct-children-only rewrite fail rather than pass
+// by accident.
+func TestSubtreeMatchesCaseVariant(t *testing.T) {
+	f := newFixture(t)
+
+	work := f.mkFolder(f.acct, nil, "Work")
+	sub := f.mkFolder(f.acct, work, "Sub") // "Work/Sub"
+	f.mkFolder(f.acct, sub, "Deep")        // "Work/Sub/Deep"
+
+	lower := f.mkFolder(f.acct, nil, "work") // case-variant root
+	other := f.mkFolder(f.acct, lower, "other")
+	f.mkFolder(f.acct, other, "leaf") // "work/other/leaf", grandchild of the variant
+
+	// RenameMove("Work", "Renamed") must move the Work branch and the
+	// case-variant branch's descendants; the "work" root itself is a sibling
+	// and stays put.
+	_, err := f.repo.RenameMove(f.ctx, f.acct.ID, nil, nil, "Work", "Renamed")
+	require.NoError(t, err)
+
+	got, err := f.repo.GetByAccount(f.ctx, f.acct.ID, folder.Filter{PathPrefix: new("Renamed")}, folder.OrderByName)
+	require.NoError(t, err)
+	require.Len(t, got, 5, "a subtree move must reach descendants whose stored path differs only in case")
 }
 
 func TestFolder_RenameMove_LikeWildcardsInPath(t *testing.T) {
@@ -1196,11 +1204,7 @@ func TestEntry_PurgeDeletedEntries(t *testing.T) {
 	require.Len(t, old, 3)
 
 	// Move one tombstone past the retention while leaving the rest fresh.
-	_, err = f.db.Exec(f.ctx, table.FolderEntries.UPDATE().
-		SET(table.FolderEntries.DeletedAt.SET(j.Int64(time.Now().Add(-2*time.Hour).UnixMilli()))).
-		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(fld.ID)).
-			AND(table.FolderEntries.UID.EQ(j.Int(int64(old[0].IMAPUID))))))
-	require.NoError(t, err)
+	f.d.BackdateEntryDeletedAt(f.t, f.ctx, fld.ID, old[0].IMAPUID, time.Now().Add(-2*time.Hour))
 
 	cutoff := time.Now().Add(-time.Hour)
 	got, err := f.repo.PurgeDeletedEntries(f.ctx, fld.ID, []uint32{old[0].IMAPUID, old[1].IMAPUID}, cutoff)
@@ -1327,10 +1331,7 @@ func TestIMAP_ModSeq(t *testing.T) {
 
 func TestWatcher_Sync(t *testing.T) {
 	f := newFixture(t)
-	w := foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
-		PollInterval:   time.Millisecond,
-		MaxSyncEntries: 10,
-	}, f.db)
+	w := f.d.NewWatcher(time.Millisecond, 10)
 
 	fld := f.mkFolder(f.acct, nil, folder.FolderINBOX)
 	ids := f.mkEntries(fld, 4) // entry/message modseq 1..4
@@ -1447,10 +1448,7 @@ func TestWatcher_Sync(t *testing.T) {
 // shift or swallow the smaller folder's position.
 func TestWatcher_Sync_ExpungeSeqNums_PerFolder(t *testing.T) {
 	f := newFixture(t)
-	w := foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
-		PollInterval:   time.Millisecond,
-		MaxSyncEntries: 100,
-	}, f.db)
+	w := f.d.NewWatcher(time.Millisecond, 100)
 
 	// Both folders share UID numbering starting at 1; the other folder holds
 	// the entries with the largest uids and also the largest set.
@@ -1492,24 +1490,7 @@ func TestWatcher_Sync_ExpungeSeqNums_PerFolder(t *testing.T) {
 func (f *fixture) mkMessageSized(modSeq uint64, totalSize int64) uuid.UUID {
 	f.t.Helper()
 
-	id := uuid.NewV7()
-	now := time.Now()
-	stmt := table.Messages.INSERT(table.Messages.AllColumns).MODEL(model.Messages{
-		ID:              id[:],
-		Date:            now,
-		ReceivedAt:      now,
-		Modseq:          int64(modSeq),
-		CreatedAtModseq: int64(modSeq),
-		TotalSize:       totalSize,
-		CreatedAt:       now.UnixMilli(),
-		UpdatedAt:       now.UnixMilli(),
-		Meta:            []byte("{}"),
-		Content:         []byte("{}"),
-	})
-	_, err := f.db.Exec(f.ctx, stmt)
-	require.NoError(f.t, err)
-
-	return id
+	return f.d.MKMessage(f.t, f.ctx, modSeq, totalSize)
 }
 
 func TestEntryTotals(t *testing.T) {

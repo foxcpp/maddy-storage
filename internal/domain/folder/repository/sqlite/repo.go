@@ -12,6 +12,7 @@ import (
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	"github.com/foxcpp/maddy-storage/internal/domain/folder/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
@@ -21,6 +22,9 @@ import (
 	"github.com/go-jet/jet/v2/qrm"
 	j "github.com/go-jet/jet/v2/sqlite"
 )
+
+// kern is the SQLite dialect kernel the shared predicates call into.
+var kern = sqliteKernel{}
 
 type repo struct {
 	db       sqlcommon.DB
@@ -42,8 +46,6 @@ func NewTx(tx sqlcommon.Tx) folder.Repo {
 
 var _ folder.Repo = &repo{}
 
-var likeEscape = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-
 func (r repo) inTx(ctx context.Context, readOnly bool, fn func(r repo) error) error {
 	if r.db == nil {
 		contextlib.Logger(ctx).Debug("nested transactions not supported, reusing outer transaction")
@@ -56,89 +58,6 @@ func (r repo) inTx(ctx context.Context, readOnly bool, fn func(r repo) error) er
 			executor: tx,
 		})
 	})
-}
-
-func filterConds(f *folder.Filter) []j.BoolExpression {
-	// regexp is handled in GetByAccount
-
-	var conds []j.BoolExpression
-
-	if f.NameContains != nil {
-		conds = append(conds, sqlite.LikeEscape(table.Folders.Name, "%"+likeEscape.Replace(*f.NameContains)+"%", `\`))
-	}
-	if f.Path != nil {
-		conds = append(conds, table.Folders.Path.EQ(j.String(*f.Path)))
-	}
-	if f.PathPrefix != nil {
-		conds = append(conds, sqlite.LikeEscape(table.Folders.Path, likeEscape.Replace(*f.PathPrefix)+"%", `\`))
-	}
-	if f.ParentID != nil {
-		conds = append(conds, table.Folders.ParentID.EQ(sqlite.ULID(*f.ParentID)))
-	}
-	if f.ParentPath != nil {
-		conds = append(conds, sqlite.LikeEscape(table.Folders.Path, likeEscape.Replace(*f.ParentPath)+folder.PathSeparator+"%", `\`))
-	}
-	if f.Subscribed != nil {
-		subNum := int64(0)
-		if *f.Subscribed {
-			subNum = 1
-		}
-		conds = append(conds, table.Folders.Subscribed.EQ(j.Int(subNum)))
-	}
-	if f.HasRole != nil {
-		if *f.HasRole {
-			conds = append(conds, table.Folders.Role.IS_NOT_NULL())
-		} else {
-			conds = append(conds, table.Folders.Role.IS_NULL())
-		}
-	}
-	if f.Role != nil {
-		conds = append(conds, table.Folders.Role.EQ(j.String(string(*f.Role))))
-	}
-
-	return conds
-}
-
-func accountWhere(accountID uuid.UUID, f *folder.Filter, extra ...j.BoolExpression) j.BoolExpression {
-	where := table.Folders.AccountID.EQ(sqlite.ULID(accountID))
-	for _, c := range extra {
-		where = where.AND(c)
-	}
-	for _, c := range filterConds(f) {
-		where = where.AND(c)
-	}
-	return where
-}
-
-func orderKey(o folder.Order) []j.OrderByClause {
-	switch o {
-	case folder.OrderBySortOrder:
-		return []j.OrderByClause{table.Folders.SortOrder.ASC(), table.Folders.Name.ASC()}
-	case folder.OrderBySortOrderDesc:
-		return []j.OrderByClause{table.Folders.SortOrder.ASC(), table.Folders.Name.DESC()}
-	case folder.OrderByCreatedAt:
-		return []j.OrderByClause{table.Folders.CreatedAt.ASC(), table.Folders.Name.ASC()}
-	case folder.OrderByCreatedAtDesc:
-		return []j.OrderByClause{table.Folders.CreatedAt.DESC(), table.Folders.Name.DESC()}
-	case folder.OrderByName:
-		return []j.OrderByClause{table.Folders.Name.ASC()}
-	case folder.OrderByNameDesc:
-		return []j.OrderByClause{table.Folders.Name.DESC()}
-	default:
-		panic("unknown sort order")
-	}
-}
-
-func foldersAsModels(dtos []model.Folders) ([]folder.Folder, error) {
-	models := make([]folder.Folder, len(dtos))
-	for i := range dtos {
-		m, err := asModel(&dtos[i])
-		if err != nil {
-			return nil, err
-		}
-		models[i] = *m
-	}
-	return models, nil
 }
 
 func (r repo) getOne(ctx context.Context, where j.BoolExpression) (*folder.Folder, error) {
@@ -155,7 +74,7 @@ func (r repo) getOne(ctx context.Context, where j.BoolExpression) (*folder.Folde
 		return nil, storeerrors.InternalError{Reason: err}
 	}
 
-	m, err := asModel(&dto)
+	m, err := foldercore.AsModel(&dto)
 	if err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
 	}
@@ -179,25 +98,25 @@ func (r repo) getByRegexp(ctx context.Context, accountID uuid.UUID, f folder.Fil
 	prefix, complete := regex.LiteralPrefix()
 
 	var prefixCond j.BoolExpression
-	if complete && isAnchored(regex.String()) {
+	if complete && foldercore.IsAnchored(regex.String()) {
 		// The pattern names exactly one path, "path =" can use the unique
 		// index while LIKE cannot. LiteralPrefix ignores the anchors, so the
 		// "complete" flag alone is not enough (it is true for "^abc$").
 		prefixCond = table.Folders.Path.EQ(j.String(prefix))
 	} else {
-		prefixCond = sqlite.LikeEscape(table.Folders.Path, likeEscape.Replace(prefix)+"%", `\`)
+		prefixCond = sqlite.LikeEscape(table.Folders.Path, foldercore.EscapeLike.Replace(prefix)+"%", `\`)
 	}
 
 	var dtos []model.Folders
 	stmt := j.SELECT(table.Folders.AllColumns).
 		FROM(table.Folders).
-		WHERE(accountWhere(accountID, &f, prefixCond)).
-		ORDER_BY(orderKey(order)...)
+		WHERE(foldercore.AccountWhere(accountID, &f, columnsFrom(table.Folders), kern, prefixCond)).
+		ORDER_BY(foldercore.OrderKey(order, columnsFrom(table.Folders))...)
 	if err := r.executor.Query(ctx, stmt, &dtos); err != nil {
 		return nil, err
 	}
 
-	models, err := foldersAsModels(dtos)
+	models, err := foldercore.FoldersAsModels(dtos)
 	if err != nil {
 		return nil, err
 	}
@@ -209,20 +128,6 @@ func (r repo) getByRegexp(ctx context.Context, accountID uuid.UUID, f folder.Fil
 		}
 	}
 	return filtered, nil
-}
-
-// isAnchored reports whether the pattern starts with "^" and ends with "$"
-// (unescaped).
-func isAnchored(pattern string) bool {
-	if !strings.HasPrefix(pattern, "^") || !strings.HasSuffix(pattern, "$") {
-		return false
-	}
-
-	backslashes := 0
-	for i := len(pattern) - 2; i >= 0 && pattern[i] == '\\'; i-- {
-		backslashes++
-	}
-	return backslashes%2 == 0
 }
 
 func (r repo) GetByAccount(ctx context.Context, accountID uuid.UUID, f folder.Filter, order folder.Order) ([]folder.Folder, error) {
@@ -237,10 +142,10 @@ func (r repo) GetByAccount(ctx context.Context, accountID uuid.UUID, f folder.Fi
 		var dtos []model.Folders
 		stmt := j.SELECT(table.Folders.AllColumns).
 			FROM(table.Folders).
-			WHERE(accountWhere(accountID, &f)).
-			ORDER_BY(orderKey(order)...)
+			WHERE(foldercore.AccountWhere(accountID, &f, columnsFrom(table.Folders), kern)).
+			ORDER_BY(foldercore.OrderKey(order, columnsFrom(table.Folders))...)
 		if err = r.executor.Query(ctx, stmt, &dtos); err == nil {
-			models, err = foldersAsModels(dtos)
+			models, err = foldercore.FoldersAsModels(dtos)
 		}
 	case 1:
 		models, err = r.getByRegexp(ctx, accountID, f, order, f.PathRegex[0])
@@ -281,7 +186,7 @@ func (r repo) CountByAccount(ctx context.Context, accountID uuid.UUID, f folder.
 		var dest struct{ Count int64 }
 		stmt := j.SELECT(j.COUNT(j.STAR).AS("count")).
 			FROM(table.Folders).
-			WHERE(accountWhere(accountID, &f))
+			WHERE(foldercore.AccountWhere(accountID, &f, columnsFrom(table.Folders), kern))
 		if err := r.executor.Query(ctx, stmt, &dest); err != nil {
 			return 0, storeerrors.InternalError{Reason: err}
 		}
@@ -304,17 +209,17 @@ func (r repo) GetByPrefix(ctx context.Context, accountID uuid.UUID, f folder.Fil
 	err := r.inTx(ctx, true, func(tx repo) error {
 		for _, p := range prefixes {
 			prefixCond := table.Folders.Path.EQ(j.String(p)).
-				OR(sqlite.LikeEscape(table.Folders.Path, likeEscape.Replace(p)+folder.PathSeparator+"%", `\`))
+				OR(sqlite.LikeEscape(table.Folders.Path, foldercore.EscapeLike.Replace(p)+folder.PathSeparator+"%", `\`))
 
 			var dtos []model.Folders
 			stmt := j.SELECT(table.Folders.AllColumns).
 				FROM(table.Folders).
-				WHERE(accountWhere(accountID, &f, prefixCond))
+				WHERE(foldercore.AccountWhere(accountID, &f, columnsFrom(table.Folders), kern, prefixCond))
 			if err := tx.executor.Query(ctx, stmt, &dtos); err != nil {
 				return err
 			}
 
-			models, err := foldersAsModels(dtos)
+			models, err := foldercore.FoldersAsModels(dtos)
 			if err != nil {
 				return err
 			}
@@ -342,7 +247,7 @@ func (r repo) GetByPrefix(ctx context.Context, accountID uuid.UUID, f folder.Fil
 func (r repo) Create(ctx context.Context, f *folder.Folder) error {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.Create").End()
 
-	dto, err := asDTO(f)
+	dto, err := foldercore.AsDTO(f)
 	if err != nil {
 		return storeerrors.InternalError{Reason: err}
 	}
@@ -367,7 +272,7 @@ func (r repo) Create(ctx context.Context, f *folder.Folder) error {
 func (r repo) Update(ctx context.Context, f *folder.Folder) error {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.sqlite.Update").End()
 
-	dto, err := asDTO(f)
+	dto, err := foldercore.AsDTO(f)
 	if err != nil {
 		return storeerrors.InternalError{Reason: err}
 	}
@@ -456,7 +361,7 @@ func (r repo) RenameMove(
 				j.String(newPath).CONCAT(j.SUBSTR(table.Folders.Path, j.Int(int64(len(oldPath)+1)))),
 			)).
 			WHERE(table.Folders.AccountID.EQ(sqlite.ULID(accountID)).
-				AND(sqlite.LikeEscape(table.Folders.Path, likeEscape.Replace(oldPath)+folder.PathSeparator+"%", `\`))).
+				AND(sqlite.LikeEscape(table.Folders.Path, foldercore.EscapeLike.Replace(oldPath)+folder.PathSeparator+"%", `\`))).
 			RETURNING(table.Folders.ID, table.Folders.Path)
 		if err := tx.executor.Query(ctx, stmt, &children); err != nil {
 			if sqlite.IsUniqueConstraintError(err) { // Pretty much should be impossible, but check just in case.
@@ -499,7 +404,7 @@ func (r repo) DeleteTree(ctx context.Context, accountID uuid.UUID, root string) 
 	stmt := table.Folders.DELETE().
 		WHERE(table.Folders.AccountID.EQ(sqlite.ULID(accountID)).
 			AND(table.Folders.Path.EQ(j.String(root)).
-				OR(sqlite.LikeEscape(table.Folders.Path, likeEscape.Replace(root)+folder.PathSeparator+"%", `\`)))).
+				OR(sqlite.LikeEscape(table.Folders.Path, foldercore.EscapeLike.Replace(root)+folder.PathSeparator+"%", `\`)))).
 		RETURNING(table.Folders.ID, table.Folders.Path)
 	if err := r.executor.Query(ctx, stmt, &data); err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
@@ -517,63 +422,30 @@ func (r repo) DeleteTree(ctx context.Context, accountID uuid.UUID, root string) 
 	return deleted, nil
 }
 
-// visibleAt limits entries to the ones existing at the account state
-// identified by "at" and "deletesAt" modseqs.
-func visibleAt(e *table.FolderEntriesTable, at *folder.ModSeqState) j.BoolExpression {
-	// XXX: Duplicated in searcher code.
-
-	if at == nil {
-		return j.Bool(true)
-	}
-
-	deletesAt := at.DeletesAt
-	if deletesAt == 0 {
-		deletesAt = at.CreatesAt
-	}
-
-	// TODO: We need a separate ModSeq for tracking message deletion since message
-	// can be updated in a session that still has it available, incorrectly bringing
-	// the EXPUNGEd message back into view of a connection that should not see it.
-
-	return e.CreatedAtModseq.LT_EQ(j.Int(int64(at.CreatesAt))).
-		AND(e.DeletedAtModseq.IS_NULL().OR(e.DeletedAtModseq.GT(j.Int(int64(deletesAt)))))
-}
-
-// seqNums returns a sub-query numbering entries of the folder the way they
+// SeqNums returns a sub-query numbering entries of the folders the way they
 // were visible at the specified state. Exposed columns are "folder_id", "uid"
-// and "seq".
+// and "seq". If folders is empty, all folders are numbered.
 //
-// maxUID, when non-zero, stops the numbering at that UID. Sequence numbers are
-// positional (the count of visible entries with a lower UID), so entries above
-// the highest UID the query can match cannot affect any sequence number the
-// caller receives. Bounding the window this way keeps a fetch of a handful of
-// entries from numbering the whole folder.
-func seqNums(folderID uuid.UUID, at *folder.ModSeqState, maxUID uint32) (j.SelectTable, j.ColumnBlob, j.ColumnInteger, j.ColumnInteger) {
-	// XXX: Duplicated in searcher code.
-	if at == nil {
-		panic("ranges.At must be set to use ranges.SeqNum or returnSeq")
-	}
-
+// The WHERE clause comes from the shared foldercore.SeqNumsWhere; this is only
+// the statement shell, which must stay per-dialect because AS/AsTable yield the
+// dialect's ReadableTable/SelectTable types.
+func seqNums(folders []uuid.UUID, at *folder.ModSeqState, maxUID uint32) (
+	sub j.SelectTable, folderID j.ColumnBlob, uid, seq j.ColumnInteger) {
 	e := table.FolderEntries.AS("seqnums_entries")
 
-	where := e.FolderID.EQ(sqlite.ULID(folderID)).AND(visibleAt(e, at))
-	if maxUID != 0 {
-		where = where.AND(e.UID.LT_EQ(j.Int(int64(maxUID))))
-	}
-
-	sub := j.SELECT(
+	sub = j.SELECT(
 		e.FolderID,
 		e.UID,
 		j.ROW_NUMBER().OVER(j.PARTITION_BY(e.FolderID).ORDER_BY(e.UID)).AS("seq"),
 	).
 		FROM(e).
-		WHERE(where).
+		WHERE(foldercore.SeqNumsWhere(entryColumnsFrom(e), folders, at, maxUID, kern)).
 		AsTable("seqnums")
 
 	return sub, e.FolderID.From(sub), e.UID.From(sub), j.IntegerColumn("seq").From(sub)
 }
 
-// entriesQuery describes the part of query shared by everything that selects
+// entriesQuery describes the part of a query shared by everything that selects
 // folder entries by range.
 type entriesQuery struct {
 	from  j.ReadableTable
@@ -581,6 +453,8 @@ type entriesQuery struct {
 	seq   j.ColumnInteger // only if the sequence numbers are joined
 }
 
+// NewEntriesQuery builds the shared entries query. The From and seq fields name
+// dialect table types, so the assembly stays in the kernel.
 func newEntriesQuery(folderID uuid.UUID, ranges folder.Range, withSeq bool) entriesQuery {
 	e := table.FolderEntries
 
@@ -591,54 +465,27 @@ func newEntriesQuery(folderID uuid.UUID, ranges folder.Range, withSeq bool) entr
 
 	switch {
 	case withSeq:
-		sub, subFolder, subUID, subSeq := seqNums(folderID, ranges.At, ranges.MaxUID())
+		sub, subFolder, subUID, subSeq := seqNums([]uuid.UUID{folderID}, ranges.At, ranges.MaxUID())
 		q.from = e.INNER_JOIN(sub, subUID.EQ(e.UID).AND(subFolder.EQ(e.FolderID)))
 		q.seq = subSeq
 	case ranges.At != nil:
-		q.where = q.where.AND(visibleAt(e, ranges.At))
+		q.where = q.where.AND(foldercore.VisibleAt(entryColumnsFrom(e), ranges.At))
 	default:
 		q.where = q.where.AND(e.DeletedAtModseq.IS_NULL())
 	}
 
-	if cond := rangeConds(ranges, q.seq); cond != nil {
+	// A sequence-number range applies to the computed seq column; a UID range
+	// applies to folder_entries.uid. Resolving the column here keeps the shared
+	// RangeConds dialect-neutral.
+	col := e.UID
+	if ranges.SeqNum {
+		col = q.seq
+	}
+	if cond := foldercore.RangeConds(ranges, col); cond != nil {
 		q.where = q.where.AND(cond)
 	}
 
 	return q
-}
-
-// rangeConds returns nil if the range does not limit anything.
-func rangeConds(rang folder.Range, seq j.ColumnInteger) j.BoolExpression {
-	col := table.FolderEntries.UID
-	if rang.SeqNum {
-		col = seq
-	}
-
-	var conds []j.BoolExpression
-	if len(rang.Values) != 0 {
-		vals := make([]j.Expression, len(rang.Values))
-		for i, v := range rang.Values {
-			vals[i] = j.Int(int64(v))
-		}
-		conds = append(conds, col.IN(vals...))
-	}
-	for _, inter := range rang.Intervals {
-		conds = append(conds, col.BETWEEN(j.Int(int64(inter.Since)), j.Int(int64(inter.Until))))
-	}
-
-	switch {
-	case len(conds) == 0 && rang.Values != nil:
-		// Explicitly empty set matches nothing.
-		return j.Bool(false)
-	case len(conds) == 0:
-		return nil
-	}
-
-	cond := conds[0]
-	for _, c := range conds[1:] {
-		cond = cond.OR(c)
-	}
-	return cond
 }
 
 func (r repo) CreateEntry(ctx context.Context, entry ...folder.Entry) error {
@@ -650,7 +497,7 @@ func (r repo) CreateEntry(ctx context.Context, entry ...folder.Entry) error {
 
 	dtos := make([]model.FolderEntries, len(entry))
 	for i := range entry {
-		dtos[i] = entryAsDTO(&entry[i])
+		dtos[i] = foldercore.EntryAsDTO(&entry[i])
 	}
 
 	stmt := table.FolderEntries.INSERT(table.FolderEntries.AllColumns).MODELS(dtos)
@@ -875,7 +722,7 @@ func (r repo) UsedFlags(ctx context.Context, folderID uuid.UUID, at *folder.ModS
 			table.FolderEntries.MessageID.EQ(table.MessageFlags.MessageID))).
 		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)).
 			AND(table.FolderEntries.DeletedAt.IS_NULL()).
-			AND(visibleAt(table.FolderEntries, at))).
+			AND(foldercore.VisibleAt(entryColumnsFrom(table.FolderEntries), at))).
 		ORDER_BY(table.FolderEntries.CreatedAt)
 	if err := r.executor.Query(ctx, stmt, &rows); err != nil {
 		return nil, fmt.Errorf("failed to fetch used flags for folder %v: %w", folderID, err)

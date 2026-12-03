@@ -16,6 +16,7 @@ import (
 	changelogcore "github.com/foxcpp/maddy-storage/internal/domain/changelog/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	j "github.com/go-jet/jet/v2/postgres"
@@ -32,14 +33,12 @@ func New(db sqlcommon.Tx) changelog.Repo {
 
 // lastTime returns the time of the newest entry whose idCol equals id or zero
 // time if there are none.
-//
-// TODO(task 9): use kernel.ULID once it exists.
 func (r repo) lastTime(ctx context.Context, idCol j.ColumnBytea, id uuid.UUID) (time.Time, error) {
 	var dto model.ChangelogEntries
 
 	stmt := j.SELECT(table.ChangelogEntries.At).
 		FROM(table.ChangelogEntries).
-		WHERE(idCol.EQ(j.Bytea(id[:]))).
+		WHERE(idCol.EQ(kernel.ULID(id))).
 		ORDER_BY(table.ChangelogEntries.At.DESC()).
 		LIMIT(1)
 	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
@@ -54,12 +53,10 @@ func (r repo) lastTime(ctx context.Context, idCol j.ColumnBytea, id uuid.UUID) (
 
 // changes returns entries whose idCol equals id, oldest first. Zero atGt and
 // zero limit disable the respective filter.
-//
-// TODO(task 9): use kernel.ULID once it exists.
 func (r repo) changes(ctx context.Context, idCol j.ColumnBytea, id uuid.UUID, atGt time.Time, limit int) ([]changelog.Entry, error) {
 	var dtos []model.ChangelogEntries
 
-	cond := idCol.EQ(j.Bytea(id[:]))
+	cond := idCol.EQ(kernel.ULID(id))
 	if !atGt.IsZero() {
 		cond = cond.AND(table.ChangelogEntries.At.GT(j.Int64(atGt.UnixMilli())))
 	}

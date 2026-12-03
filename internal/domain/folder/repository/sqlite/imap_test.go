@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/stretchr/testify/require"
 )
 
@@ -26,12 +28,24 @@ func TestIMAPFolder_HighestModSeqStartsAtOne(t *testing.T) {
 
 	t.Run("column default", func(t *testing.T) {
 		// CreateIMAPFolders supplies the value explicitly, so insert without
-		// it to check the schema default that the migration defines.
+		// it to check the schema default that the migration defines. The two
+		// migration trees spell the bytea literal differently (X'..' versus a
+		// bound bytea), so the statement is issued against the raw driver pool
+		// and picked by the concrete handle type rather than by -test.db.
 		other := f.mkFolder(f.acct, nil, "Other")
 
-		_, err := f.db.SQL().ExecContext(f.ctx,
-			fmt.Sprintf(`INSERT INTO imap_folders(folder_id) VALUES (X'%x')`, other.ID[:]))
-		require.NoError(t, err)
+		switch db := f.db.(type) {
+		case sqlite.DB:
+			_, err := db.SQL().ExecContext(f.ctx,
+				fmt.Sprintf(`INSERT INTO imap_folders(folder_id) VALUES (X'%x')`, other.ID[:]))
+			require.NoError(t, err)
+		case postgres.DB:
+			_, err := db.SQL().ExecContext(f.ctx,
+				`INSERT INTO imap_folders(folder_id) VALUES ($1)`, other.ID[:])
+			require.NoError(t, err)
+		default:
+			t.Fatalf("unexpected db type %T", f.db)
+		}
 
 		got, err := f.imap.GetIMAPFolder(f.ctx, other.ID)
 		require.NoError(t, err)

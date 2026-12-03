@@ -10,6 +10,7 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
+	"github.com/foxcpp/maddy-storage/internal/domain/folder/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
@@ -74,46 +75,29 @@ func andExpression(conds []j.BoolExpression) j.BoolExpression {
 
 // visibleAt limits entries to the ones existing at the account state
 // identified by "at" and "deletesAt" modseqs.
+//
+// Shared with the folder repository through foldercore, which is why no
+// duplicate lives here: the two copies used to drift.
 func visibleAt(e *table.FolderEntriesTable, at *folder.ModSeqState) j.BoolExpression {
-	// XXX: Duplicated in folder repository code.
-
-	if at == nil {
-		return j.Bool(true)
-	}
-
-	deletesAt := at.DeletesAt
-	if deletesAt == 0 {
-		deletesAt = at.CreatesAt
-	}
-
-	return e.CreatedAtModseq.LT_EQ(j.Int(int64(at.CreatesAt))).
-		AND(e.DeletedAtModseq.IS_NULL().OR(e.DeletedAtModseq.GT(j.Int(int64(deletesAt)))))
+	return foldercore.VisibleAt(foldercore.EntryColumns{
+		FolderID:        e.FolderID,
+		MessageID:       e.MessageID,
+		UID:             e.UID,
+		ModSeq:          e.Modseq,
+		CreatedAtModSeq: e.CreatedAtModseq,
+		DeletedAtModSeq: e.DeletedAtModseq,
+	}, at)
 }
 
 // seqNums returns a sub-query numbering entries of each folder the way they
 // were visible at the specified state. Exposed columns are "folder_id", "uid"
 // and "seq". If folders is empty, all folders are numbered.
 //
-// maxUID, when non-zero, stops the numbering at that UID. Sequence numbers are
-// positional (the count of visible entries with a lower UID), so entries above
-// the highest UID the query can match cannot affect any sequence number the
-// caller receives. Bounding the window this way keeps a fetch of a handful of
-// entries from numbering the whole folder.
+// The WHERE clause comes from the shared foldercore.SeqNumsWhere; this is only
+// the statement shell, which must stay per-dialect because AS/AsTable yield the
+// dialect's ReadableTable/SelectTable types.
 func seqNums(at *folder.ModSeqState, folders []uuid.UUID, maxUID uint32) (sub j.SelectTable, folderID j.ColumnBlob, uid, seq j.ColumnInteger) {
-	// XXX: Duplicated in folder repository code.
-	if at == nil {
-		panic("ranges.At must be set to use ranges.SeqNum or returnSeq")
-	}
-
 	e := table.FolderEntries.AS("seqnums_entries")
-
-	where := visibleAt(e, at)
-	if len(folders) != 0 {
-		where = e.FolderID.IN(sqlite.ULIDList(folders)...).AND(where)
-	}
-	if maxUID != 0 {
-		where = where.AND(e.UID.LT_EQ(j.Int(int64(maxUID))))
-	}
 
 	sub = j.SELECT(
 		e.FolderID,
@@ -121,7 +105,14 @@ func seqNums(at *folder.ModSeqState, folders []uuid.UUID, maxUID uint32) (sub j.
 		j.ROW_NUMBER().OVER(j.PARTITION_BY(e.FolderID).ORDER_BY(e.UID)).AS("seq"),
 	).
 		FROM(e).
-		WHERE(where).
+		WHERE(foldercore.SeqNumsWhere(foldercore.EntryColumns{
+			FolderID:        e.FolderID,
+			MessageID:       e.MessageID,
+			UID:             e.UID,
+			ModSeq:          e.Modseq,
+			CreatedAtModSeq: e.CreatedAtModseq,
+			DeletedAtModSeq: e.DeletedAtModseq,
+		}, folders, at, maxUID, searcherKernel{})).
 		AsTable("seqnums")
 
 	return sub, e.FolderID.From(sub), e.UID.From(sub), j.IntegerColumn("seq").From(sub)

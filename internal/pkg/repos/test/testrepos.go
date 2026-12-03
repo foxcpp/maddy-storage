@@ -36,6 +36,13 @@ func New(t *testing.T) (sqlcommon.DB, repos.Container) {
 	}
 }
 
+// DBImplementation reports the backend selected with -test.db.
+//
+// It is the only way another package can read the flag without redeclaring it:
+// a second flag.String("test.db", ...) in a package that shares a test binary
+// panics on duplicate flag registration.
+func DBImplementation() string { return *flagDB }
+
 func Sqlite(t *testing.T) (sqlite.DB, repos.Container) {
 	t.Helper()
 
