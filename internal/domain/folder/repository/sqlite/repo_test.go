@@ -1554,3 +1554,81 @@ func TestEntryTotals(t *testing.T) {
 		require.Equal(t, uint64(0), size)
 	})
 }
+
+// TestEntry_HighestModSeqRolledBackByTx pins that a transaction which allocates
+// a modseq and then rolls back leaves no trace: neither the account counter nor
+// the folder high-water mark advances, and the entry insert is gone too. A
+// client that saw the rolled-back number would otherwise hold a cursor nothing
+// will ever match.
+//
+// The invalidation is PostgreSQL's to provide: the allocation and the counter
+// bump both go through the caller's sqlcommon.Tx, so the rollback takes them
+// together (design D1). This test is what stops a future caller from allocating
+// a modseq outside the transaction that commits the change it orders.
+func TestEntry_HighestModSeqRolledBackByTx(t *testing.T) {
+	f := newFixture(t)
+	errRollback := storeerrors.LogicError{Text: "rollback"}
+
+	fld := f.mkIMAPFolder(folder.FolderINBOX)
+	msgID := f.mkMessage(1)
+
+	before := f.highestModSeq(fld)
+	acctBefore, err := f.imap.LastModSeq(f.ctx, f.acct.ID)
+	require.NoError(t, err)
+
+	err = f.rc.Tx(f.ctx, nil, func(ctx context.Context, r repos.Repos) error {
+		modSeq, err := r.IMAPFolder().NextModSeq(ctx, f.acct.ID)
+		require.NoError(t, err)
+
+		// The allocation is visible to its own transaction, otherwise the test
+		// would pass for the wrong reason.
+		visible, err := r.IMAPFolder().LastModSeq(ctx, f.acct.ID)
+		require.NoError(t, err)
+		require.Equal(t, modSeq, visible, "the allocation is visible inside its own transaction")
+
+		require.NoError(t, r.Folder().CreateEntry(ctx, folder.NewEntry(fld.ID, msgID, 1, modSeq, time.Now())))
+		return errRollback
+	})
+	require.ErrorIs(t, err, errRollback)
+
+	require.Equal(t, before, f.highestModSeq(fld),
+		"the folder counter must not advance for a rolled-back change")
+	acctAfter, err := f.imap.LastModSeq(f.ctx, f.acct.ID)
+	require.NoError(t, err)
+	require.Equal(t, acctBefore, acctAfter,
+		"the account modseq must not advance for a rolled-back change")
+
+	entries, err := f.repo.GetEntryByIDs(f.ctx, fld.ID, []uuid.UUID{msgID})
+	require.NoError(t, err)
+	require.Empty(t, entries, "the entry insert must be rolled back")
+}
+
+// TestEntry_HighestModSeqReusedAfterRollback pins the other half of the same
+// scenario: after a rolled-back allocation, the next committed change gets a
+// number at least as high as the one the rolled-back change would have taken.
+// Reusing the freed number is fine; going backwards is not, because a client
+// already holding a higher HIGHESTMODSEQ would stop seeing changes.
+func TestEntry_HighestModSeqReusedAfterRollback(t *testing.T) {
+	f := newFixture(t)
+	errRollback := storeerrors.LogicError{Text: "rollback"}
+
+	start, err := f.imap.LastModSeq(f.ctx, f.acct.ID)
+	require.NoError(t, err)
+
+	err = f.rc.Tx(f.ctx, nil, func(ctx context.Context, r repos.Repos) error {
+		_, err := r.IMAPFolder().NextModSeq(ctx, f.acct.ID)
+		require.NoError(t, err)
+		return errRollback
+	})
+	require.ErrorIs(t, err, errRollback)
+
+	var committed folder.ModSeq
+	err = f.rc.Tx(f.ctx, nil, func(ctx context.Context, r repos.Repos) error {
+		committed, err = r.IMAPFolder().NextModSeq(ctx, f.acct.ID)
+		return err
+	})
+	require.NoError(t, err)
+
+	require.GreaterOrEqual(t, committed, start+1,
+		"a committed allocation must reuse or exceed the freed number, never skip backwards")
+}
