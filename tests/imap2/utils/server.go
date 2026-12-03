@@ -19,12 +19,15 @@ import (
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
+	recentpostgres "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/postgres"
 	recentsqlcommon "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/sqlite"
+	folderpostgres "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/postgres"
 	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	metaonlypostgres "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/postgres"
 	metaonlysqlite "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher/scan"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
@@ -32,7 +35,9 @@ import (
 	quotausecase "github.com/foxcpp/maddy-storage/internal/domain/quota/usecase"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/pkg/imap2"
 )
 
@@ -254,24 +259,38 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	db, rc := testrepos.New(t)
 	repoContainer = rc
 
-	// recents, watcher and searcher are still the SQLite-dialect
-	// implementations on both arms. That is deliberate and important: this
-	// task only makes the fixture dispatch on -test.db, while the dialect pair
-	// for each of the three is picked per backend in new.go (Task 15). Until
-	// then a -test.db=postgres run through this harness emits SQLite syntax
-	// (the X'..' blob literal) and fails inside APPEND and STATUS. Do not
-	// "fix" the mismatch here; it is Task 15's.
-	recents = recentsqlcommon.New(db)
-	watcher = foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
-		PollInterval:   time.Second,
-		MaxSyncEntries: 10000,
-	}, db)
-
-	searcher = scan.New(scan.Cfg{
-		BatchSize: 100,
-	}, metaonlysqlite.New(db, metaonlysqlite.Cfg{
-		MaxResults: 1000,
-	}), rc.Message(), blobStore)
+	// The three dialect-specific pieces are picked by the concrete handle
+	// type, mirroring new.go's two arms. A type switch rather than
+	// testrepos.DBImplementation() keeps exhaustiveness a compile-time
+	// concern in the production path and leaves exactly one string-dispatch
+	// idiom (the fixture). postgres.DB satisfies sqlcommon.DB, so db keeps
+	// its widened type.
+	switch hdb := db.(type) {
+	case sqlite.DB:
+		recents = recentsqlcommon.New(hdb)
+		watcher = foldersqlite.NewWatcher(foldersqlite.WatcherConfig{
+			PollInterval:   time.Second,
+			MaxSyncEntries: 10000,
+		}, hdb)
+		searcher = scan.New(scan.Cfg{
+			BatchSize: 100,
+		}, metaonlysqlite.New(hdb, metaonlysqlite.Cfg{
+			MaxResults: 1000,
+		}), rc.Message(), blobStore)
+	case postgres.DB:
+		recents = recentpostgres.New(hdb)
+		watcher = folderpostgres.NewWatcher(folderpostgres.WatcherConfig{
+			PollInterval:   time.Second,
+			MaxSyncEntries: 10000,
+		}, hdb)
+		searcher = scan.New(scan.Cfg{
+			BatchSize: 100,
+		}, metaonlypostgres.New(hdb, metaonlypostgres.Cfg{
+			MaxResults: 1000,
+		}), rc.Message(), blobStore)
+	default:
+		t.Fatalf("unknown database type %T", db)
+	}
 
 	s := &Server{}
 	s.T = t

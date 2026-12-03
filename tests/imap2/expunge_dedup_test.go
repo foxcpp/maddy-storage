@@ -27,12 +27,8 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
 	maddyimap2 "github.com/foxcpp/maddy-storage/pkg/imap2"
 	"github.com/foxcpp/maddy-storage/tests/imap2/utils"
-	j "github.com/go-jet/jet/v2/sqlite"
 	"github.com/stretchr/testify/require"
 )
 
@@ -303,11 +299,7 @@ func TestExpungeExpiredMessageDoesNotUnlinkConcurrentAdoption(t *testing.T) {
 	id := ids[0]
 	_, err = s.Message.DeleteByIDs(ctx, acct.ID, created.Folder.ID, []uuid.UUID{created.Msg.ID})
 	require.NoError(t, err)
-	_, err = s.DB.Exec(ctx, table.FolderEntries.UPDATE().
-		SET(table.FolderEntries.DeletedAt.SET(j.Int64(time.Now().Add(-2*time.Hour).UnixMilli()))).
-		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(created.Folder.ID)).
-			AND(table.FolderEntries.MessageID.EQ(sqlite.ULID(created.Msg.ID)))))
-	require.NoError(t, err)
+	backdateEntryDeletedAt(t, ctx, s.DB, created.Folder.ID, created.Msg.ID, time.Now().Add(-2*time.Hour))
 	_, err = sweeper.Select(folder.FolderINBOX, nil).Wait()
 	require.NoError(t, err)
 	expunged := make(chan error, 1)
@@ -318,11 +310,7 @@ func TestExpungeExpiredMessageDoesNotUnlinkConcurrentAdoption(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for cleanup unlink")
 	}
-	var rows []model.MessagesExternalIDCounters
-	err = s.DB.Query(ctx, j.SELECT(table.MessagesExternalIDCounters.AllColumns).
-		FROM(table.MessagesExternalIDCounters).
-		WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))), &rows)
-	require.NoError(t, err)
+	rows := externalIDCounters(t, ctx, s.DB, id)
 	require.Empty(t, rows, "claim must commit before the unlink gate")
 	appended := make(chan error, 1)
 	go func() {

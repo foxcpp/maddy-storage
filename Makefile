@@ -23,19 +23,15 @@ generate-jetdb-sqlite: imapctl
 	@rm $(TMPDIR)/maddy-storage-jetdb-gen.db
 
 .PHONY: generate-jetdb-postgres
-generate-jetdb-postgres:
+generate-jetdb-postgres: imapctl
 	@docker rm -f jetdb-pg >/dev/null 2>&1 || true
 	@docker run -d --rm --name jetdb-pg -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=jetdb \
 	  -p 55436:5432 postgres:16-alpine >/dev/null
 	@for i in $$(seq 1 60); do PGPASSWORD=pw psql -h 127.0.0.1 -p 55436 -U postgres -d jetdb \
 	  -c 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
-	# Apply only the Up half: the migration file contains a goose Down section that
-	# would otherwise drop every table again, leaving jet nothing to introspect.
-	@sed '/^-- +goose Down/,$$d' internal/repository/postgres/migrations/00001_init.sql \
-	  > $(TMPDIR)/maddy-jetdb-pg.sql
-	PGPASSWORD=pw psql -h 127.0.0.1 -p 55436 -U postgres -d jetdb -v ON_ERROR_STOP=1 \
-	  -q -f $(TMPDIR)/maddy-jetdb-pg.sql
-	@rm -f $(TMPDIR)/maddy-jetdb-pg.sql
+	$(BINDIR)/imapctl \
+	  --postgres "host=127.0.0.1 port=55436 user=postgres password=pw dbname=jetdb sslmode=disable" \
+	  db migrations-up
 	$(GO) tool github.com/go-jet/jet/v2/cmd/jet -source=postgres \
 	  -dsn="host=127.0.0.1 port=55436 user=postgres password=pw dbname=jetdb sslmode=disable" \
 	  -schema=public -skip-model \

@@ -16,6 +16,7 @@ func UseSchema(schema string) {
 	ChangelogEntries = ChangelogEntries.FromSchema(schema)
 	FolderEntries = FolderEntries.FromSchema(schema)
 	Folders = Folders.FromSchema(schema)
+	GooseDbVersion = GooseDbVersion.FromSchema(schema)
 	ImapFolders = ImapFolders.FromSchema(schema)
 	MessageFlags = MessageFlags.FromSchema(schema)
 	MessageParts = MessageParts.FromSchema(schema)

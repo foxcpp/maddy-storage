@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"time"
 
 	maddy_storage "github.com/foxcpp/maddy-storage"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
@@ -13,7 +14,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	storagecli "github.com/foxcpp/maddy-storage/pkg/cli"
 	"github.com/urfave/cli/v2"
 	"go.uber.org/zap"
@@ -59,13 +59,25 @@ func storageInit(c *cli.Context) (storagecli.App, error) {
 		}
 	}
 
-	if c.IsSet("sqlite") {
-		comps.DB, err = sqlite.New(c.Path("sqlite"), maddy_storage.DefaultSQLiteConfig())
+	if c.IsSet("sqlite") && c.IsSet("postgres") {
+		return storagecli.App{}, cli.Exit("specify either --sqlite or --postgres, not both", 2)
+	}
+
+	switch {
+	case c.IsSet("postgres"):
+		comps.DB, err = maddy_storage.NewPostgres(c.String("postgres"), maddy_storage.PostgresConfig{
+			SlowLogThreshold: time.Second,
+		})
 		if err != nil {
 			return storagecli.App{}, err
 		}
-	} else {
-		return storagecli.App{}, cli.Exit("Missing DB path", 2)
+	case c.IsSet("sqlite"):
+		comps.DB, err = maddy_storage.NewSQLite(c.Path("sqlite"), maddy_storage.DefaultSQLiteConfig())
+		if err != nil {
+			return storagecli.App{}, err
+		}
+	default:
+		return storagecli.App{}, cli.Exit("one of --sqlite or --postgres is required", 2)
 	}
 
 	container, err := maddy_storage.New(comps, cfg)
@@ -99,6 +111,10 @@ func main() {
 			Name:      "sqlite",
 			TakesFile: true,
 			Usage:     "Path to the sqlite3 database file",
+		},
+		&cli.StringFlag{
+			Name:  "postgres",
+			Usage: "PostgreSQL DSN to connect to (host=... port=... user=... password=... dbname=... sslmode=...)",
 		},
 		&cli.StringFlag{
 			Name:  "blobfs",

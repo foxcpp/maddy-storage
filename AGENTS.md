@@ -48,6 +48,8 @@ go test ./...
 
 # Integration IMAP tests (uses in-memory SQLite by default)
 go test ./tests/imap2/...
+# The same suite against PostgreSQL (untagged; selected at run time)
+go test ./tests/imap2/... -test.db=postgres
 
 # imaptest scripted tests (requires external imaptest binary)
 go test -tags imaptest ./tests/imap2/ -test.imaptest=/path/to/imaptest
@@ -80,6 +82,39 @@ go run ./cmd/imapd -listen 127.0.0.1:1143 -blobfs /tmp/msgs -sqlite /tmp/imapsql
 
 Then you can connect to 127.0.0.1:1143 using any tool or IMAP client and run
 commands manually to verify behavior.
+
+### PostgreSQL backend
+
+`imapd` and `imapctl` accept exactly one backend: either a SQLite path
+(`-sqlite` / `--sqlite`) or a PostgreSQL DSN (`-postgres` / `--postgres`).
+Supplying both, or neither, is a fatal error naming both flags.
+
+```sh
+docker run -d --rm --name pgman -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=maddy \
+  -p 55437:5432 postgres:16-alpine
+DSN="host=127.0.0.1 port=55437 user=postgres password=pw dbname=maddy sslmode=disable"
+
+# Apply migrations (goose records them in goose_db_version).
+go run ./cmd/imapctl --postgres "$DSN" db migrations-up
+
+# Create account foxcpp@maddy.test
+go run ./cmd/imapctl --postgres "$DSN" account create foxcpp@maddy.test
+
+# Start IMAP server on 127.0.0.1:1144.
+go run ./cmd/imapd -listen 127.0.0.1:1144 -blobfs /tmp/msgs2 -postgres "$DSN"
+```
+
+The test suites are untagged and select the backend at run time with
+`-test.db=sqlite` (the default) or `-test.db=postgres`. The PostgreSQL fixture
+starts a testcontainers `postgres:16-alpine` server and clones a migrated
+template database per test; pass `-test.pg-dsn` to use an existing server
+instead:
+
+```sh
+go test ./tests/imap2/ -count=1 -test.db=sqlite
+go test ./tests/imap2/ -count=1 -test.db=postgres
+go test ./tests/imap2/ -count=1 -test.db=postgres -test.pg-dsn="$DSN"
+```
 
 ## Conventions
 
