@@ -3,8 +3,8 @@
 CREATE TABLE accounts (
       id bytea NOT NULL PRIMARY KEY,
       name text NOT NULL UNIQUE,
-      created_at bigint NOT NULL DEFAULT (extract(epoch from now())::bigint),
-      updated_at bigint NOT NULL DEFAULT (extract(epoch from now())::bigint),
+      created_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint),
+      updated_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint),
       namespace bytea NOT NULL DEFAULT '\x7b7d', -- {}
 
       UNIQUE(name)
@@ -18,7 +18,7 @@ CREATE TABLE account_quotas (
     max_message_count bigint DEFAULT NULL,
     max_total_size bigint DEFAULT NULL,
 
-    updated_at bigint NOT NULL DEFAULT (extract(epoch from now())::bigint)
+    updated_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint)
 );
 
 CREATE TABLE account_quotas_usage (
@@ -28,7 +28,7 @@ CREATE TABLE account_quotas_usage (
     message_count bigint DEFAULT 0,
     total_size bigint DEFAULT 0,
 
-    updated_at bigint NOT NULL DEFAULT (extract(epoch from now())::bigint)
+    updated_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint)
 );
 
 CREATE TABLE folders (
@@ -49,8 +49,8 @@ CREATE TABLE folders (
      sort_order bigint NOT NULL DEFAULT 1,
 
      meta bytea NOT NULL DEFAULT '\x7b7d', -- {}
-     created_at bigint NOT NULL DEFAULT (extract(epoch from now())::bigint),
-     updated_at bigint NOT NULL DEFAULT (extract(epoch from now())::bigint),
+     created_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint),
+     updated_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint),
 
      UNIQUE(account_id, path),
      UNIQUE(parent_id, name),
@@ -77,8 +77,8 @@ CREATE TABLE messages (
       total_size bigint NOT NULL DEFAULT 0,
       modseq bigint NOT NULL,
       created_at_modseq bigint NOT NULL,
-      created_at bigint NOT NULL DEFAULT (extract(epoch from now())::bigint),
-      updated_at bigint NOT NULL DEFAULT (extract(epoch from now())::bigint),
+      created_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint),
+      updated_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint),
       meta bytea NOT NULL DEFAULT '\x7b7d', -- {}
       content bytea NOT NULL DEFAULT '\x7b7d',
 
@@ -129,7 +129,7 @@ CREATE TABLE folder_entries (
     created_at_modseq bigint NOT NULL,
     deleted_at_modseq bigint DEFAULT NULL,
 
-    created_at bigint NOT NULL DEFAULT (extract(epoch from now())::bigint),
+    created_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint),
     deleted_at bigint DEFAULT NULL,
 
     UNIQUE(folder_id, uid),
@@ -206,7 +206,7 @@ CREATE UNIQUE INDEX messages_external_id_counters_pending_delete
 -- Append-only event log. No foreign keys on purpose: entries must outlive
 -- the account/folder/message they describe (e.g. 'account.deleted').
 CREATE TABLE changelog_entries (
-    at bigint NOT NULL DEFAULT (extract(epoch from now())::bigint),
+    at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint),
     type text NOT NULL,
 
     account_id bytea NOT NULL,
@@ -244,13 +244,21 @@ CREATE TRIGGER messages_external_id_counters_inc_trg
     EXECUTE FUNCTION messages_external_id_counters_inc();
 -- +goose StatementEnd
 
+-- Sample the grace-period stamp with floor(), never with a bare cast.
+--
+-- numeric::bigint ROUNDS in PostgreSQL (1796300410.93 becomes 1796300411),
+-- while SQLite's unixepoch('now') truncates. A rounded stamp can therefore sit
+-- up to one second in the future, and because every grace-period comparison is
+-- strict (<) the tombstone becomes invisible to a cutoff of "now + 1 s" and is
+-- never reclaimed. All epoch defaults in this file use floor() for the same
+-- reason.
 -- +goose StatementBegin
 CREATE FUNCTION messages_external_id_counters_dec() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
     UPDATE messages_external_id_counters
     SET copies = copies - 1,
-        pending_since = CASE WHEN copies - 1 = 0 THEN extract(epoch from now())::bigint ELSE NULL END
+        pending_since = CASE WHEN copies - 1 = 0 THEN floor(extract(epoch from now()))::bigint ELSE NULL END
     WHERE external_id = OLD.external_blob_id;
     RETURN OLD;
 END;
