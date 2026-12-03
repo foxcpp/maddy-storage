@@ -8,6 +8,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
+	recentcore "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
@@ -28,22 +29,6 @@ func blob(id uuid.UUID) j.BlobExpression {
 	return j.Blob(id[:])
 }
 
-func asDTO(folderID uuid.UUID, uid uint32, modSeq folder.ModSeq) model.RecentUids {
-	return model.RecentUids{
-		FolderID: folderID[:],
-		UID:      int64(uid),
-		Modseq:   int64(modSeq),
-	}
-}
-
-func asSet(rows []model.RecentUids) recent.Set {
-	set := imap.UIDSet{}
-	for _, r := range rows {
-		set.AddNum(imap.UID(r.UID))
-	}
-	return recent.Set{Set: set, Size: len(rows)}
-}
-
 func where(folderID uuid.UUID, modSeqLe folder.ModSeq) j.BoolExpression {
 	return table.RecentUids.FolderID.EQ(blob(folderID)).
 		AND(table.RecentUids.Modseq.LT_EQ(j.Int(int64(modSeqLe))))
@@ -57,7 +42,7 @@ func (t Tracker) PopRecents(ctx context.Context, folderID uuid.UUID, modSeqLe fo
 	if err := t.db.Query(ctx, stmt, &rows); err != nil {
 		return recent.Set{}, storeerrors.InternalError{Reason: fmt.Errorf("failed to fetch recent flag state: %w", err)}
 	}
-	return asSet(rows), nil
+	return recentcore.AsSet(rows), nil
 }
 
 func (t Tracker) GetRecents(ctx context.Context, folderID uuid.UUID, modSeqLe folder.ModSeq) (recent.Set, error) {
@@ -68,7 +53,7 @@ func (t Tracker) GetRecents(ctx context.Context, folderID uuid.UUID, modSeqLe fo
 	if err := t.db.Query(ctx, stmt, &rows); err != nil {
 		return recent.Set{}, storeerrors.InternalError{Reason: fmt.Errorf("failed to fetch recent flag state: %w", err)}
 	}
-	return asSet(rows), nil
+	return recentcore.AsSet(rows), nil
 }
 
 func (t Tracker) insert(ctx context.Context, rows []model.RecentUids) error {
@@ -87,13 +72,13 @@ func (t Tracker) insert(ctx context.Context, rows []model.RecentUids) error {
 }
 
 func (t Tracker) AddRecent(ctx context.Context, folderID uuid.UUID, uid imap.UID, modSeq folder.ModSeq) error {
-	return t.insert(ctx, []model.RecentUids{asDTO(folderID, uint32(uid), modSeq)})
+	return t.insert(ctx, []model.RecentUids{recentcore.AsDTO(folderID, uint32(uid), modSeq)})
 }
 
 func (t Tracker) AddRecentEntries(ctx context.Context, ents []folder.Entry) error {
 	rows := make([]model.RecentUids, len(ents))
 	for i, ent := range ents {
-		rows[i] = asDTO(ent.FolderID, ent.IMAPUID, ent.ModSeq)
+		rows[i] = recentcore.AsDTO(ent.FolderID, ent.IMAPUID, ent.ModSeq)
 	}
 	return t.insert(ctx, rows)
 }

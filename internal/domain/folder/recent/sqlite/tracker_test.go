@@ -8,16 +8,25 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
-	accountsql "github.com/foxcpp/maddy-storage/internal/domain/account/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
+	recentpostgres "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/postgres"
 	recentsql "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/sqlite"
-	foldersqlite "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
+	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
+
+// newTracker picks the tracker matching the backend selected with -test.db, so
+// the same assertions guard both implementations.
+func newTracker(db sqlcommon.DB) recent.Tracker {
+	if testrepos.DBImplementation() == "postgres" {
+		return recentpostgres.New(db)
+	}
+	return recentsql.New(db)
+}
 
 type fixture struct {
 	t       *testing.T
@@ -32,18 +41,16 @@ func newFixture(t *testing.T) *fixture {
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
-	db, err := sqlite.NewMemory(sqlite.Cfg{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	db, rc := testrepos.New(t)
 
 	acct, err := account.NewAccount("test")
 	require.NoError(t, err)
-	require.NoError(t, accountsql.New(db).Create(ctx, acct))
+	require.NoError(t, rc.Account().Create(ctx, acct))
 
 	return &fixture{
 		t: t, ctx: ctx, acct: acct,
-		tracker: recentsql.New(db),
-		folders: foldersqlite.New(db),
+		tracker: newTracker(db),
+		folders: rc.Folder(),
 	}
 }
 
