@@ -4,6 +4,8 @@ package testrepos
 
 import (
 	"database/sql"
+	"os"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -78,10 +80,18 @@ func TestNoDatabaseLeaksAcrossCycles(t *testing.T) {
 		}
 	})
 
+	// Only this process's databases are counted: one CI service container
+	// hosts every package binary at once, so a server-wide count is a
+	// cross-process total that would fail a correct run. pgFreshDatabaseName
+	// and pgFreshTemplateName both embed "_<pid>_"; strpos is used rather than
+	// LIKE because "_" is a single-character wildcard in LIKE. The template is
+	// excluded explicitly: its name carries the same pid segment.
 	var n int
+	suffix := "_" + strconv.Itoa(os.Getpid()) + "_"
 	require.NoError(t, admin.QueryRow(
-		`SELECT count(*) FROM pg_database WHERE datname LIKE 'maddy_test_%' AND datname <> $1`,
-		pgTemplateName(t),
+		`SELECT count(*) FROM pg_database
+		 WHERE datname LIKE 'maddy_test_%' AND strpos(datname, $1) > 0 AND datname <> $2`,
+		suffix, pgTemplateName(t),
 	).Scan(&n))
 	// The bound is deliberately tight: a leak of all 100 clones is exactly what
 	// this test exists to catch.

@@ -30,7 +30,7 @@ import (
 // its own, so tests may run in parallel and mutate freely.
 
 var (
-	flagPgDSN = flag.String("test.pg-dsn", "", "PostgreSQL DSN to use instead of starting a container")
+	flagPgDSN = flag.String("test.pg-dsn", os.Getenv("TEST_PG_DSN"), "PostgreSQL DSN to use instead of starting a container")
 
 	pgFixtureOnce sync.Once
 	pgAdminDSN    string

@@ -2,6 +2,7 @@ package testrepos
 
 import (
 	"flag"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -14,8 +15,20 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 )
 
+// defaultOrEnv returns the value of the environment variable key, or fallback
+// when it is unset. The backend is selected by -test.db, but CI cannot pass a
+// flag to a package whose test binary does not link this package: every such
+// binary rejects the unknown flag before running any test, so `go test ./...`
+// would abort. An environment default lets plain `go test ./...` work.
+func defaultOrEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
 var (
-	flagDB         = flag.String("test.db", "sqlite", "Database/repository implementation to use")
+	flagDB         = flag.String("test.db", defaultOrEnv("TEST_DB", "sqlite"), "Database/repository implementation to use")
 	flagSqliteFile = flag.Bool("test.sqlite-file", false, "When SQLite is used, use file instead of in-memory DB")
 )
 
