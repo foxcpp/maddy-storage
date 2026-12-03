@@ -32,7 +32,7 @@ func initDeleteTestUsecase(t *testing.T) (Usecase, *storememory.Store, repos.Rep
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
 	blobStore := storememory.New()
-	db, repoContainer := testrepos.Sqlite(t)
+	db, repoContainer := testrepos.New(t)
 
 	acctUC := accountusecase.NewAccount(
 		accountusecase.Cfg{},

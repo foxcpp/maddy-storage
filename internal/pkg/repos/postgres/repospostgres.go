@@ -13,6 +13,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	folderpostgres "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	messagepostgres "github.com/foxcpp/maddy-storage/internal/domain/message/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	quotapostgres "github.com/foxcpp/maddy-storage/internal/domain/quota/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
@@ -58,8 +59,10 @@ func (s postgresTx) IMAPFolder() folder.IMAPRepo {
 }
 
 func (s postgresTx) Message() message.Repo {
-	// TODO(task 12)
-	return nil
+	if s.message == nil {
+		s.message = messagepostgres.NewTx(s.tx)
+	}
+	return s.message
 }
 
 func (s postgresTx) ChangeLog() changelog.Repo {
@@ -128,6 +131,7 @@ func New(_ ReposConfig, db postgres.DB) repos.Container {
 			folders:     folderpostgres.New(db),
 			imapFolders: folderpostgres.NewIMAP(db),
 			changeLog:   changelogpostgres.New(db),
+			message:     messagepostgres.New(db),
 			quota:       quotapostgres.New(db),
 		},
 		DB: db,

@@ -33,7 +33,7 @@ func initMessageTestUsecase(t *testing.T) (Usecase, *storememory.Store, *account
 
 	blobStore := storememory.New()
 
-	db, repos := testrepos.Sqlite(t)
+	db, repos := testrepos.New(t)
 
 	acctUC := accountusecase.NewAccount(
 		accountusecase.Cfg{},

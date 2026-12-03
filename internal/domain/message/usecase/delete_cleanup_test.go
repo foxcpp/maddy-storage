@@ -17,9 +17,6 @@ import (
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
-	j "github.com/go-jet/jet/v2/sqlite"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,11 +27,7 @@ import (
 func expireEntry(t *testing.T, env *dedupEnv, folderID, msgID uuid.UUID) {
 	t.Helper()
 
-	_, err := env.db.Exec(env.ctx, table.FolderEntries.UPDATE().
-		SET(table.FolderEntries.DeletedAt.SET(j.Int64(time.Now().Add(-2*time.Hour).UnixMilli()))).
-		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(folderID)).
-			AND(table.FolderEntries.MessageID.EQ(sqlite.ULID(msgID)))))
-	require.NoError(t, err)
+	expireEntryAt(t, env.ctx, env.db, folderID, msgID, time.Now().Add(-2*time.Hour))
 }
 
 type cleanupRequestLocker struct {
@@ -403,18 +396,12 @@ func TestCleanDeletedPurgesEntryWithNulledMessage(t *testing.T) {
 
 	// Reproduce the pre-existing damage directly: the ON DELETE SET NULL foreign
 	// key clears message_id while the entry survives.
-	_, err = env.db.Exec(env.ctx, table.Messages.DELETE().
-		WHERE(table.Messages.ID.EQ(sqlite.ULID(msg.ID))))
-	require.NoError(t, err)
+	deleteMessageRaw(t, env.ctx, env.db, msg.ID)
 	got, err := env.container.Folder().GetEntryByIDs(env.ctx, inbox.ID, []uuid.UUID{msg.ID})
 	require.NoError(t, err)
 	require.Empty(t, got, "precondition: the entry no longer has a message")
 
-	_, err = env.db.Exec(env.ctx, table.FolderEntries.UPDATE().
-		SET(table.FolderEntries.DeletedAt.SET(j.Int64(time.Now().Add(-2*time.Hour).UnixMilli()))).
-		WHERE(table.FolderEntries.FolderID.EQ(sqlite.ULID(inbox.ID)).
-			AND(table.FolderEntries.UID.EQ(j.Int(int64(ents[0].IMAPUID))))))
-	require.NoError(t, err)
+	expireEntryByUID(t, env.ctx, env.db, inbox.ID, ents[0].IMAPUID, time.Now().Add(-2*time.Hour))
 	requireEntryExpiredWithoutMessage(t, env, inbox.ID)
 
 	require.NoError(t, uc.CleanDeleted(env.ctx, acct.ID, inbox.ID))

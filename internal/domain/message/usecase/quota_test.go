@@ -20,9 +20,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
-	j "github.com/go-jet/jet/v2/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -44,7 +42,7 @@ type quotaFixture struct {
 	uc       messageusecase.Usecase
 	blobs    *storememory.Store
 	acct     *account.Account
-	db       sqlite.DB
+	db       sqlcommon.DB
 	repos    repos.Container
 	searcher searcher.Searcher
 }
@@ -54,7 +52,7 @@ func newQuotaFixture(t *testing.T, cfg messageusecase.Config) *quotaFixture {
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	blobs := storememory.New()
-	db, rs := testrepos.Sqlite(t)
+	db, rs := testrepos.New(t)
 	srch := searchersqlite.New(db, searchersqlite.Cfg{})
 
 	acctUC := accountusecase.NewAccount(accountusecase.Cfg{}, rs, accountusecase.StubAuth{})
@@ -131,11 +129,7 @@ func (f *quotaFixture) entryUID(msgID uuid.UUID) uint32 {
 func (f *quotaFixture) setEntryDeletedAt(msgID uuid.UUID, at time.Time) {
 	f.t.Helper()
 
-	stmt := table.FolderEntries.UPDATE(table.FolderEntries.DeletedAt).
-		SET(table.FolderEntries.DeletedAt.SET(j.Int64(at.UnixMilli()))).
-		WHERE(table.FolderEntries.MessageID.EQ(sqlite.ULID(msgID)))
-	_, err := f.db.Exec(f.ctx, stmt)
-	require.NoError(f.t, err)
+	expireEntryOfMessage(f.t, f.ctx, f.db, msgID, at)
 }
 
 // inboxTotals reports what the folder actually contains, independently of the

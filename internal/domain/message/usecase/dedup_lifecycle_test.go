@@ -24,9 +24,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
-	j "github.com/go-jet/jet/v2/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -52,13 +50,13 @@ func initDedupTestUsecaseRepos(t *testing.T, cfg dedup.Config) (Usecase, *storem
 	return uc, blobs, temp, acct, container
 }
 
-func initDedupTestUsecaseDB(t *testing.T, cfg dedup.Config) (Usecase, *storememory.Store, *storememory.Store, *account.Account, repos.Container, sqlite.DB) {
+func initDedupTestUsecaseDB(t *testing.T, cfg dedup.Config) (Usecase, *storememory.Store, *storememory.Store, *account.Account, repos.Container, sqlcommon.DB) {
 	t.Helper()
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	blobStore := storememory.New()
 	tempStore := storememory.New()
-	db, container := testrepos.Sqlite(t)
+	db, container := testrepos.New(t)
 
 	acctUC := accountusecase.NewAccount(accountusecase.Cfg{}, container, accountusecase.StubAuth{})
 	acct, err := acctUC.Create(ctx, "test_account")
@@ -755,10 +753,7 @@ func TestDedup_SweepPreservesRefreshedTombstone(t *testing.T) {
 	raw := attachmentMessageRaw("a.txt", body)
 	failAfterPublication(t, uc, acct, raw)
 	id := dedupStoreNames(blobs)[0]
-	_, err := db.Exec(ctx, table.MessagesExternalIDCounters.UPDATE().
-		SET(table.MessagesExternalIDCounters.PendingSince.SET(j.Int(time.Now().Add(-24*time.Hour).Unix()))).
-		WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))))
-	require.NoError(t, err)
+	setPendingSince(t, ctx, db, id, time.Now().Add(-24*time.Hour).Unix())
 	old, err := container.Message().OrphanExternalIDs(ctx, time.Now().Add(-time.Hour), 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{id}, old, "initial tombstone must be expired")
@@ -818,10 +813,7 @@ func TestDedup_SweepPositiveSubsecondGrace(t *testing.T) {
 			// The second tombstone is in the cutoff second; it could have
 			// been stamped after the actual cutoff despite comparing equal.
 			stamp := cutoff.Unix() - 1 + int64(i)
-			_, err := db.Exec(ctx, table.MessagesExternalIDCounters.UPDATE().
-				SET(table.MessagesExternalIDCounters.PendingSince.SET(j.Int(stamp))).
-				WHERE(table.MessagesExternalIDCounters.ExternalID.EQ(j.String(id))))
-			require.NoError(t, err)
+			setPendingSince(t, ctx, db, id, stamp)
 		}
 	}}
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 200*time.Millisecond))

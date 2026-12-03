@@ -21,7 +21,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -33,7 +33,7 @@ import (
 type dedupEnv struct {
 	t         *testing.T
 	ctx       context.Context
-	db        sqlite.DB
+	db        sqlcommon.DB
 	container repos.Container
 	searcher  searcher.Searcher
 	blobs     *storememory.Store
@@ -45,7 +45,7 @@ type dedupEnv struct {
 func newDedupEnv(t *testing.T) *dedupEnv {
 	t.Helper()
 
-	db, container := testrepos.Sqlite(t)
+	db, container := testrepos.New(t)
 	return &dedupEnv{
 		t:         t,
 		ctx:       contextlib.WithLogger(context.Background(), zaptest.NewLogger(t)),
