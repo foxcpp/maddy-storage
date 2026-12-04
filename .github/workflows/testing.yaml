@@ -33,9 +33,11 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16-alpine
         env:
-          POSTGRES_PASSWORD: pw
+          # User is postgres because we use superuser to manipulate
+          # databases (templates/snapshotting).
+          POSTGRES_PASSWORD: maddy
           POSTGRES_DB: maddy
         ports: ['5432:5432']
         options: >-
@@ -47,26 +49,26 @@ jobs:
         with:
           go-version-file: 'go.mod'
       - parallel:
-        - name: "Unit & module tests (mattn/go-sqlite3 driver)"
+        - name: "Unit & module tests (sqlite3 backend, mattn/go-sqlite3 driver)"
           run: |
             go test ./...
-        - name: "Unit & module tests (modernc.org/sqlite driver)"
+        - name: "Unit & module tests (sqlite3 backend, modernc.org/sqlite driver)"
           run: |
             go test -tags modernc ./...
         - name: "Unit & module tests (postgres backend)"
           env:
             TEST_DB: postgres
-            TEST_PG_DSN: host=localhost port=5432 user=postgres password=pw dbname=maddy sslmode=disable
+            TEST_PG_DSN: host=localhost port=5432 user=maddy password=maddy dbname=maddy sslmode=disable
           run: |
-            go test ./... -count=1
+            go test -tags postgres ./... -count=1
   imaptest:
     name: "Run imaptest"
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16-alpine
         env:
-          POSTGRES_PASSWORD: pw
+          POSTGRES_PASSWORD: maddy
           POSTGRES_DB: maddy
         ports: ['5432:5432']
         options: >-
@@ -82,30 +84,15 @@ jobs:
           wget -O /usr/local/bin/imaptest 'https://github.com/dovecot/imaptest/releases/download/latest/imaptest-x86_64-ubuntu-24.04'
           chmod +x /usr/local/bin/imaptest
       - parallel:
-          - name: "imaptest (mattn/go-sqlite3 driver)"
+          - name: "imaptest (sqlite3 backend, mattn/go-sqlite3 driver)"
             run: |
-              go test -tags imaptest ./tests/imap2 \
-                -run '^TestImaptest.*$' \
-                -test.imaptest /usr/local/bin/imaptest \
-                -test.imaptest-rawlog \
-                -test.imaptest-dir \
-                $PWD/tests/imap2/imaptest/tests
-          - name: "imaptest (modernc.org/sqlite driver)"
+              go test -tags imaptest ./tests/imap2
+          - name: "imaptest (sqlite3 backend, modernc.org/sqlite driver)"
             run: |
-              go test -tags 'imaptest modernc' ./tests/imap2 \
-                -run '^TestImaptest.*$' \
-                -test.imaptest /usr/local/bin/imaptest \
-                -test.imaptest-rawlog \
-                -test.imaptest-dir \
-                $PWD/tests/imap2/imaptest/tests
+              go test -tags 'imaptest modernc' ./tests/imap2
           - name: "imaptest (postgres backend)"
             env:
               TEST_DB: postgres
               TEST_PG_DSN: host=localhost port=5432 user=postgres password=pw dbname=maddy sslmode=disable
             run: |
-              go test -tags imaptest ./tests/imap2 \
-                -run '^TestImaptest.*$' \
-                -test.imaptest /usr/local/bin/imaptest \
-                -test.imaptest-rawlog \
-                -test.imaptest-dir \
-                $PWD/tests/imap2/imaptest/tests
+              go test -tags imaptest ./tests/imap2
