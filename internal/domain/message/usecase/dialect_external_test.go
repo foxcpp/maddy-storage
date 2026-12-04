@@ -7,8 +7,8 @@ import (
 	"uuid"
 
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	sqlitetable "github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
@@ -34,7 +34,7 @@ func expireEntryOfMessage(t *testing.T, ctx context.Context, db sqlcommon.DB, ms
 	if backendIsPostgres() {
 		_, err := db.Exec(ctx, table.FolderEntries.UPDATE().
 			SET(table.FolderEntries.DeletedAt.SET(j.Int64(to.UnixMilli()))).
-			WHERE(table.FolderEntries.MessageID.EQ(kernel.ULID(msgID))))
+			WHERE(table.FolderEntries.MessageID.EQ(postgres.ULID(msgID))))
 		require.NoError(t, err)
 		return
 	}

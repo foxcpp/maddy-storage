@@ -15,7 +15,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	ps "github.com/go-jet/jet/v2/postgres"
@@ -52,7 +51,7 @@ func (r repo) selectFlags(ctx context.Context, ids []uuid.UUID) ([]model.Message
 
 	stmt := ps.SELECT(table.MessageFlags.AllColumns).
 		FROM(table.MessageFlags).
-		WHERE(table.MessageFlags.MessageID.IN(kernel.ULIDList(ids)...)).
+		WHERE(table.MessageFlags.MessageID.IN(postgres.ULIDList(ids)...)).
 		ORDER_BY(table.MessageFlags.Flag.ASC())
 	if err := r.executor.Query(ctx, stmt, &dtos); err != nil {
 		return nil, err
@@ -127,14 +126,14 @@ func (r repo) GetByIDs(ctx context.Context, modSeqGt folder.ModSeq, partial mess
 	if partial.Has(message.PartialMsgParts) {
 		partsStmt := ps.SELECT(table.MessageParts.AllColumns).
 			FROM(table.MessageParts).
-			WHERE(table.MessageParts.MessageID.IN(kernel.ULIDList(ids)...)).
+			WHERE(table.MessageParts.MessageID.IN(postgres.ULIDList(ids)...)).
 			ORDER_BY(table.MessageParts.Order.ASC())
 		if err := r.executor.Query(ctx, partsStmt, &parts); err != nil {
 			return nil, storeerrors.InternalError{Reason: fmt.Errorf("find parts: %w", err)}
 		}
 	}
 
-	where := table.Messages.ID.IN(kernel.ULIDList(ids)...)
+	where := table.Messages.ID.IN(postgres.ULIDList(ids)...)
 	if modSeqGt != 0 {
 		where = where.AND(table.Messages.Modseq.GT(ps.Int(int64(modSeqGt))))
 	}
@@ -268,7 +267,7 @@ func (r repo) DeleteUnreferencedByIDs(ctx context.Context, ids ...uuid.UUID) ([]
 
 	var dtos []model.Messages
 	stmt := table.Messages.DELETE().
-		WHERE(table.Messages.ID.IN(kernel.ULIDList(ids)...).
+		WHERE(table.Messages.ID.IN(postgres.ULIDList(ids)...).
 			AND(ps.NOT(ps.EXISTS(
 				ps.SELECT(ps.Int64(1)).
 					FROM(table.FolderEntries).
@@ -305,7 +304,7 @@ func (r repo) acceptGuarded(ctx context.Context, ids []uuid.UUID, modSeqLe *fold
 
 	// A nil guard must not add any modseq condition: a guessed value would
 	// silently lock or reject messages that should not be touched.
-	where := table.Messages.ID.IN(kernel.ULIDList(ids)...)
+	where := table.Messages.ID.IN(postgres.ULIDList(ids)...)
 	if modSeqLe != nil {
 		where = where.AND(table.Messages.Modseq.LT_EQ(ps.Int(int64(*modSeqLe))))
 	}
@@ -343,7 +342,7 @@ func (r repo) bumpMsgModSeq(ctx context.Context, ids []uuid.UUID, newModSeq fold
 			table.Messages.Modseq.SET(ps.Int(int64(newModSeq))),
 			table.Messages.UpdatedAt.SET(ps.Int64(time.Now().UnixMilli())),
 		).
-		WHERE(table.Messages.ID.IN(kernel.ULIDList(ids)...).
+		WHERE(table.Messages.ID.IN(postgres.ULIDList(ids)...).
 			AND(table.Messages.Modseq.LT(ps.Int(int64(newModSeq)))))
 	if _, err := r.executor.Exec(ctx, stmt); err != nil {
 		return storeerrors.InternalError{Reason: fmt.Errorf("update modseq: %w", err)}
@@ -365,9 +364,9 @@ func (r repo) fanOutFlagChange(ctx context.Context, changedIDs []uuid.UUID, newM
 
 	upd := table.FolderEntries.UPDATE().
 		SET(table.FolderEntries.Modseq.SET(
-			kernel.Greatest(table.FolderEntries.Modseq, ps.Int(int64(newModSeq))),
+			postgres.Greatest(table.FolderEntries.Modseq, ps.Int(int64(newModSeq))),
 		)).
-		WHERE(table.FolderEntries.MessageID.IN(kernel.ULIDList(changedIDs)...))
+		WHERE(table.FolderEntries.MessageID.IN(postgres.ULIDList(changedIDs)...))
 	if _, err := r.executor.Exec(ctx, upd); err != nil {
 		return storeerrors.InternalError{Reason: fmt.Errorf("touch entries: %w", err)}
 	}
@@ -378,7 +377,7 @@ func (r repo) fanOutFlagChange(ctx context.Context, changedIDs []uuid.UUID, newM
 	var folderRows []model.FolderEntries
 	sel := ps.SELECT(table.FolderEntries.FolderID).DISTINCT().
 		FROM(table.FolderEntries).
-		WHERE(table.FolderEntries.MessageID.IN(kernel.ULIDList(changedIDs)...))
+		WHERE(table.FolderEntries.MessageID.IN(postgres.ULIDList(changedIDs)...))
 	if err := r.executor.Query(ctx, sel, &folderRows); err != nil {
 		return storeerrors.InternalError{Reason: fmt.Errorf("select folders: %w", err)}
 	}
@@ -399,9 +398,9 @@ func (r repo) fanOutFlagChange(ctx context.Context, changedIDs []uuid.UUID, newM
 	// repository package. Keep the two statements identical.
 	bump := table.ImapFolders.UPDATE().
 		SET(table.ImapFolders.HighestModseq.SET(
-			kernel.Greatest(table.ImapFolders.HighestModseq, ps.Int(int64(newModSeq))),
+			postgres.Greatest(table.ImapFolders.HighestModseq, ps.Int(int64(newModSeq))),
 		)).
-		WHERE(table.ImapFolders.FolderID.IN(kernel.ULIDList(folderIDs)...))
+		WHERE(table.ImapFolders.FolderID.IN(postgres.ULIDList(folderIDs)...))
 	if _, err := r.executor.Exec(ctx, bump); err != nil {
 		return storeerrors.InternalError{Reason: fmt.Errorf("bump highest modseq: %w", err)}
 	}
@@ -493,7 +492,7 @@ func (r repo) ReplaceFlags(ctx context.Context, ids []uuid.UUID, flags []string,
 		}
 
 		stmt := table.MessageFlags.DELETE().
-			WHERE(table.MessageFlags.MessageID.IN(kernel.ULIDList(acceptedIDs)...))
+			WHERE(table.MessageFlags.MessageID.IN(postgres.ULIDList(acceptedIDs)...))
 		if _, err := tx.executor.Exec(ctx, stmt); err != nil {
 			return storeerrors.InternalError{Reason: fmt.Errorf("delete flags: %w", err)}
 		}
@@ -558,8 +557,8 @@ func (r repo) DeleteFlags(ctx context.Context, ids []uuid.UUID, flags []string, 
 
 		var deleted []model.MessageFlags
 		stmt := table.MessageFlags.DELETE().
-			WHERE(table.MessageFlags.MessageID.IN(kernel.ULIDList(acceptedIDs)...).
-				AND(table.MessageFlags.Flag.IN(kernel.StringValues(flags)...))).
+			WHERE(table.MessageFlags.MessageID.IN(postgres.ULIDList(acceptedIDs)...).
+				AND(table.MessageFlags.Flag.IN(postgres.StringValues(flags)...))).
 			RETURNING(table.MessageFlags.MessageID)
 		if err := tx.executor.Query(ctx, stmt, &deleted); err != nil {
 			return storeerrors.InternalError{Reason: fmt.Errorf("delete flags: %w", err)}
@@ -616,10 +615,10 @@ func (r repo) TouchMsgs(ctx context.Context, ids []uuid.UUID, newModSeq folder.M
 
 	stmt := table.Messages.UPDATE().
 		SET(
-			table.Messages.Modseq.SET(kernel.Greatest(table.Messages.Modseq, ps.Int(int64(newModSeq)))),
+			table.Messages.Modseq.SET(postgres.Greatest(table.Messages.Modseq, ps.Int(int64(newModSeq)))),
 			table.Messages.UpdatedAt.SET(ps.Int64(time.Now().UnixMilli())),
 		).
-		WHERE(table.Messages.ID.IN(kernel.ULIDList(ids)...))
+		WHERE(table.Messages.ID.IN(postgres.ULIDList(ids)...))
 	if _, err := r.executor.Exec(ctx, stmt); err != nil {
 		return storeerrors.InternalError{Reason: fmt.Errorf("update modseq: %w", err)}
 	}
@@ -643,7 +642,7 @@ func (r repo) claimExternalIDs(ctx context.Context, ids []string, olderThan *tim
 	}
 
 	var dtos []model.MessagesExternalIDCounters
-	condition := table.MessagesExternalIDCounters.ExternalID.IN(kernel.StringValues(ids)...).
+	condition := table.MessagesExternalIDCounters.ExternalID.IN(postgres.StringValues(ids)...).
 		AND(table.MessagesExternalIDCounters.Copies.EQ(ps.Int(0)))
 	if olderThan != nil {
 		condition = condition.AND(table.MessagesExternalIDCounters.PendingSince.IS_NOT_NULL()).

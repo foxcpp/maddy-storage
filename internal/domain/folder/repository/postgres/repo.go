@@ -17,7 +17,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	ps "github.com/go-jet/jet/v2/postgres"
@@ -82,13 +81,13 @@ func (r repo) getOne(ctx context.Context, where ps.BoolExpression) (*folder.Fold
 func (r repo) GetByID(ctx context.Context, id uuid.UUID) (*folder.Folder, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.postgres.GetByID").End()
 
-	return r.getOne(ctx, table.Folders.ID.EQ(kernel.ULID(id)))
+	return r.getOne(ctx, table.Folders.ID.EQ(postgres.ULID(id)))
 }
 
 func (r repo) GetByPath(ctx context.Context, accountID uuid.UUID, path string) (*folder.Folder, error) {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.postgres.GetByPath").End()
 
-	return r.getOne(ctx, table.Folders.AccountID.EQ(kernel.ULID(accountID)).
+	return r.getOne(ctx, table.Folders.AccountID.EQ(postgres.ULID(accountID)).
 		AND(table.Folders.Path.EQ(ps.String(path))))
 }
 
@@ -102,7 +101,7 @@ func (r repo) getByRegexp(ctx context.Context, accountID uuid.UUID, f folder.Fil
 		// "complete" flag alone is not enough (it is true for "^abc$").
 		prefixCond = table.Folders.Path.EQ(ps.String(prefix))
 	} else {
-		prefixCond = kernel.LikeEscape(table.Folders.Path, foldercore.EscapeLike.Replace(prefix)+"%", `\`)
+		prefixCond = postgres.LikeEscape(table.Folders.Path, foldercore.EscapeLike.Replace(prefix)+"%", `\`)
 	}
 
 	var dtos []model.Folders
@@ -207,7 +206,7 @@ func (r repo) GetByPrefix(ctx context.Context, accountID uuid.UUID, f folder.Fil
 	err := r.inTx(ctx, true, func(tx repo) error {
 		for _, p := range prefixes {
 			prefixCond := table.Folders.Path.EQ(ps.String(p)).
-				OR(kernel.LikeEscape(table.Folders.Path, foldercore.EscapeLike.Replace(p)+folder.PathSeparator+"%", `\`))
+				OR(postgres.LikeEscape(table.Folders.Path, foldercore.EscapeLike.Replace(p)+folder.PathSeparator+"%", `\`))
 
 			var dtos []model.Folders
 			stmt := ps.SELECT(table.Folders.AllColumns).
@@ -277,7 +276,7 @@ func (r repo) Update(ctx context.Context, f *folder.Folder) error {
 
 	stmt := table.Folders.UPDATE(table.Folders.Subscribed, table.Folders.Role).
 		MODEL(dto).
-		WHERE(table.Folders.ID.EQ(kernel.ULID(f.ID)).
+		WHERE(table.Folders.ID.EQ(postgres.ULID(f.ID)).
 			AND(table.Folders.UpdatedAt.EQ(ps.Int64(f.InitialUpdatedAt.UnixMilli()))))
 	res, err := r.executor.Exec(ctx, stmt)
 	if err != nil {
@@ -293,7 +292,7 @@ func (r repo) Update(ctx context.Context, f *folder.Folder) error {
 func (r repo) Delete(ctx context.Context, folderID uuid.UUID) error {
 	defer trace.StartRegion(ctx, "maddy-storage/folder.repository.postgres.Delete").End()
 
-	stmt := table.Folders.DELETE().WHERE(table.Folders.ID.EQ(kernel.ULID(folderID)))
+	stmt := table.Folders.DELETE().WHERE(table.Folders.ID.EQ(postgres.ULID(folderID)))
 	if _, err := r.executor.Exec(ctx, stmt); err != nil {
 		if postgres.IsForeignConstraintError(err) {
 			return folder.ErrHasChildren
@@ -316,11 +315,11 @@ func (r repo) RenameMove(
 	newParentID := ps.ByteaExp(ps.NULL)
 	if oldParent != nil {
 		oldPath = oldParent.Path + folder.PathSeparator + oldName
-		oldParentCond = table.Folders.ParentID.EQ(kernel.ULID(oldParent.ID))
+		oldParentCond = table.Folders.ParentID.EQ(postgres.ULID(oldParent.ID))
 	}
 	if newParent != nil {
 		newPath = newParent.Path + folder.PathSeparator + newName
-		newParentID = kernel.ULID(newParent.ID)
+		newParentID = postgres.ULID(newParent.ID)
 	}
 
 	var data []model.Folders
@@ -334,7 +333,7 @@ func (r repo) RenameMove(
 				table.Folders.Path.SET(ps.String(newPath)),
 				table.Folders.Name.SET(ps.String(newName)),
 			).
-			WHERE(table.Folders.AccountID.EQ(kernel.ULID(accountID)). // Constraints below are redundant for consistency.
+			WHERE(table.Folders.AccountID.EQ(postgres.ULID(accountID)). // Constraints below are redundant for consistency.
 											AND(oldParentCond).
 											AND(table.Folders.Path.EQ(ps.String(oldPath))).
 											AND(table.Folders.Name.EQ(ps.String(oldName)))).
@@ -358,8 +357,8 @@ func (r repo) RenameMove(
 			SET(table.Folders.Path.SET(
 				ps.String(newPath).CONCAT(ps.SUBSTR(table.Folders.Path, ps.Int(int64(len(oldPath)+1)))),
 			)).
-			WHERE(table.Folders.AccountID.EQ(kernel.ULID(accountID)).
-				AND(kernel.LikeEscape(table.Folders.Path, foldercore.EscapeLike.Replace(oldPath)+folder.PathSeparator+"%", `\`))).
+			WHERE(table.Folders.AccountID.EQ(postgres.ULID(accountID)).
+				AND(postgres.LikeEscape(table.Folders.Path, foldercore.EscapeLike.Replace(oldPath)+folder.PathSeparator+"%", `\`))).
 			RETURNING(table.Folders.ID, table.Folders.Path)
 		if err := tx.executor.Query(ctx, stmt, &children); err != nil {
 			if postgres.IsUniqueConstraintError(err) { // Pretty much should be impossible, but check just in case.
@@ -400,9 +399,9 @@ func (r repo) DeleteTree(ctx context.Context, accountID uuid.UUID, root string) 
 	var data []model.Folders
 
 	stmt := table.Folders.DELETE().
-		WHERE(table.Folders.AccountID.EQ(kernel.ULID(accountID)).
+		WHERE(table.Folders.AccountID.EQ(postgres.ULID(accountID)).
 			AND(table.Folders.Path.EQ(ps.String(root)).
-				OR(kernel.LikeEscape(table.Folders.Path, foldercore.EscapeLike.Replace(root)+folder.PathSeparator+"%", `\`)))).
+				OR(postgres.LikeEscape(table.Folders.Path, foldercore.EscapeLike.Replace(root)+folder.PathSeparator+"%", `\`)))).
 		RETURNING(table.Folders.ID, table.Folders.Path)
 	if err := r.executor.Query(ctx, stmt, &data); err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
@@ -456,7 +455,7 @@ func newEntriesQuery(folderID uuid.UUID, ranges folder.Range, withSeq bool) entr
 
 	q := entriesQuery{
 		from:  e,
-		where: e.FolderID.EQ(kernel.ULID(folderID)),
+		where: e.FolderID.EQ(postgres.ULID(folderID)),
 	}
 
 	switch {
@@ -533,8 +532,8 @@ func (r repo) ReplaceEntries(ctx context.Context, old []folder.Entry, new []fold
 					table.FolderEntries.DeletedAt.SET(ps.Int64(time.Now().UnixMilli())),
 					table.FolderEntries.DeletedAtModseq.SET(ps.Int(int64(modSeq))),
 				).
-				WHERE(table.FolderEntries.FolderID.EQ(kernel.ULID(ent.FolderID)).
-					AND(table.FolderEntries.MessageID.EQ(kernel.ULID(ent.MsgID))).
+				WHERE(table.FolderEntries.FolderID.EQ(postgres.ULID(ent.FolderID)).
+					AND(table.FolderEntries.MessageID.EQ(postgres.ULID(ent.MsgID))).
 					AND(table.FolderEntries.DeletedAt.IS_NULL()))
 			res, err := tx.executor.Exec(ctx, stmt)
 			if err != nil {
@@ -589,8 +588,8 @@ func (r repo) GetEntryByIDs(ctx context.Context, folderID uuid.UUID, msgIDs []uu
 
 	return r.selectEntries(ctx, entriesQuery{
 		from: table.FolderEntries,
-		where: table.FolderEntries.FolderID.EQ(kernel.ULID(folderID)).
-			AND(table.FolderEntries.MessageID.IN(kernel.ULIDList(msgIDs)...)).
+		where: table.FolderEntries.FolderID.EQ(postgres.ULID(folderID)).
+			AND(table.FolderEntries.MessageID.IN(postgres.ULIDList(msgIDs)...)).
 			AND(table.FolderEntries.DeletedAt.IS_NULL()),
 	})
 }
@@ -624,8 +623,8 @@ func (r repo) DeleteEntryByIDs(ctx context.Context, folderID uuid.UUID, ids []uu
 			table.FolderEntries.DeletedAt.SET(ps.Int64(time.Now().UnixMilli())),
 			table.FolderEntries.DeletedAtModseq.SET(ps.Int(int64(modSeq))),
 		).
-		WHERE(table.FolderEntries.FolderID.EQ(kernel.ULID(folderID)).
-			AND(table.FolderEntries.MessageID.IN(kernel.ULIDList(ids)...)).
+		WHERE(table.FolderEntries.FolderID.EQ(postgres.ULID(folderID)).
+			AND(table.FolderEntries.MessageID.IN(postgres.ULIDList(ids)...)).
 			AND(table.FolderEntries.DeletedAt.IS_NULL())).
 		RETURNING(table.FolderEntries.AllColumns)
 	if err := r.executor.Query(ctx, stmt, &rows); err != nil {
@@ -671,7 +670,7 @@ func (r repo) DeleteEntryByRange(ctx context.Context, folderID uuid.UUID, ranges
 				table.FolderEntries.DeletedAt.SET(ps.Int64(now.UnixMilli())),
 				table.FolderEntries.DeletedAtModseq.SET(ps.Int(int64(modSeq))),
 			).
-			WHERE(table.FolderEntries.FolderID.EQ(kernel.ULID(folderID)).
+			WHERE(table.FolderEntries.FolderID.EQ(postgres.ULID(folderID)).
 				AND(table.FolderEntries.UID.IN(uids...)).
 				AND(table.FolderEntries.DeletedAt.IS_NULL())).
 			RETURNING(table.FolderEntries.UID)
@@ -729,7 +728,7 @@ func (r repo) UsedFlags(ctx context.Context, folderID uuid.UUID, at *folder.ModS
 	).
 		FROM(table.FolderEntries.INNER_JOIN(table.MessageFlags,
 			table.FolderEntries.MessageID.EQ(table.MessageFlags.MessageID))).
-		WHERE(table.FolderEntries.FolderID.EQ(kernel.ULID(folderID)).
+		WHERE(table.FolderEntries.FolderID.EQ(postgres.ULID(folderID)).
 			AND(table.FolderEntries.DeletedAt.IS_NULL()).
 			AND(foldercore.VisibleAt(entryColumnsFrom(table.FolderEntries), at))).
 		GROUP_BY(table.MessageFlags.Flag).
@@ -749,7 +748,7 @@ func (r repo) DeletedEntries(ctx context.Context, folderID uuid.UUID, deletedLt 
 	var rows []entryRow
 	stmt := ps.SELECT(table.FolderEntries.AllColumns).
 		FROM(table.FolderEntries).
-		WHERE(table.FolderEntries.FolderID.EQ(kernel.ULID(folderID)).
+		WHERE(table.FolderEntries.FolderID.EQ(postgres.ULID(folderID)).
 			AND(table.FolderEntries.DeletedAt.LT(ps.Int64(deletedLt.UnixMilli())))).
 		ORDER_BY(table.FolderEntries.DeletedAt).
 		LIMIT(int64(limit))
@@ -778,7 +777,7 @@ func (r repo) PurgeDeletedEntries(ctx context.Context, folderID uuid.UUID, uids 
 
 	var rows []entryRow
 	stmt := table.FolderEntries.DELETE().
-		WHERE(table.FolderEntries.FolderID.EQ(kernel.ULID(folderID)).
+		WHERE(table.FolderEntries.FolderID.EQ(postgres.ULID(folderID)).
 			AND(table.FolderEntries.UID.IN(uidExprs...)).
 			AND(table.FolderEntries.DeletedAt.IS_NOT_NULL()).
 			AND(table.FolderEntries.DeletedAt.LT(ps.Int64(deletedLt.UnixMilli())))).
@@ -799,10 +798,10 @@ func (r repo) TouchEntries(ctx context.Context, folderID uuid.UUID, ids []uuid.U
 	var rows []model.FolderEntries
 	stmt := table.FolderEntries.UPDATE().
 		SET(table.FolderEntries.Modseq.SET(
-			kernel.Greatest(table.FolderEntries.Modseq, ps.Int(int64(modSeq))),
+			postgres.Greatest(table.FolderEntries.Modseq, ps.Int(int64(modSeq))),
 		)).
-		WHERE(table.FolderEntries.FolderID.EQ(kernel.ULID(folderID)).
-			AND(table.FolderEntries.MessageID.IN(kernel.ULIDList(ids)...))).
+		WHERE(table.FolderEntries.FolderID.EQ(postgres.ULID(folderID)).
+			AND(table.FolderEntries.MessageID.IN(postgres.ULIDList(ids)...))).
 		RETURNING(table.FolderEntries.MessageID, table.FolderEntries.Modseq)
 	if err := r.executor.Query(ctx, stmt, &rows); err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
@@ -836,10 +835,10 @@ func (r repo) CurrentModSeq(ctx context.Context, folderID uuid.UUID) (folder.Mod
 		ps.COALESCE(ps.MAX(table.Messages.Modseq), ps.Int(0)).AS("state.modseq"),
 		ps.COALESCE(ps.MAX(table.FolderEntries.CreatedAtModseq), ps.Int(0)).AS("state.created"),
 		ps.COALESCE(
-			kernel.FILTER(ps.MAX(table.FolderEntries.DeletedAtModseq)).WHERE(table.FolderEntries.DeletedAtModseq.IS_NOT_NULL()),
+			postgres.FILTER(ps.MAX(table.FolderEntries.DeletedAtModseq)).WHERE(table.FolderEntries.DeletedAtModseq.IS_NOT_NULL()),
 			ps.Int(0),
 		).AS("state.deleted"),
-	).FROM(table.FolderEntries.INNER_JOIN(table.Messages, table.Messages.ID.EQ(table.FolderEntries.MessageID))).WHERE(table.FolderEntries.FolderID.EQ(kernel.ULID(folderID)))
+	).FROM(table.FolderEntries.INNER_JOIN(table.Messages, table.Messages.ID.EQ(table.FolderEntries.MessageID))).WHERE(table.FolderEntries.FolderID.EQ(postgres.ULID(folderID)))
 	if err := r.executor.Query(ctx, stmt, &row); err != nil {
 		return folder.ModSeqState{}, fmt.Errorf("failed to fetch max mod sequence for folder %v: %w", folderID, err)
 	}
@@ -866,7 +865,7 @@ func (r repo) EntryTotals(ctx context.Context, folderIDs []uuid.UUID) (uint32, u
 		ps.COALESCE(ps.SUM(table.Messages.TotalSize), ps.Int(0)).AS("totals.size"),
 	).
 		FROM(table.FolderEntries.INNER_JOIN(table.Messages, table.Messages.ID.EQ(table.FolderEntries.MessageID))).
-		WHERE(table.FolderEntries.FolderID.IN(kernel.ULIDList(folderIDs)...).
+		WHERE(table.FolderEntries.FolderID.IN(postgres.ULIDList(folderIDs)...).
 			AND(table.FolderEntries.DeletedAt.IS_NULL()))
 	if err := r.executor.Query(ctx, stmt, &row); err != nil {
 		return 0, 0, storeerrors.InternalError{Reason: fmt.Errorf("failed to count entries for folders: %w", err)}

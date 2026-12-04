@@ -47,9 +47,17 @@ func main() {
 		}
 		zap.ReplaceGlobals(dev)
 		logger = dev
+	} else {
+		prod, err := zap.NewProduction()
+		if err != nil {
+			logger.Fatal("log init", zap.Error(err))
+		}
+		zap.ReplaceGlobals(prod)
+		logger = prod
 	}
+
 	comps := maddy_storage.Components{
-		Auth: maddy_storage.StubAuth{},
+		Auth: maddy_storage.DummyAuth{},
 	}
 	cfg := maddy_storage.Default()
 

@@ -8,7 +8,6 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	ps "github.com/go-jet/jet/v2/postgres"
@@ -44,7 +43,7 @@ func (d postgresDialect) BackdateEntryDeletedAt(t *testing.T, ctx context.Contex
 
 	_, err := db.Exec(ctx, table.FolderEntries.UPDATE().
 		SET(table.FolderEntries.DeletedAt.SET(ps.Int64(to.UnixMilli()))).
-		WHERE(table.FolderEntries.MessageID.EQ(kernel.ULID(msgID))))
+		WHERE(table.FolderEntries.MessageID.EQ(postgres.ULID(msgID))))
 	require.NoError(t, err)
 }
 
@@ -61,7 +60,7 @@ func (d postgresDialect) EntriesOfMessage(t *testing.T, ctx context.Context, db 
 
 	var rows []model.FolderEntries
 	require.NoError(t, db.Query(ctx, table.FolderEntries.SELECT(table.FolderEntries.AllColumns).
-		WHERE(table.FolderEntries.MessageID.EQ(kernel.ULID(msgID))), &rows))
+		WHERE(table.FolderEntries.MessageID.EQ(postgres.ULID(msgID))), &rows))
 	return rows
 }
 
@@ -70,7 +69,7 @@ func (d postgresDialect) IMAPFolders(t *testing.T, ctx context.Context, db sqlco
 
 	var rows []model.ImapFolders
 	require.NoError(t, db.Query(ctx, table.ImapFolders.SELECT(table.ImapFolders.AllColumns).
-		WHERE(table.ImapFolders.FolderID.IN(kernel.ULIDList(ids)...)), &rows))
+		WHERE(table.ImapFolders.FolderID.IN(postgres.ULIDList(ids)...)), &rows))
 	return rows
 }
 

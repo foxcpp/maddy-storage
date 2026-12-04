@@ -4,8 +4,8 @@ import (
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/repository/core"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	ps "github.com/go-jet/jet/v2/postgres"
 )
 
@@ -18,15 +18,15 @@ var kern = postgresKernel{}
 type postgresKernel struct{}
 
 func (postgresKernel) ULID(id uuid.UUID) ps.ByteaExpression {
-	return kernel.ULID(id)
+	return postgres.ULID(id)
 }
 
 func (postgresKernel) LikeEscape(col ps.Column, pattern, escape string) ps.BoolExpression {
-	return kernel.LikeEscape(col, pattern, escape)
+	return postgres.LikeEscape(col, pattern, escape)
 }
 
 func (postgresKernel) NullBytea() ps.ByteaExpression {
-	return kernel.NullBytea()
+	return postgres.NullBytea()
 }
 
 var _ foldercore.Kernel = postgresKernel{}

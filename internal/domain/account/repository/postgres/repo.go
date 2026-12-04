@@ -17,7 +17,6 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	j "github.com/go-jet/jet/v2/postgres"
@@ -64,7 +63,7 @@ func (r repo) GetByID(ctx context.Context, id uuid.UUID) (*account.Account, erro
 
 	stmt := j.SELECT(table.Accounts.AllColumns).
 		FROM(table.Accounts).
-		WHERE(table.Accounts.ID.EQ(kernel.ULID(id))).
+		WHERE(table.Accounts.ID.EQ(postgres.ULID(id))).
 		LIMIT(1)
 	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
 		if errors.Is(err, qrm.ErrNoRows) {
@@ -127,7 +126,7 @@ func (r repo) Create(ctx context.Context, acct *account.Account) error {
 func (r repo) Delete(ctx context.Context, id uuid.UUID) error {
 	defer trace.StartRegion(ctx, "maddy-storage/account.repository.postgres.Delete").End()
 
-	stmt := table.Accounts.DELETE().WHERE(table.Accounts.ID.EQ(kernel.ULID(id)))
+	stmt := table.Accounts.DELETE().WHERE(table.Accounts.ID.EQ(postgres.ULID(id)))
 	if _, err := r.executor.Exec(ctx, stmt); err != nil {
 		return storeerrors.InternalError{Reason: err}
 	}

@@ -5,7 +5,7 @@ import (
 	"math"
 
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	ps "github.com/go-jet/jet/v2/postgres"
 )
 
@@ -14,7 +14,7 @@ import (
 // AS_BIGINT: every quota column is bigint (design D3), and AS_INTEGER would
 // produce an integer-typed NULL that widens the wrong way.
 func nullInteger() ps.IntegerExpression {
-	return kernel.NullInteger()
+	return postgres.NullInteger()
 }
 
 // intExpr renders an optional uint32 override, using SQL NULL to mean "inherit".

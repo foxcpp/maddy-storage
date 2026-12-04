@@ -20,7 +20,6 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	pgtable "github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
@@ -46,8 +45,8 @@ func backdateEntryDeletedAt(t *testing.T, ctx context.Context, db sqlcommon.DB,
 	case postgres.DB:
 		_, err := hdb.Exec(ctx, pgtable.FolderEntries.UPDATE().
 			SET(pgtable.FolderEntries.DeletedAt.SET(pgj.Int64(at.UnixMilli()))).
-			WHERE(pgtable.FolderEntries.FolderID.EQ(kernel.ULID(folderID)).
-				AND(pgtable.FolderEntries.MessageID.EQ(kernel.ULID(msgID)))))
+			WHERE(pgtable.FolderEntries.FolderID.EQ(postgres.ULID(folderID)).
+				AND(pgtable.FolderEntries.MessageID.EQ(postgres.ULID(msgID)))))
 		require.NoError(t, err)
 	default:
 		t.Fatalf("unknown database type %T", db)

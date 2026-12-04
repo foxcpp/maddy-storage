@@ -11,8 +11,8 @@ import (
 	metaonlycore "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	j "github.com/go-jet/jet/v2/postgres"
 )
@@ -132,7 +132,7 @@ func newQuery(ctx context.Context, accountID uuid.UUID, cond *searcher.Cond, opt
 	e := table.FolderEntries
 
 	q := query{
-		where: table.Folders.AccountID.EQ(kernel.ULID(accountID)),
+		where: table.Folders.AccountID.EQ(postgres.ULID(accountID)),
 	}
 	if needMessages {
 		q.from = e.
@@ -232,7 +232,7 @@ func (s *Searcher) resolveBoundaryModSeqs(
 		kern.Greatest(e.Modseq, table.Messages.Modseq).AS("boundary_row.mod_seq"),
 	).
 		FROM(q.from).
-		WHERE(q.where.AND(e.UID.IN(kernel.IntValues(uids)...)))
+		WHERE(q.where.AND(e.UID.IN(postgres.IntValues(uids)...)))
 
 	var rows []boundaryRow
 	if err := s.executor.Query(ctx, stmt, &rows); err != nil {

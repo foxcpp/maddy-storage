@@ -21,8 +21,8 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
 	recentcore "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	ps "github.com/go-jet/jet/v2/postgres"
@@ -38,7 +38,7 @@ func New(db sqlcommon.DB) recent.Tracker {
 }
 
 func blob(id uuid.UUID) ps.ByteaExpression {
-	return kernel.ULID(id)
+	return postgres.ULID(id)
 }
 
 func where(folderID uuid.UUID, modSeqLe folder.ModSeq) ps.BoolExpression {

@@ -10,7 +10,6 @@ import (
 	folderpostgres "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	ps "github.com/go-jet/jet/v2/postgres"
@@ -76,7 +75,7 @@ func (d postgresDialect) SetMessageModSeq(t *testing.T, ctx context.Context, id 
 
 	stmt := table.Messages.UPDATE(table.Messages.Modseq).
 		SET(ps.Int(int64(modSeq))).
-		WHERE(table.Messages.ID.EQ(kernel.ULID(id)))
+		WHERE(table.Messages.ID.EQ(postgres.ULID(id)))
 	_, err := d.db.Exec(ctx, stmt)
 	require.NoError(t, err)
 }
@@ -97,7 +96,7 @@ func (d postgresDialect) BackdateEntryDeletedAt(t *testing.T, ctx context.Contex
 
 	stmt := table.FolderEntries.UPDATE().
 		SET(table.FolderEntries.DeletedAt.SET(ps.Int64(to.UnixMilli()))).
-		WHERE(table.FolderEntries.FolderID.EQ(kernel.ULID(fldID)).
+		WHERE(table.FolderEntries.FolderID.EQ(postgres.ULID(fldID)).
 			AND(table.FolderEntries.UID.EQ(ps.Int(int64(uid)))))
 	_, err := d.db.Exec(ctx, stmt)
 	require.NoError(t, err)

@@ -15,8 +15,8 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	changelogcore "github.com/foxcpp/maddy-storage/internal/domain/changelog/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	j "github.com/go-jet/jet/v2/postgres"
@@ -38,7 +38,7 @@ func (r repo) lastTime(ctx context.Context, idCol j.ColumnBytea, id uuid.UUID) (
 
 	stmt := j.SELECT(table.ChangelogEntries.At).
 		FROM(table.ChangelogEntries).
-		WHERE(idCol.EQ(kernel.ULID(id))).
+		WHERE(idCol.EQ(postgres.ULID(id))).
 		ORDER_BY(table.ChangelogEntries.At.DESC()).
 		LIMIT(1)
 	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
@@ -56,7 +56,7 @@ func (r repo) lastTime(ctx context.Context, idCol j.ColumnBytea, id uuid.UUID) (
 func (r repo) changes(ctx context.Context, idCol j.ColumnBytea, id uuid.UUID, atGt time.Time, limit int) ([]changelog.Entry, error) {
 	var dtos []model.ChangelogEntries
 
-	cond := idCol.EQ(kernel.ULID(id))
+	cond := idCol.EQ(postgres.ULID(id))
 	if !atGt.IsZero() {
 		cond = cond.AND(table.ChangelogEntries.At.GT(j.Int64(atGt.UnixMilli())))
 	}

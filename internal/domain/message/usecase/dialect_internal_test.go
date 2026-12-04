@@ -7,8 +7,8 @@ import (
 	"uuid"
 
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/kernel"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	sqlitetable "github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
@@ -30,7 +30,7 @@ func backendIsPostgres() bool {
 // dialectULID renders id as the selected backend's binary UUID literal.
 func dialectULID(id uuid.UUID) j.BlobExpression {
 	if backendIsPostgres() {
-		return kernel.ULID(id)
+		return postgres.ULID(id)
 	}
 	return sqlite.ULID(id)
 }
@@ -43,8 +43,8 @@ func expireEntryAt(t *testing.T, ctx context.Context, db sqlcommon.DB, folderID,
 	if backendIsPostgres() {
 		_, err := db.Exec(ctx, table.FolderEntries.UPDATE().
 			SET(table.FolderEntries.DeletedAt.SET(j.Int64(to.UnixMilli()))).
-			WHERE(table.FolderEntries.FolderID.EQ(kernel.ULID(folderID)).
-				AND(table.FolderEntries.MessageID.EQ(kernel.ULID(msgID)))))
+			WHERE(table.FolderEntries.FolderID.EQ(postgres.ULID(folderID)).
+				AND(table.FolderEntries.MessageID.EQ(postgres.ULID(msgID)))))
 		require.NoError(t, err)
 		return
 	}
@@ -63,7 +63,7 @@ func expireEntryByUID(t *testing.T, ctx context.Context, db sqlcommon.DB, folder
 	if backendIsPostgres() {
 		_, err := db.Exec(ctx, table.FolderEntries.UPDATE().
 			SET(table.FolderEntries.DeletedAt.SET(j.Int64(to.UnixMilli()))).
-			WHERE(table.FolderEntries.FolderID.EQ(kernel.ULID(folderID)).
+			WHERE(table.FolderEntries.FolderID.EQ(postgres.ULID(folderID)).
 				AND(table.FolderEntries.UID.EQ(j.Int(int64(uid))))))
 		require.NoError(t, err)
 		return
@@ -101,7 +101,7 @@ func deleteMessageRaw(t *testing.T, ctx context.Context, db sqlcommon.DB, id uui
 
 	if backendIsPostgres() {
 		_, err := db.Exec(ctx, table.Messages.DELETE().
-			WHERE(table.Messages.ID.EQ(kernel.ULID(id))))
+			WHERE(table.Messages.ID.EQ(postgres.ULID(id))))
 		require.NoError(t, err)
 		return
 	}

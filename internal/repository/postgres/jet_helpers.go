@@ -1,12 +1,4 @@
-// Package kernel holds the PostgreSQL primitives the PostgreSQL repository
-// kernels share: binary-UUID literals, timestamp literals, the case-insensitive
-// LIKE, typed NULLs, value lists and the native FILTER aggregate.
-//
-// Everything here is genuinely per-dialect (the SQLite twin lives in
-// internal/repository/sqlite/jet_helpers.go). Primitives whose two bodies would
-// be identical are not here: they live in foldercore or internal/pkg/numconv,
-// per the three-tier rule in core-contracts.md.
-package kernel
+package postgres
 
 import (
 	"time"
