@@ -1,4 +1,4 @@
-package accountpostgres_test
+package accountrepository_test
 
 import (
 	"context"

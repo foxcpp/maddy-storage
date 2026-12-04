@@ -8,17 +8,17 @@ import (
 	ps "github.com/go-jet/jet/v2/postgres"
 )
 
-// ULID renders a UUID as the dialect's 16-byte binary literal. PostgreSQL uses
-// bytea (design D3); the SQLite twin is j.Blob(id[:]).
-func ULID(id uuid.UUID) ps.ByteaExpression {
+// UUID renders a UUID as the dialect's 16-byte binary literal. PostgreSQL uses
+// bytea; the SQLite twin is j.Blob(id[:]).
+func UUID(id uuid.UUID) ps.ByteaExpression {
 	return ps.Bytea(id[:])
 }
 
-// ULIDList renders UUIDs for an IN (...) list.
-func ULIDList(ids []uuid.UUID) []ps.Expression {
+// UUIDList renders UUIDs for an IN (...) list.
+func UUIDList(ids []uuid.UUID) []ps.Expression {
 	res := make([]ps.Expression, len(ids))
 	for i, id := range ids {
-		res[i] = ULID(id)
+		res[i] = UUID(id)
 	}
 	return res
 }
@@ -34,7 +34,7 @@ func Timestamp(t time.Time) ps.TimestampExpression {
 
 // LikeEscape builds "(col ILIKE pattern ESCAPE '<esc>')". jet has no native
 // ESCAPE support in either dialect, so this keeps the RawBool form the SQLite
-// twin uses and only swaps LIKE for ILIKE (design D5).
+// twin uses and only swaps LIKE for ILIKE.
 //
 // The escape character is concatenated into the SQL text because it is a
 // constant, not data; only the pattern goes through RawArgs. Note the
@@ -93,7 +93,7 @@ func Greatest(values ...ps.Expression) ps.IntegerExpression {
 	if len(values) < 2 {
 		// GREATEST(a) is legal SQL but meaningless for a max of two columns;
 		// a one-argument call is a mistake at the call site.
-		panic("kernel: Greatest needs at least two values")
+		panic("postgres: Greatest needs at least two values")
 	}
 	return ps.IntExp(ps.GREATEST(values[0], values[1:]...))
 }

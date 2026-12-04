@@ -1,12 +1,12 @@
-// Package numconv converts stored signed integers into the unsigned widths the
+// Package conv converts stored signed integers into the unsigned widths the
 // domain uses.
 //
 // A repository model column is a Go int64 because both SQLite and PostgreSQL
 // store the quota figures as signed 64-bit integers, while the domain keeps
 // these values unsigned. The converters here are plain Go: they name no dialect
-// and no jet type, so they are usable from every repository and kernel. The
+// and no jet type, so they are usable from every repository. The
 // field argument is only used to name the offending column in the error.
-package numconv
+package conv
 
 import (
 	"fmt"

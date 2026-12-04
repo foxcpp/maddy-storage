@@ -7,7 +7,7 @@ import (
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
-	"github.com/foxcpp/maddy-storage/internal/pkg/numconv"
+	"github.com/foxcpp/maddy-storage/internal/pkg/conv"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 )
@@ -15,15 +15,15 @@ import (
 // QuotaFromModel converts a stored row into the domain type, refusing values
 // the domain cannot represent.
 func QuotaFromModel(accountID uuid.UUID, m model.AccountQuotas) (*quota.Quota, error) {
-	size, err := numconv.ToUint32Ptr(m.MaxMessageSize, "max_message_size")
+	size, err := conv.ToUint32Ptr(m.MaxMessageSize, "max_message_size")
 	if err != nil {
 		return nil, err
 	}
-	count, err := numconv.ToUint32Ptr(m.MaxMessageCount, "max_message_count")
+	count, err := conv.ToUint32Ptr(m.MaxMessageCount, "max_message_count")
 	if err != nil {
 		return nil, err
 	}
-	total, err := numconv.ToUint64Ptr(m.MaxTotalSize, "max_total_size")
+	total, err := conv.ToUint64Ptr(m.MaxTotalSize, "max_total_size")
 	if err != nil {
 		return nil, err
 	}

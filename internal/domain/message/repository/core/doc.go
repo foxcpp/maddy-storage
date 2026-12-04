@@ -3,7 +3,7 @@
 // envelope columns, the partial-fetch column list and the flag-guard decision.
 //
 // The two generated model packages, sqlitejetdb/model and postgresjetdb/model,
-// are byte-identical by design (design D3): the PostgreSQL binding is generated
+// are byte-identical by design: the PostgreSQL binding is generated
 // with -skip-model and shares the SQLite model package. Core therefore names
 // the SQLite copy; internal/repository/postgres/model_roundtrip_test.go asserts
 // the shapes keep matching.
@@ -12,8 +12,8 @@
 // no dialect-neutral root package: expressions, columns, ColumnList and the
 // generated table columns are aliases into one internal type, so a value built
 // here is accepted by either dialect. Only the statement assembly in each
-// kernel names its own dialect.
+// repository names its own dialect.
 //
 // Core never constructs a statement and never names a Table or SelectTable:
-// those types are nominally per-dialect and stay in the two kernels.
+// those types are nominally per-dialect and stay in the two repositories.
 package messagecore

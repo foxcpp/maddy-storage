@@ -45,8 +45,8 @@ func backdateEntryDeletedAt(t *testing.T, ctx context.Context, db sqlcommon.DB,
 	case postgres.DB:
 		_, err := hdb.Exec(ctx, pgtable.FolderEntries.UPDATE().
 			SET(pgtable.FolderEntries.DeletedAt.SET(pgj.Int64(at.UnixMilli()))).
-			WHERE(pgtable.FolderEntries.FolderID.EQ(postgres.ULID(folderID)).
-				AND(pgtable.FolderEntries.MessageID.EQ(postgres.ULID(msgID)))))
+			WHERE(pgtable.FolderEntries.FolderID.EQ(postgres.UUID(folderID)).
+				AND(pgtable.FolderEntries.MessageID.EQ(postgres.UUID(msgID)))))
 		require.NoError(t, err)
 	default:
 		t.Fatalf("unknown database type %T", db)

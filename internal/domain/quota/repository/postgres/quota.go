@@ -61,7 +61,7 @@ func (r repo) GetAccountQuota(ctx context.Context, accountID uuid.UUID) (*quota.
 	var dto []model.AccountQuotas
 
 	stmt := table.AccountQuotas.SELECT(table.AccountQuotas.AllColumns).
-		WHERE(table.AccountQuotas.AccountID.EQ(postgres.ULID(accountID)))
+		WHERE(table.AccountQuotas.AccountID.EQ(postgres.UUID(accountID)))
 	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
 	}
@@ -88,7 +88,7 @@ func (r repo) UpdateAccountQuota(ctx context.Context, accountID uuid.UUID, q *qu
 		table.AccountQuotas.MaxMessageCount,
 		table.AccountQuotas.MaxTotalSize,
 	).VALUES(
-		postgres.ULID(accountID),
+		postgres.UUID(accountID),
 		size,
 		count,
 		total,
@@ -111,7 +111,7 @@ func (r repo) GetUsage(ctx context.Context, accountID uuid.UUID) (*quota.Usage, 
 	var dto []model.AccountQuotasUsage
 
 	stmt := table.AccountQuotasUsage.SELECT(table.AccountQuotasUsage.AllColumns).
-		WHERE(table.AccountQuotasUsage.AccountID.EQ(postgres.ULID(accountID)))
+		WHERE(table.AccountQuotasUsage.AccountID.EQ(postgres.UUID(accountID)))
 	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
 	}
@@ -221,7 +221,7 @@ func (r repo) RemoveUsage(ctx context.Context, accountID uuid.UUID, delta quota.
 // second FOR would replace, not stack, the lock.
 func (r repo) lockUsage(ctx context.Context, accountID uuid.UUID) (*quota.Usage, error) {
 	insert := table.AccountQuotasUsage.INSERT(table.AccountQuotasUsage.AccountID).
-		VALUES(postgres.ULID(accountID)).
+		VALUES(postgres.UUID(accountID)).
 		ON_CONFLICT(table.AccountQuotasUsage.AccountID).DO_NOTHING()
 	if _, err := r.executor.Exec(ctx, insert); err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
@@ -233,7 +233,7 @@ func (r repo) lockUsage(ctx context.Context, accountID uuid.UUID) (*quota.Usage,
 		table.AccountQuotasUsage.MessageCount,
 		table.AccountQuotasUsage.TotalSize,
 	).FROM(table.AccountQuotasUsage).
-		WHERE(table.AccountQuotasUsage.AccountID.EQ(postgres.ULID(accountID))).
+		WHERE(table.AccountQuotasUsage.AccountID.EQ(postgres.UUID(accountID))).
 		FOR(j.UPDATE())
 	if err := r.executor.Query(ctx, stmt, &dto); err != nil {
 		return nil, storeerrors.InternalError{Reason: err}
@@ -262,7 +262,7 @@ func (r repo) writeUsage(ctx context.Context, accountID uuid.UUID, count uint32,
 		table.AccountQuotasUsage.MessageCount,
 		table.AccountQuotasUsage.TotalSize,
 	).VALUES(
-		postgres.ULID(accountID),
+		postgres.UUID(accountID),
 		j.Int(int64(count)),
 		total,
 	).ON_CONFLICT(table.AccountQuotasUsage.AccountID).DO_UPDATE(

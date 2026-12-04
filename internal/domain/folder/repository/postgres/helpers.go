@@ -1,28 +1,34 @@
-package foldersqlite
+package folderpostgres
 
 import (
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/repository/core"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
-	j "github.com/go-jet/jet/v2/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
+	ps "github.com/go-jet/jet/v2/postgres"
 )
 
-// sqliteKernel is the SQLite implementation of foldercore.Kernel.
-type sqliteKernel struct{}
+// postgresHelpersImpl is the PostgreSQL dialect helper the shared foldercore predicates call
+// into..
+var postgresHelpersImpl = postgrsesHelpers{}
 
-func (sqliteKernel) ULID(id uuid.UUID) j.BlobExpression {
-	return sqlite.ULID(id)
+// postgrsesHelpers implements foldercore.DBHelpers for PostgreSQL.
+type postgrsesHelpers struct{}
+
+func (postgrsesHelpers) ULID(id uuid.UUID) ps.ByteaExpression {
+	return postgres.UUID(id)
 }
 
-func (sqliteKernel) LikeEscape(col j.Column, pattern, escape string) j.BoolExpression {
-	return sqlite.LikeEscape(col, pattern, escape)
+func (postgrsesHelpers) LikeEscape(col ps.Column, pattern, escape string) ps.BoolExpression {
+	return postgres.LikeEscape(col, pattern, escape)
 }
 
-func (sqliteKernel) NullBytea() j.BlobExpression {
-	return j.BlobExp(j.NULL)
+func (postgrsesHelpers) NullBytes() ps.ByteaExpression {
+	return postgres.NullBytea()
 }
+
+var _ foldercore.DBHelpers = postgrsesHelpers{}
 
 // columnsFrom fills the dialect-neutral column struct from the generated table.
 // It is the only place in this package that names table.Folders.

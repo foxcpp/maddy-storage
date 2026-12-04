@@ -1,4 +1,4 @@
-package foldersqlite_test
+package repository_test
 
 import (
 	"context"
@@ -81,7 +81,7 @@ func (f *fixture) mkFolder(acct *account.Account, parent *folder.Folder, name st
 func (f *fixture) mkMessage(modSeq uint64) uuid.UUID {
 	f.t.Helper()
 
-	return f.d.MKMessage(f.t, f.ctx, modSeq, 0)
+	return f.d.NewMessage(f.t, f.ctx, modSeq, 0)
 }
 
 func (f *fixture) setMessageModSeq(id uuid.UUID, modSeq uint64) {
@@ -526,7 +526,7 @@ func TestFolder_RenameMove(t *testing.T) {
 	})
 }
 
-// TestSubtreeMatchesCaseVariant pins the ILIKE requirement (design D5): a
+// TestSubtreeMatchesCaseVariant pins the ILIKE requirement: a
 // subtree rename issued for "Work" must also rewrite descendants whose stored
 // path differs only in case.
 //
@@ -1490,7 +1490,7 @@ func TestWatcher_Sync_ExpungeSeqNums_PerFolder(t *testing.T) {
 func (f *fixture) mkMessageSized(modSeq uint64, totalSize int64) uuid.UUID {
 	f.t.Helper()
 
-	return f.d.MKMessage(f.t, f.ctx, modSeq, totalSize)
+	return f.d.NewMessage(f.t, f.ctx, modSeq, totalSize)
 }
 
 func TestEntryTotals(t *testing.T) {
@@ -1563,7 +1563,7 @@ func TestEntryTotals(t *testing.T) {
 //
 // The invalidation is PostgreSQL's to provide: the allocation and the counter
 // bump both go through the caller's sqlcommon.Tx, so the rollback takes them
-// together (design D1). This test is what stops a future caller from allocating
+// together. This test is what stops a future caller from allocating
 // a modseq outside the transaction that commits the change it orders.
 func TestEntry_HighestModSeqRolledBackByTx(t *testing.T) {
 	f := newFixture(t)

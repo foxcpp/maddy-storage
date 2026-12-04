@@ -1,4 +1,4 @@
-package foldersqlite_test
+package repository_test
 
 import (
 	"context"
@@ -47,7 +47,7 @@ func (d sqliteDialect) NewWatcher(poll time.Duration, maxEntries int) folder.Wat
 	}, d.db)
 }
 
-func (d sqliteDialect) MKMessage(t *testing.T, ctx context.Context, modSeq uint64, totalSize int64) uuid.UUID {
+func (d sqliteDialect) NewMessage(t *testing.T, ctx context.Context, modSeq uint64, totalSize int64) uuid.UUID {
 	t.Helper()
 
 	id := uuid.NewV7()

@@ -1,6 +1,6 @@
-//go:build postgres
+//go:build pgfixture_tests
 
-package testrepos
+package pgfixture
 
 import (
 	"database/sql"
@@ -12,8 +12,8 @@ import (
 )
 
 func TestEachTestGetsItsOwnDatabase(t *testing.T) {
-	a := pgTemplateDSN(t)
-	b := pgTemplateDSN(t)
+	a := ForTest(t)
+	b := ForTest(t)
 	require.NotEqual(t, a, b, "each call must mint a distinct database")
 
 	dbA, err := sql.Open("pgx", a)
@@ -41,7 +41,7 @@ func TestEachTestGetsItsOwnDatabase(t *testing.T) {
 }
 
 func TestTemplateSchemaIsPresentInEveryClone(t *testing.T) {
-	for _, dsn := range []string{pgTemplateDSN(t), pgTemplateDSN(t)} {
+	for _, dsn := range []string{ForTest(t), ForTest(t)} {
 		db, err := sql.Open("pgx", dsn)
 		require.NoError(t, err)
 		defer db.Close()
@@ -52,14 +52,14 @@ func TestTemplateSchemaIsPresentInEveryClone(t *testing.T) {
 	}
 }
 
-// pgTemplateName calls pgFixture so the template name is populated, then
+// pgTemplateName calls prepareTemplateDB so the template name is populated, then
 // returns it. Internal to the test file: the package has no reason to widen its
 // API for its own tests.
 func pgTemplateName(t *testing.T) string {
 	t.Helper()
 
-	pgFixture(t)
-	return pgTemplateDB
+	prepareTemplateDB(t)
+	return preparedTemplateDB
 }
 
 func TestNoDatabaseLeaksAcrossCycles(t *testing.T) {
@@ -67,14 +67,14 @@ func TestNoDatabaseLeaksAcrossCycles(t *testing.T) {
 		t.Skip("100 clone cycles")
 	}
 
-	admin, err := sql.Open("pgx", pgFixture(t))
+	admin, err := sql.Open("pgx", prepareTemplateDB(t))
 	require.NoError(t, err)
 	defer admin.Close()
 
 	// Cleanups for the clones registered here run when this subtest returns.
 	t.Run("cycles", func(t *testing.T) {
 		for i := 0; i < 100; i++ {
-			db, err := sql.Open("pgx", pgTemplateDSN(t))
+			db, err := sql.Open("pgx", ForTest(t))
 			require.NoError(t, err)
 			require.NoError(t, db.Close())
 		}
@@ -102,15 +102,15 @@ func TestLongSharedPrefixNamesDoNotCollide(t *testing.T) {
 	prefix := "TestLongSharedPrefixNamesDoNotCollide_with_a_really_long_shared_prefix_that_exceeds_the_identifier_budget_"
 
 	var a, b string
-	t.Run(prefix+"a", func(t *testing.T) { a = pgTemplateDSN(t) })
-	t.Run(prefix+"b", func(t *testing.T) { b = pgTemplateDSN(t) })
+	t.Run(prefix+"a", func(t *testing.T) { a = ForTest(t) })
+	t.Run(prefix+"b", func(t *testing.T) { b = ForTest(t) })
 	require.NotEqual(t, a, b)
 
 	// The sanitising path has the same truncation budget, so names that differ
 	// only past it in characters that all fold to `_` must stay distinct too.
 	var c, d string
-	t.Run(prefix+"c-++", func(t *testing.T) { c = pgTemplateDSN(t) })
-	t.Run(prefix+"c--", func(t *testing.T) { d = pgTemplateDSN(t) })
+	t.Run(prefix+"c-++", func(t *testing.T) { c = ForTest(t) })
+	t.Run(prefix+"c--", func(t *testing.T) { d = ForTest(t) })
 	require.NotEqual(t, c, d)
 }
 
@@ -126,8 +126,8 @@ func TestIsolationDoesNotAssumeEmptySchema(t *testing.T) {
 
 	// Two independent clones of a seeded template; each seeded template is
 	// unmarked and dropped when the test finishes.
-	dsnA := pgTemplateWithFixtures(t, seed)
-	dsnB := pgTemplateWithFixtures(t, seed)
+	dsnA := templateWithFixtures(t, seed)
+	dsnB := templateWithFixtures(t, seed)
 
 	dbA, err := sql.Open("pgx", dsnA)
 	require.NoError(t, err)

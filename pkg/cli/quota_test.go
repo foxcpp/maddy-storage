@@ -31,7 +31,7 @@ type quotaCLI struct {
 func newQuotaCLI(t *testing.T, defaults quota.EffectiveQuota) *quotaCLI {
 	t.Helper()
 
-	db, rs := testrepos.Sqlite(t)
+	db, rs := testrepos.New(t)
 	t.Cleanup(func() { _ = db.Close() })
 
 	acctUC := accountusecase.NewAccount(accountusecase.Cfg{}, rs, accountusecase.StubAuth{})

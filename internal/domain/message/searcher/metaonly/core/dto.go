@@ -4,8 +4,8 @@ import (
 	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
-	foldercore "github.com/foxcpp/maddy-storage/internal/domain/folder/repository/core"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	foldercore "github.com/foxcpp/maddy-storage/internal/pkg/conv"
 )
 
 // FoundRow is a single row of the "return all" query. Fields are matched to

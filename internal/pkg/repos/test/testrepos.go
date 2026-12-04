@@ -10,6 +10,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	repospostgres "github.com/foxcpp/maddy-storage/internal/pkg/repos/postgres"
 	sqliterepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/pkg/repos/test/pgfixture"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
@@ -37,6 +38,8 @@ var (
 // without changing its code.
 func New(t *testing.T) (sqlcommon.DB, repos.Container) {
 	t.Helper()
+
+	t.Logf("Using database %s", *flagDB)
 
 	switch *flagDB {
 	case "sqlite":
@@ -92,8 +95,9 @@ func Sqlite(t *testing.T) (sqlite.DB, repos.Container) {
 func Postgres(t *testing.T) (postgres.DB, repos.Container) {
 	t.Helper()
 
-	pdb, err := postgres.New(pgTemplateDSN(t), postgres.Cfg{
-		MigrateOnOpen: false,
+	pdb, err := postgres.New(pgfixture.ForTest(t), postgres.Cfg{
+		SlowLogThreshold: 10 * time.Millisecond,
+		MigrateOnOpen:    false,
 	})
 	if err != nil {
 		t.Fatal(err)

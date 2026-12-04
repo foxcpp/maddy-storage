@@ -1,4 +1,4 @@
-package recentsql_test
+package recenttracker_test
 
 import (
 	"context"
@@ -10,8 +10,8 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
-	recentpostgres "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/postgres"
-	recentsql "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/sqlite"
+	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent/tracker/postgres"
+	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent/tracker/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
@@ -25,7 +25,7 @@ func newTracker(db sqlcommon.DB) recent.Tracker {
 	if testrepos.DBImplementation() == "postgres" {
 		return recentpostgres.New(db)
 	}
-	return recentsql.New(db)
+	return recentsqlite.New(db)
 }
 
 type fixture struct {

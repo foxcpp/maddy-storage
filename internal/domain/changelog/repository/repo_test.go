@@ -1,4 +1,4 @@
-package changelogsqlite_test
+package changelogrepository_test
 
 import (
 	"context"

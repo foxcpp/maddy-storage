@@ -1,4 +1,4 @@
-package messagesqlite_test
+package repository_test
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 )
 
 // postgresDialect implements fixtureDialect over the PostgreSQL table package.
-// The shared model package is byte-identical to the SQLite one (design D3), so
+// The shared model package is byte-identical to the SQLite one, so
 // only the table package and the jet import differ.
 type postgresDialect struct {
 	db sqlcommon.DB
@@ -43,7 +43,7 @@ func (d postgresDialect) BackdateEntryDeletedAt(t *testing.T, ctx context.Contex
 
 	_, err := db.Exec(ctx, table.FolderEntries.UPDATE().
 		SET(table.FolderEntries.DeletedAt.SET(ps.Int64(to.UnixMilli()))).
-		WHERE(table.FolderEntries.MessageID.EQ(postgres.ULID(msgID))))
+		WHERE(table.FolderEntries.MessageID.EQ(postgres.UUID(msgID))))
 	require.NoError(t, err)
 }
 
@@ -60,7 +60,7 @@ func (d postgresDialect) EntriesOfMessage(t *testing.T, ctx context.Context, db 
 
 	var rows []model.FolderEntries
 	require.NoError(t, db.Query(ctx, table.FolderEntries.SELECT(table.FolderEntries.AllColumns).
-		WHERE(table.FolderEntries.MessageID.EQ(postgres.ULID(msgID))), &rows))
+		WHERE(table.FolderEntries.MessageID.EQ(postgres.UUID(msgID))), &rows))
 	return rows
 }
 
@@ -69,7 +69,7 @@ func (d postgresDialect) IMAPFolders(t *testing.T, ctx context.Context, db sqlco
 
 	var rows []model.ImapFolders
 	require.NoError(t, db.Query(ctx, table.ImapFolders.SELECT(table.ImapFolders.AllColumns).
-		WHERE(table.ImapFolders.FolderID.IN(postgres.ULIDList(ids)...)), &rows))
+		WHERE(table.ImapFolders.FolderID.IN(postgres.UUIDList(ids)...)), &rows))
 	return rows
 }
 

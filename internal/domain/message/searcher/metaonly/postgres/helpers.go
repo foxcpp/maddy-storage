@@ -11,23 +11,23 @@ import (
 	ps "github.com/go-jet/jet/v2/postgres"
 )
 
-// kern is the PostgreSQL dialect kernel the shared metaonlycore predicate
+// dbHelpers are the PostgreSQL dialect helpers the shared metaonlycore predicate
 // translation calls into.
-var kern = searcherKernel{}
+var dbHelpers = dbHelpersImpl{}
 
-// searcherKernel implements metaonlycore.Kernel for PostgreSQL. ULID and the
-// NULL/escape primitives come from the shared kernel package.
-type searcherKernel struct{}
+// dbHelpersImpl implements metaonlycore.DBHelpers for PostgreSQL. ULID and the
+// NULL/escape primitives come from the shared package.
+type dbHelpersImpl struct{}
 
-func (searcherKernel) ULID(id uuid.UUID) ps.ByteaExpression {
-	return postgres.ULID(id)
+func (dbHelpersImpl) ULID(id uuid.UUID) ps.ByteaExpression {
+	return postgres.UUID(id)
 }
 
-func (searcherKernel) LikeEscape(col ps.Column, pattern, escape string) ps.BoolExpression {
+func (dbHelpersImpl) LikeEscape(col ps.Column, pattern, escape string) ps.BoolExpression {
 	return postgres.LikeEscape(col, pattern, escape)
 }
 
-func (searcherKernel) NullBytea() ps.ByteaExpression {
+func (dbHelpersImpl) NullBytes() ps.ByteaExpression {
 	return postgres.NullBytea()
 }
 
@@ -40,22 +40,22 @@ func (searcherKernel) NullBytea() ps.ByteaExpression {
 //
 // ps.TimestampT must be used for the bound: RawTimestamp would send timestamptz
 // and shift the calendar day, which is the exact bug this predicate avoids.
-func (searcherKernel) DateOnlyGtEq(col ps.TimestampExpression, bound time.Time) ps.BoolExpression {
+func (dbHelpersImpl) DateOnlyGtEq(col ps.TimestampExpression, bound time.Time) ps.BoolExpression {
 	return ps.CAST(col).AS_DATE().GT_EQ(ps.CAST(ps.TimestampT(bound)).AS_DATE())
 }
 
 // DateOnlyLt is DateOnlyGtEq with the comparison reversed.
-func (searcherKernel) DateOnlyLt(col ps.TimestampExpression, bound time.Time) ps.BoolExpression {
+func (dbHelpersImpl) DateOnlyLt(col ps.TimestampExpression, bound time.Time) ps.BoolExpression {
 	return ps.CAST(col).AS_DATE().LT(ps.CAST(ps.TimestampT(bound)).AS_DATE())
 }
 
 // InstantGt compares the stored instant.
-func (searcherKernel) InstantGt(col ps.TimestampExpression, bound time.Time) ps.BoolExpression {
+func (dbHelpersImpl) InstantGt(col ps.TimestampExpression, bound time.Time) ps.BoolExpression {
 	return col.GT(ps.TimestampT(bound))
 }
 
 // InstantLt is InstantGt with the comparison reversed.
-func (searcherKernel) InstantLt(col ps.TimestampExpression, bound time.Time) ps.BoolExpression {
+func (dbHelpersImpl) InstantLt(col ps.TimestampExpression, bound time.Time) ps.BoolExpression {
 	return col.LT(ps.TimestampT(bound))
 }
 
@@ -64,7 +64,7 @@ func (searcherKernel) InstantLt(col ps.TimestampExpression, bound time.Time) ps.
 //
 // The envelope_date column stores a zero date verbatim and filters must discard
 // it; the sentinel is a timestamp (no time zone) on both sides.
-func (searcherKernel) SentDate() ps.TimestampExpression {
+func (dbHelpersImpl) SentDate() ps.TimestampExpression {
 	return ps.TimestampExp(ps.COALESCE(
 		ps.NULLIF(table.Messages.EnvelopeDate, ps.TimestampT(time.Time{})),
 		table.Messages.ReceivedAt,
@@ -72,8 +72,8 @@ func (searcherKernel) SentDate() ps.TimestampExpression {
 }
 
 // Greatest is the two-argument scalar max. PostgreSQL spells it GREATEST; the
-// IntExp wrapper lives inside kernel.Greatest and must not be nested again.
-func (searcherKernel) Greatest(values ...ps.Expression) ps.IntegerExpression {
+// IntExp wrapper lives inside postgres.Greatest and must not be nested again.
+func (dbHelpersImpl) Greatest(values ...ps.Expression) ps.IntegerExpression {
 	return postgres.Greatest(values...)
 }
 
@@ -84,7 +84,7 @@ func (searcherKernel) Greatest(values ...ps.Expression) ps.IntegerExpression {
 // messages.id: the column values are equal for any row that survives the
 // messages join, but using the folder_entries column keeps the subquery
 // answerable when messages is not joined at all.
-func (searcherKernel) HasAllFlags(cols metaonlycore.Columns, flags []string) ps.BoolExpression {
+func (dbHelpersImpl) HasAllFlags(cols metaonlycore.Columns, flags []string) ps.BoolExpression {
 	return ps.EXISTS(
 		ps.SELECT(cols.FlagMessageID).
 			FROM(table.MessageFlags).
@@ -97,7 +97,7 @@ func (searcherKernel) HasAllFlags(cols metaonlycore.Columns, flags []string) ps.
 
 // HasAnyFlag builds the correlated EXISTS subquery matching a message that
 // carries at least one of flags.
-func (searcherKernel) HasAnyFlag(cols metaonlycore.Columns, flags []string) ps.BoolExpression {
+func (dbHelpersImpl) HasAnyFlag(cols metaonlycore.Columns, flags []string) ps.BoolExpression {
 	return ps.EXISTS(
 		ps.SELECT(cols.FlagMessageID).
 			FROM(table.MessageFlags).
@@ -106,4 +106,4 @@ func (searcherKernel) HasAnyFlag(cols metaonlycore.Columns, flags []string) ps.B
 	)
 }
 
-var _ metaonlycore.Kernel = searcherKernel{}
+var _ metaonlycore.DBHelpers = dbHelpersImpl{}

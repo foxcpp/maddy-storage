@@ -32,18 +32,18 @@ type Columns struct {
 	CcAddr             j.ColumnString
 }
 
-// Kernel is the per-dialect part: binary-UUID literals, calendar-date
+// DBHelpers is the per-dialect part: binary-UUID literals, calendar-date
 // comparison, instant comparison, the sent-date fallback expression, and the
 // two-argument scalar max.
 //
-// foldercore.Kernel is embedded for ULID alone: the folder-id condition needs a
+// foldercore.DBHelpers is embedded for UUID alone: the folder-id condition needs a
 // dialect's 16-byte binary UUID literal, and no shared jet type can produce one
-// (each kernel already implements it for foldercore).
-type Kernel interface {
-	foldercore.Kernel
+// (each repository already implements it for foldercore).
+type DBHelpers interface {
+	foldercore.DBHelpers
 
 	// DateOnlyGtEq / DateOnlyLt compare calendar dates in the value's own
-	// offset, ignoring time and timezone (design D3/D4).
+	// offset, ignoring time and timezone.
 	DateOnlyGtEq(col j.TimestampExpression, bound time.Time) j.BoolExpression
 	DateOnlyLt(col j.TimestampExpression, bound time.Time) j.BoolExpression
 	// InstantGt / InstantLt compare instants.

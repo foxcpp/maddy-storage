@@ -23,8 +23,8 @@ import (
 	j "github.com/go-jet/jet/v2/sqlite"
 )
 
-// kern is the SQLite dialect kernel the shared predicates call into.
-var kern = sqliteKernel{}
+// dbHelpers is the SQLite dialect helpers implementation the shared predicates call into.
+var dbHelpers = dbHelpersImpl{}
 
 type repo struct {
 	db       sqlcommon.DB
@@ -110,7 +110,7 @@ func (r repo) getByRegexp(ctx context.Context, accountID uuid.UUID, f folder.Fil
 	var dtos []model.Folders
 	stmt := j.SELECT(table.Folders.AllColumns).
 		FROM(table.Folders).
-		WHERE(foldercore.AccountWhere(accountID, &f, columnsFrom(table.Folders), kern, prefixCond)).
+		WHERE(foldercore.AccountWhere(accountID, &f, columnsFrom(table.Folders), dbHelpers, prefixCond)).
 		ORDER_BY(foldercore.OrderKey(order, columnsFrom(table.Folders))...)
 	if err := r.executor.Query(ctx, stmt, &dtos); err != nil {
 		return nil, err
@@ -142,7 +142,7 @@ func (r repo) GetByAccount(ctx context.Context, accountID uuid.UUID, f folder.Fi
 		var dtos []model.Folders
 		stmt := j.SELECT(table.Folders.AllColumns).
 			FROM(table.Folders).
-			WHERE(foldercore.AccountWhere(accountID, &f, columnsFrom(table.Folders), kern)).
+			WHERE(foldercore.AccountWhere(accountID, &f, columnsFrom(table.Folders), dbHelpers)).
 			ORDER_BY(foldercore.OrderKey(order, columnsFrom(table.Folders))...)
 		if err = r.executor.Query(ctx, stmt, &dtos); err == nil {
 			models, err = foldercore.FoldersAsModels(dtos)
@@ -186,7 +186,7 @@ func (r repo) CountByAccount(ctx context.Context, accountID uuid.UUID, f folder.
 		var dest struct{ Count int64 }
 		stmt := j.SELECT(j.COUNT(j.STAR).AS("count")).
 			FROM(table.Folders).
-			WHERE(foldercore.AccountWhere(accountID, &f, columnsFrom(table.Folders), kern))
+			WHERE(foldercore.AccountWhere(accountID, &f, columnsFrom(table.Folders), dbHelpers))
 		if err := r.executor.Query(ctx, stmt, &dest); err != nil {
 			return 0, storeerrors.InternalError{Reason: err}
 		}
@@ -214,7 +214,7 @@ func (r repo) GetByPrefix(ctx context.Context, accountID uuid.UUID, f folder.Fil
 			var dtos []model.Folders
 			stmt := j.SELECT(table.Folders.AllColumns).
 				FROM(table.Folders).
-				WHERE(foldercore.AccountWhere(accountID, &f, columnsFrom(table.Folders), kern, prefixCond))
+				WHERE(foldercore.AccountWhere(accountID, &f, columnsFrom(table.Folders), dbHelpers, prefixCond))
 			if err := tx.executor.Query(ctx, stmt, &dtos); err != nil {
 				return err
 			}
@@ -439,7 +439,7 @@ func seqNums(folders []uuid.UUID, at *folder.ModSeqState, maxUID uint32) (
 		j.ROW_NUMBER().OVER(j.PARTITION_BY(e.FolderID).ORDER_BY(e.UID)).AS("seq"),
 	).
 		FROM(e).
-		WHERE(foldercore.SeqNumsWhere(entryColumnsFrom(e), folders, at, maxUID, kern)).
+		WHERE(foldercore.SeqNumsWhere(entryColumnsFrom(e), folders, at, maxUID, dbHelpers)).
 		AsTable("seqnums")
 
 	return sub, e.FolderID.From(sub), e.UID.From(sub), j.IntegerColumn("seq").From(sub)
@@ -454,7 +454,7 @@ type entriesQuery struct {
 }
 
 // NewEntriesQuery builds the shared entries query. The From and seq fields name
-// dialect table types, so the assembly stays in the kernel.
+// dialect table types, so the assembly stays in the shared helper.
 func newEntriesQuery(folderID uuid.UUID, ranges folder.Range, withSeq bool) entriesQuery {
 	e := table.FolderEntries
 

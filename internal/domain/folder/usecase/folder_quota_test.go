@@ -47,7 +47,7 @@ func newQuotaFixture(t *testing.T) *quotaFixture {
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	blobs := storememory.New()
-	db, rs := testrepos.Sqlite(t)
+	db, rs := testrepos.New(t)
 	srch := searchersqlite.New(db, searchersqlite.Cfg{})
 
 	acctUC := accountusecase.NewAccount(accountusecase.Cfg{}, rs, accountusecase.StubAuth{})

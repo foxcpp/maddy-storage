@@ -11,6 +11,8 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 )
 
+// Repos is the DI container that provides DB repositories to the
+// usecase layer.
 type Repos interface {
 	Account() account.Repo
 	Folder() folder.Repo
@@ -29,6 +31,8 @@ type HasTx interface {
 	Tx(ctx context.Context, opts *TxOptions, f func(context.Context, Repos) error) error
 }
 
+// Container is the DI repository container that supports cross-repository
+// transactions.
 type Container interface {
 	Repos
 	HasTx

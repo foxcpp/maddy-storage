@@ -10,7 +10,7 @@ import (
 // order keys need.
 //
 // Generated columns are aliased into internal/jet identically by both dialect
-// packages (constraint 4 in core-contracts.md), so either dialect's table
+// packages, so either dialect's table
 // package can fill this struct. That is why core works with columns rather
 // than with a Table.
 type FoldersColumns struct {
@@ -29,17 +29,17 @@ type EntryColumns struct {
 	DeletedAtModSeq              j.ColumnInteger // nullable
 }
 
-// Kernel is the three dialect-specific primitives the shared predicates need.
+// DBHelpers is the three dialect-specific primitives the shared predicates need.
 // Each member genuinely differs between SQLite and PostgreSQL; everything else
 // is dialect-neutral and lives in this package.
-type Kernel interface {
+type DBHelpers interface {
 	// ULID renders a UUID as the dialect's 16-byte binary literal:
 	// sqlite j.Blob(id[:]), postgres ps.Bytea(id[:]).
 	ULID(id uuid.UUID) j.BlobExpression
 	// LikeEscape builds "col <LIKE|ILIKE> pattern ESCAPE <esc>".
-	// PostgreSQL must emit ILIKE (design D5); SQLite emits LIKE.
+	// PostgreSQL must emit ILIKE; SQLite emits LIKE.
 	LikeEscape(col j.Column, pattern, escape string) j.BoolExpression
 	// NullBytea is a typed SQL NULL for a bytea column:
 	// sqlite j.BlobExp(j.NULL), postgres ps.ByteaExp(ps.NULL).
-	NullBytea() j.BlobExpression
+	NullBytes() j.BlobExpression
 }

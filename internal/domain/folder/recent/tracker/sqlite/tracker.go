@@ -1,15 +1,4 @@
-// Package recentpostgres is the PostgreSQL implementation of recent.Tracker,
-// the in-progress \Recent set maintained by the IMAP backend.
-//
-// It mirrors the SQLite sibling (internal/domain/folder/recent/sqlite): only
-// the statement assembly and the dialect-specific bits live here, while model
-// <-> domain conversion comes from recentcore.
-//
-// `where` stays here rather than moving to recentcore because it calls `blob`,
-// the UUID literal primitive, which is ps.Bytea on this side and j.Blob on the
-// SQLite side. That is a deliberate exception to the columns-struct pattern,
-// recorded in core-contracts.md §4.
-package recentpostgres
+package recentsqlite
 
 import (
 	"context"
@@ -19,13 +8,12 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent"
-	recentcore "github.com/foxcpp/maddy-storage/internal/domain/folder/recent/core"
+	"github.com/foxcpp/maddy-storage/internal/domain/folder/recent/tracker/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
-	ps "github.com/go-jet/jet/v2/postgres"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
+	j "github.com/go-jet/jet/v2/sqlite"
 )
 
 type Tracker struct {
@@ -33,17 +21,17 @@ type Tracker struct {
 	db sqlcommon.DB
 }
 
-func New(db sqlcommon.DB) recent.Tracker {
+func New(db sqlcommon.DB) Tracker {
 	return Tracker{db: db}
 }
 
-func blob(id uuid.UUID) ps.ByteaExpression {
-	return postgres.ULID(id)
+func blob(id uuid.UUID) j.BlobExpression {
+	return j.Blob(id[:])
 }
 
-func where(folderID uuid.UUID, modSeqLe folder.ModSeq) ps.BoolExpression {
+func where(folderID uuid.UUID, modSeqLe folder.ModSeq) j.BoolExpression {
 	return table.RecentUids.FolderID.EQ(blob(folderID)).
-		AND(table.RecentUids.Modseq.LT_EQ(ps.Int(int64(modSeqLe))))
+		AND(table.RecentUids.Modseq.LT_EQ(j.Int(int64(modSeqLe))))
 }
 
 func (t Tracker) PopRecents(ctx context.Context, folderID uuid.UUID, modSeqLe folder.ModSeq) (recent.Set, error) {
@@ -59,7 +47,7 @@ func (t Tracker) PopRecents(ctx context.Context, folderID uuid.UUID, modSeqLe fo
 
 func (t Tracker) GetRecents(ctx context.Context, folderID uuid.UUID, modSeqLe folder.ModSeq) (recent.Set, error) {
 	var rows []model.RecentUids
-	stmt := ps.SELECT(table.RecentUids.AllColumns).
+	stmt := j.SELECT(table.RecentUids.AllColumns).
 		FROM(table.RecentUids).
 		WHERE(where(folderID, modSeqLe))
 	if err := t.db.Query(ctx, stmt, &rows); err != nil {
@@ -73,8 +61,6 @@ func (t Tracker) insert(ctx context.Context, rows []model.RecentUids) error {
 		return nil
 	}
 
-	// A bare ON CONFLICT is valid PostgreSQL and means the same as SQLite's:
-	// a duplicate (folder_id, uid) is ignored, keeping the first modseq.
 	stmt := table.RecentUids.INSERT(table.RecentUids.AllColumns).
 		MODELS(rows).
 		ON_CONFLICT().
@@ -99,7 +85,7 @@ func (t Tracker) AddRecentEntries(ctx context.Context, ents []folder.Entry) erro
 
 func (t Tracker) CountRecent(ctx context.Context, folderID uuid.UUID) (uint32, error) {
 	var dest struct{ Count int64 }
-	stmt := ps.SELECT(ps.COUNT(ps.STAR).AS("count")).
+	stmt := j.SELECT(j.COUNT(j.STAR).AS("count")).
 		FROM(table.RecentUids).
 		WHERE(table.RecentUids.FolderID.EQ(blob(folderID)))
 	if err := t.db.Query(ctx, stmt, &dest); err != nil {
@@ -108,5 +94,3 @@ func (t Tracker) CountRecent(ctx context.Context, folderID uuid.UUID) (uint32, e
 
 	return uint32(dest.Count), nil
 }
-
-var _ recent.Tracker = Tracker{}

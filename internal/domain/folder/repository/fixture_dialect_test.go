@@ -1,4 +1,4 @@
-package foldersqlite_test
+package repository_test
 
 import (
 	"context"
@@ -26,7 +26,7 @@ type fixtureDialect interface {
 	// NewWatcher returns the dialect's watcher.
 	NewWatcher(poll time.Duration, maxEntries int) folder.Watcher
 	// MKMessage inserts a message row with the suite's fixed shape.
-	MKMessage(t *testing.T, ctx context.Context, modSeq uint64, totalSize int64) uuid.UUID
+	NewMessage(t *testing.T, ctx context.Context, modSeq uint64, totalSize int64) uuid.UUID
 	// SetMessageModSeq / AddFlag / BackdateEntryDeletedAt are the remaining
 	// direct-SQL operations the suite needs.
 	SetMessageModSeq(t *testing.T, ctx context.Context, id uuid.UUID, modSeq uint64)
@@ -49,12 +49,4 @@ func dialectFor(t *testing.T, db sqlcommon.DB) fixtureDialect {
 		t.Fatalf("unknown -test.db %q", impl)
 		return nil
 	}
-}
-
-// newWatcher constructs a dialect watcher with the suite's usual shape, so the
-// test bodies do not repeat the config struct.
-func (f *fixture) newWatcher(poll time.Duration, maxEntries int) folder.Watcher {
-	f.t.Helper()
-
-	return f.d.NewWatcher(poll, maxEntries)
 }

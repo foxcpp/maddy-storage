@@ -10,6 +10,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	metaonlycore "github.com/foxcpp/maddy-storage/internal/domain/message/searcher/metaonly/core"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
+	"github.com/foxcpp/maddy-storage/internal/pkg/conv"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
@@ -67,7 +68,7 @@ func postgresColumns() metaonlycore.Columns {
 // joinConds translates the condition to the list of ANDed expressions, seq is
 // the sequence number column of the query (nil if not joined).
 func joinConds(ctx context.Context, filter *searcher.Cond, seq j.ColumnInteger) []j.BoolExpression {
-	return metaonlycore.JoinConds(ctx, filter, postgresColumns(), seq, kern)
+	return metaonlycore.JoinConds(ctx, filter, postgresColumns(), seq, dbHelpers)
 }
 
 // visibleAt limits entries to the ones existing at the account state
@@ -109,7 +110,7 @@ func seqNums(at *folder.ModSeqState, folders []uuid.UUID, maxUID uint32) (sub j.
 			ModSeq:          e.Modseq,
 			CreatedAtModSeq: e.CreatedAtModseq,
 			DeletedAtModSeq: e.DeletedAtModseq,
-		}, folders, at, maxUID, searcherKernel{})).
+		}, folders, at, maxUID, dbHelpersImpl{})).
 		AsTable("seqnums")
 
 	return sub, e.FolderID.From(sub), e.UID.From(sub), j.IntegerColumn("seq").From(sub)
@@ -132,7 +133,7 @@ func newQuery(ctx context.Context, accountID uuid.UUID, cond *searcher.Cond, opt
 	e := table.FolderEntries
 
 	q := query{
-		where: table.Folders.AccountID.EQ(postgres.ULID(accountID)),
+		where: table.Folders.AccountID.EQ(postgres.UUID(accountID)),
 	}
 	if needMessages {
 		q.from = e.
@@ -229,7 +230,7 @@ func (s *Searcher) resolveBoundaryModSeqs(
 	q := newQuery(ctx, accountID, &scopeCond, opts, true)
 	stmt := j.SELECT(
 		e.UID.AS("boundary_row.uid"),
-		kern.Greatest(e.Modseq, table.Messages.Modseq).AS("boundary_row.mod_seq"),
+		dbHelpers.Greatest(e.Modseq, table.Messages.Modseq).AS("boundary_row.mod_seq"),
 	).
 		FROM(q.from).
 		WHERE(q.where.AND(e.UID.IN(postgres.IntValues(uids)...)))
@@ -276,7 +277,7 @@ func (s *Searcher) searchAggregated(ctx context.Context, accountID uuid.UUID, co
 		proj = append(proj, j.COUNT(e.UID).AS(alias+"count"))
 	}
 	if opts.ReturnModSeq {
-		proj = append(proj, kern.Greatest(j.MAX(e.Modseq), j.MAX(table.Messages.Modseq)).AS(alias+"max_mod_seq"))
+		proj = append(proj, dbHelpers.Greatest(j.MAX(e.Modseq), j.MAX(table.Messages.Modseq)).AS(alias+"max_mod_seq"))
 	}
 	if opts.ReturnTotalSize {
 		proj = append(proj, j.SUM(table.Messages.TotalSize).AS(alias+"total_size"))
@@ -329,7 +330,7 @@ func (s *Searcher) searchAggregated(ctx context.Context, accountID uuid.UUID, co
 
 	for i := range found {
 		d := found[i].AsModel()
-		id, err := foldercore.UUIDFromBlob(found[i].FolderID)
+		id, err := conv.UUIDFromBlob(found[i].FolderID)
 		if err != nil {
 			return searcher.SearchResult{}, err
 		}
@@ -378,7 +379,7 @@ func (s *Searcher) searchAll(ctx context.Context, accountID uuid.UUID, cond *sea
 		e.FolderID.AS(alias + "folder_id"),
 		e.MessageID.AS(alias + "message_id"),
 		e.UID.AS(alias + "uid"),
-		kern.Greatest(e.Modseq, table.Messages.Modseq).AS(alias + "modseq"),
+		dbHelpers.Greatest(e.Modseq, table.Messages.Modseq).AS(alias + "modseq"),
 		table.Messages.UpdatedAt.AS(alias + "updated_at"),
 		table.Messages.TotalSize.AS(alias + "total_size"),
 		e.DeletedAtModseq.AS(alias + "deleted_at"),

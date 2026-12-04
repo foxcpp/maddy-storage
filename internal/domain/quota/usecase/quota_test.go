@@ -5,11 +5,12 @@ import (
 	"testing"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
-	accountsql "github.com/foxcpp/maddy-storage/internal/domain/account/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	quotausecase "github.com/foxcpp/maddy-storage/internal/domain/quota/usecase"
+	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zaptest"
 )
 
 type fixture struct {
@@ -25,13 +26,15 @@ type fixture struct {
 func newFixture(t *testing.T, cfg quotausecase.Config) *fixture {
 	t.Helper()
 
-	ctx := context.Background()
-	db, container := testrepos.Sqlite(t)
+	ctx := t.Context()
+	ctx = contextlib.WithLogger(ctx, zaptest.NewLogger(t))
+
+	db, container := testrepos.New(t)
 	t.Cleanup(func() { _ = db.Close() })
 
 	acct, err := account.NewAccount("quota-usecase")
 	require.NoError(t, err)
-	require.NoError(t, accountsql.New(db).Create(ctx, acct))
+	require.NoError(t, container.Account().Create(ctx, acct))
 
 	return &fixture{
 		ctx:   ctx,

@@ -7,6 +7,7 @@ import (
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	"github.com/foxcpp/maddy-storage/internal/pkg/conv"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/goccy/go-json"
 )
@@ -50,11 +51,11 @@ func AsDTO(f *folder.Folder) (*model.Folders, error) {
 
 // AsModel converts a folder row back to the domain entity.
 func AsModel(dto *model.Folders) (*folder.Folder, error) {
-	f, err := UUIDFromBlob(dto.ID)
+	f, err := conv.UUIDFromBlob(dto.ID)
 	if err != nil {
 		return nil, err
 	}
-	acctID, err := UUIDFromBlob(dto.AccountID)
+	acctID, err := conv.UUIDFromBlob(dto.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +73,7 @@ func AsModel(dto *model.Folders) (*folder.Folder, error) {
 	}
 
 	if dto.ParentID != nil {
-		parentID, err := UUIDFromBlob(*dto.ParentID)
+		parentID, err := conv.UUIDFromBlob(*dto.ParentID)
 		if err != nil {
 			return nil, err
 		}
@@ -120,7 +121,7 @@ func EntryAsDTO(entry *folder.Entry) model.FolderEntries {
 // EntryAsModel converts a folder entry row plus its optional sequence number
 // (zero when the seqnum subquery is not joined) back to the domain entity.
 func EntryAsModel(row *model.FolderEntries, seq uint32) (*folder.Entry, error) {
-	folderID, err := UUIDFromBlob(row.FolderID)
+	folderID, err := conv.UUIDFromBlob(row.FolderID)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +138,7 @@ func EntryAsModel(row *model.FolderEntries, seq uint32) (*folder.Entry, error) {
 	// message_id is set to NULL by ON DELETE SET NULL when the message is
 	// removed.
 	if row.MessageID != nil {
-		msgID, err := UUIDFromBlob(*row.MessageID)
+		msgID, err := conv.UUIDFromBlob(*row.MessageID)
 		if err != nil {
 			return nil, err
 		}

@@ -49,7 +49,7 @@ func RangeConds(rang folder.Range, col j.ColumnInteger) j.BoolExpression {
 // FlagsInCond is the shared body of the flag predicates: it matches the
 // message_flags rows carrying any of the named flags, case-insensitively.
 //
-// The EXISTS query itself is built by each kernel (Kernel.HasAllFlags /
+// The EXISTS query itself is built by each repository (DBHelpers.HasAllFlags /
 // HasAnyFlag) because its FROM clause needs the dialect's readable-table type.
 // Those subqueries are correlated on folder_entries.message_id rather than
 // messages.id: the column values are equal for any row that survives the
@@ -112,7 +112,7 @@ func RecentUIDs(ctx context.Context) []int {
 
 // JoinConds translates the condition to the list of ANDed expressions, seq is
 // the sequence number column of the query (nil if not joined).
-func JoinConds(ctx context.Context, filter *searcher.Cond, cols Columns, seqNumColumn j.ColumnInteger, k Kernel) []j.BoolExpression {
+func JoinConds(ctx context.Context, filter *searcher.Cond, cols Columns, seqNumColumn j.ColumnInteger, k DBHelpers) []j.BoolExpression {
 	if filter == nil {
 		return nil
 	}
@@ -249,7 +249,7 @@ func JoinConds(ctx context.Context, filter *searcher.Cond, cols Columns, seqNumC
 }
 
 // intValues renders integers for an IN (...) list. It is dialect-neutral (the
-// literal constructor is shared), so it stays here rather than in a kernel.
+// literal constructor is shared), so it stays here rather than in a repository.
 func intValues(vals []int) []j.Expression {
 	res := make([]j.Expression, len(vals))
 	for i, v := range vals {

@@ -1,4 +1,4 @@
-package searchersqlite_test
+package metaonly_test
 
 import (
 	"context"
@@ -39,7 +39,7 @@ type fixture struct {
 }
 
 // newSearcher builds the metaonly searcher for the backend selected by
-// -test.db, so this one suite exercises both kernels.
+// -test.db, so this one suite exercises both DBs.
 func newSearcher(db sqlcommon.DB, cfg searchersql.Cfg) searcher.Searcher {
 	if testrepos.DBImplementation() == "postgres" {
 		return metaonlypostgres.New(db, metaonlypostgres.Cfg{MaxResults: cfg.MaxResults})
@@ -61,8 +61,8 @@ func newFixture(t *testing.T, cfg searchersql.Cfg) *fixture {
 		messages: rc.Message(),
 	}
 	f.acct = f.newAccount("test")
-	f.inbox = f.mkFolder(f.acct, "inbox")
-	f.other = f.mkFolder(f.acct, "other")
+	f.inbox = f.newFolder(f.acct, "inbox")
+	f.other = f.newFolder(f.acct, "other")
 
 	return f
 }
@@ -77,7 +77,7 @@ func (f *fixture) newAccount(name string) *account.Account {
 	return acct
 }
 
-func (f *fixture) mkFolder(acct *account.Account, name string) uuid.UUID {
+func (f *fixture) newFolder(acct *account.Account, name string) uuid.UUID {
 	f.t.Helper()
 
 	fld, err := folder.NewFolder(nil, acct.ID, name, folder.RoleNone)
@@ -92,28 +92,32 @@ type item struct {
 	ent *folder.Entry
 }
 
-type opt func(*item)
+type msgOption func(*item)
 
-func flags(fl ...string) opt         { return func(i *item) { i.msg.Flags = fl } }
-func size(n uint32) opt              { return func(i *item) { i.msg.TotalSize = n } }
-func received(t time.Time) opt       { return func(i *item) { i.msg.ReceivedAt = t } }
-func updated(t time.Time) opt        { return func(i *item) { i.msg.UpdatedAt = t } }
-func sent(t time.Time) opt           { return func(i *item) { i.msg.Content.Envelope.Date = t } }
-func msgModSeq(ms folder.ModSeq) opt { return func(i *item) { i.msg.ModSeq = ms } }
-func entModSeq(ms folder.ModSeq) opt { return func(i *item) { i.ent.ModSeq = ms } }
-func createdAt(ms folder.ModSeq) opt { return func(i *item) { i.ent.CreatedAtModSeq = ms } }
-func from(name, addr string) opt {
+func optMsgFlags(fl ...string) msgOption     { return func(i *item) { i.msg.Flags = fl } }
+func optMsgTotalSize(n uint32) msgOption     { return func(i *item) { i.msg.TotalSize = n } }
+func optMsgReceivedAt(t time.Time) msgOption { return func(i *item) { i.msg.ReceivedAt = t } }
+func uptMsgUpdatedAt(t time.Time) msgOption  { return func(i *item) { i.msg.UpdatedAt = t } }
+func optMsgEnvelopeDate(t time.Time) msgOption {
+	return func(i *item) { i.msg.Content.Envelope.Date = t }
+}
+func optMsgModSeq(ms folder.ModSeq) msgOption   { return func(i *item) { i.msg.ModSeq = ms } }
+func optEntryModSeq(ms folder.ModSeq) msgOption { return func(i *item) { i.ent.ModSeq = ms } }
+func optEntryCreatedAtModSeq(ms folder.ModSeq) msgOption {
+	return func(i *item) { i.ent.CreatedAtModSeq = ms }
+}
+func optEnvelopeFrom(name, addr string) msgOption {
 	return func(i *item) { i.msg.Content.Envelope.From = []*message.Address{{Name: name, Address: addr}} }
 }
-func to(name, addr string) opt {
+func optEnvelopeTo(name, addr string) msgOption {
 	return func(i *item) { i.msg.Content.Envelope.To = []*message.Address{{Name: name, Address: addr}} }
 }
-func cc(name, addr string) opt {
+func optEnvelopeCC(name, addr string) msgOption {
 	return func(i *item) { i.msg.Content.Envelope.Cc = []*message.Address{{Name: name, Address: addr}} }
 }
 
 // add stores a message with an entry in the folder. Returns the message ID.
-func (f *fixture) add(fld uuid.UUID, uid uint32, opts ...opt) uuid.UUID {
+func (f *fixture) addMsg(fld uuid.UUID, uid uint32, opts ...msgOption) uuid.UUID {
 	f.t.Helper()
 
 	it := item{
@@ -157,7 +161,7 @@ func (f *fixture) search(cond *searcher.Cond, opts searcher.Opts) searcher.Searc
 	return res
 }
 
-func (f *fixture) uids(cond *searcher.Cond) []uint32 {
+func (f *fixture) searchUIDs(cond *searcher.Cond) []uint32 {
 	f.t.Helper()
 
 	res := f.search(cond, searcher.Opts{ReturnAll: true})
@@ -172,7 +176,7 @@ func (f *fixture) inboxUIDs(cond searcher.Cond) []uint32 {
 	f.t.Helper()
 
 	cond.FolderIDs = []uuid.UUID{f.inbox}
-	return f.uids(&cond)
+	return f.searchUIDs(&cond)
 }
 
 func (f *fixture) deleteEntry(fld, msgID uuid.UUID, modSeq folder.ModSeq) {
@@ -185,8 +189,8 @@ func (f *fixture) deleteEntry(fld, msgID uuid.UUID, modSeq folder.ModSeq) {
 func TestSearch_ReturnAllFields(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	id1 := f.add(f.inbox, 1, size(100), msgModSeq(9), entModSeq(4), updated(base.Add(time.Hour)))
-	id2 := f.add(f.inbox, 2, size(50), msgModSeq(2), entModSeq(7))
+	id1 := f.addMsg(f.inbox, 1, optMsgTotalSize(100), optMsgModSeq(9), optEntryModSeq(4), uptMsgUpdatedAt(base.Add(time.Hour)))
+	id2 := f.addMsg(f.inbox, 2, optMsgTotalSize(50), optMsgModSeq(2), optEntryModSeq(7))
 
 	res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}, searcher.Opts{ReturnAll: true})
 
@@ -213,34 +217,34 @@ func normalize(m searcher.FoundMsg) searcher.FoundMsg {
 func TestSearch_ScopedByFolderAndAccount(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1)
-	f.add(f.other, 1)
-	f.add(f.other, 2)
+	f.addMsg(f.inbox, 1)
+	f.addMsg(f.other, 1)
+	f.addMsg(f.other, 2)
 
 	otherAcct := f.newAccount("someone-else")
-	foreign := f.mkFolder(otherAcct, "inbox")
-	f.add(foreign, 1)
+	foreign := f.newFolder(otherAcct, "inbox")
+	f.addMsg(foreign, 1)
 
-	require.Len(t, f.uids(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}), 1)
-	require.Len(t, f.uids(&searcher.Cond{FolderIDs: []uuid.UUID{f.other}}), 2)
-	require.Len(t, f.uids(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox, f.other}}), 3)
-	require.Len(t, f.uids(nil), 3, "no folder condition means all folders of the account")
-	require.Empty(t, f.uids(&searcher.Cond{FolderIDs: []uuid.UUID{foreign}}), "folders of other accounts are invisible")
+	require.Len(t, f.searchUIDs(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}), 1)
+	require.Len(t, f.searchUIDs(&searcher.Cond{FolderIDs: []uuid.UUID{f.other}}), 2)
+	require.Len(t, f.searchUIDs(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox, f.other}}), 3)
+	require.Len(t, f.searchUIDs(nil), 3, "no folder condition means all folders of the account")
+	require.Empty(t, f.searchUIDs(&searcher.Cond{FolderIDs: []uuid.UUID{foreign}}), "folders of other accounts are invisible")
 }
 
 func TestSearch_EmptyFolderIDsMatchNothing(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1)
+	f.addMsg(f.inbox, 1)
 
-	require.Empty(t, f.uids(&searcher.Cond{FolderIDs: []uuid.UUID{}}))
+	require.Empty(t, f.searchUIDs(&searcher.Cond{FolderIDs: []uuid.UUID{}}))
 }
 
 func TestSearch_DeletedEntries(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1)
-	id2 := f.add(f.inbox, 2, createdAt(5), entModSeq(5))
+	f.addMsg(f.inbox, 1)
+	id2 := f.addMsg(f.inbox, 2, optEntryCreatedAtModSeq(5), optEntryModSeq(5))
 	f.deleteEntry(f.inbox, id2, 8)
 
 	t.Run("HiddenByDefault", func(t *testing.T) {
@@ -272,7 +276,7 @@ func TestSearch_AtIgnoresLaterEntryModSeqBumps(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
 	// The entry exists since modseq 2, flags were changed (modseq bumped) at 9.
-	f.add(f.inbox, 1, createdAt(2), entModSeq(9))
+	f.addMsg(f.inbox, 1, optEntryCreatedAtModSeq(2), optEntryModSeq(9))
 
 	cond := &searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}
 
@@ -286,11 +290,11 @@ func TestSearch_AtIgnoresLaterEntryModSeqBumps(t *testing.T) {
 func TestSearch_SeqNums(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1, createdAt(1))
-	id2 := f.add(f.inbox, 3, createdAt(1))
-	f.add(f.inbox, 7, createdAt(1))
-	f.add(f.inbox, 9, createdAt(20)) // not yet created at 10
-	f.add(f.other, 4, createdAt(1))
+	f.addMsg(f.inbox, 1, optEntryCreatedAtModSeq(1))
+	id2 := f.addMsg(f.inbox, 3, optEntryCreatedAtModSeq(1))
+	f.addMsg(f.inbox, 7, optEntryCreatedAtModSeq(1))
+	f.addMsg(f.inbox, 9, optEntryCreatedAtModSeq(20)) // not yet created at 10
+	f.addMsg(f.other, 4, optEntryCreatedAtModSeq(1))
 	f.deleteEntry(f.inbox, id2, 15)
 
 	cond := &searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}
@@ -327,7 +331,7 @@ func TestSearch_NumericIDs(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
 	for _, uid := range []uint32{2, 4, 6, 8, 10} {
-		f.add(f.inbox, uid)
+		f.addMsg(f.inbox, uid)
 	}
 
 	at := &folder.ModSeqState{CreatesAt: 5}
@@ -374,11 +378,11 @@ func TestSearch_DateConds(t *testing.T) {
 
 	day := func(d int, h int) time.Time { return time.Date(2024, 3, d, h, 0, 0, 0, time.UTC) }
 
-	f.add(f.inbox, 1, sent(day(1, 23)), received(day(2, 1)), updated(day(3, 1)))
-	f.add(f.inbox, 2, sent(day(5, 1)), received(day(5, 12)), updated(day(6, 1)))
-	f.add(f.inbox, 3, sent(day(9, 12)), received(day(9, 23)), updated(day(9, 1)))
+	f.addMsg(f.inbox, 1, optMsgEnvelopeDate(day(1, 23)), optMsgReceivedAt(day(2, 1)), uptMsgUpdatedAt(day(3, 1)))
+	f.addMsg(f.inbox, 2, optMsgEnvelopeDate(day(5, 1)), optMsgReceivedAt(day(5, 12)), uptMsgUpdatedAt(day(6, 1)))
+	f.addMsg(f.inbox, 3, optMsgEnvelopeDate(day(9, 12)), optMsgReceivedAt(day(9, 23)), uptMsgUpdatedAt(day(9, 1)))
 	// Envelope date was not parsed, falls back to received_at.
-	f.add(f.inbox, 4, sent(time.Time{}), received(day(7, 12)), updated(day(8, 1)))
+	f.addMsg(f.inbox, 4, optMsgEnvelopeDate(time.Time{}), optMsgReceivedAt(day(7, 12)), uptMsgUpdatedAt(day(8, 1)))
 
 	cases := []struct {
 		name string
@@ -414,10 +418,10 @@ func TestSearch_DateCondsTimezones(t *testing.T) {
 	eest := time.FixedZone("EEST", 3*60*60)
 	edt := time.FixedZone("EDT", -5*60*60)
 
-	f.add(f.inbox, 1, received(time.Date(2024, 3, 8, 1, 0, 0, 0, eest)))
-	f.add(f.inbox, 2, received(time.Date(2024, 3, 8, 1, 0, 0, 0, edt)))
-	f.add(f.inbox, 3, received(time.Date(2024, 3, 8, 1, 0, 0, 0, time.UTC)))
-	f.add(f.inbox, 4, received(time.Date(2024, 3, 9, 1, 0, 0, 0, eest)))
+	f.addMsg(f.inbox, 1, optMsgReceivedAt(time.Date(2024, 3, 8, 1, 0, 0, 0, eest)))
+	f.addMsg(f.inbox, 2, optMsgReceivedAt(time.Date(2024, 3, 8, 1, 0, 0, 0, edt)))
+	f.addMsg(f.inbox, 3, optMsgReceivedAt(time.Date(2024, 3, 8, 1, 0, 0, 0, time.UTC)))
+	f.addMsg(f.inbox, 4, optMsgReceivedAt(time.Date(2024, 3, 9, 1, 0, 0, 0, eest)))
 
 	day := func(d int) time.Time { return time.Date(2024, 3, d, 0, 0, 0, 0, time.UTC) }
 	// "On 8 March" is SINCE 8 March combined with BEFORE 9 March.
@@ -437,9 +441,9 @@ func TestSearch_DateCondsTimezones(t *testing.T) {
 func TestSearch_SizeConds(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1, size(10))
-	f.add(f.inbox, 2, size(20))
-	f.add(f.inbox, 3, size(30))
+	f.addMsg(f.inbox, 1, optMsgTotalSize(10))
+	f.addMsg(f.inbox, 2, optMsgTotalSize(20))
+	f.addMsg(f.inbox, 3, optMsgTotalSize(30))
 
 	require.Equal(t, []uint32{2, 3}, f.inboxUIDs(searcher.Cond{SizeGt: 10}))
 	require.Equal(t, []uint32{1, 2}, f.inboxUIDs(searcher.Cond{SizeLt: 30}))
@@ -450,9 +454,9 @@ func TestSearch_ModSeqGteFiltersMessages(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
 	// Effective modseq is max(messages.modseq, folder_entries.modseq).
-	id5 := f.add(f.inbox, 1, msgModSeq(5), entModSeq(1))
-	id7 := f.add(f.inbox, 2, msgModSeq(7), entModSeq(1))
-	id9 := f.add(f.inbox, 3, msgModSeq(9), entModSeq(1))
+	id5 := f.addMsg(f.inbox, 1, optMsgModSeq(5), optEntryModSeq(1))
+	id7 := f.addMsg(f.inbox, 2, optMsgModSeq(7), optEntryModSeq(1))
+	id9 := f.addMsg(f.inbox, 3, optMsgModSeq(9), optEntryModSeq(1))
 
 	res := f.search(&searcher.Cond{ModSeqGte: 7}, searcher.Opts{ReturnAll: true, ReturnCount: true})
 	require.Len(t, res.All, 2, "only messages at or above 7")
@@ -468,9 +472,9 @@ func TestSearch_ModSeqGteFiltersMessages(t *testing.T) {
 func TestSearch_ModSeqGteCountOnlyJoinsMessages(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1, msgModSeq(5))
-	f.add(f.inbox, 2, msgModSeq(7))
-	f.add(f.inbox, 3, msgModSeq(9))
+	f.addMsg(f.inbox, 1, optMsgModSeq(5))
+	f.addMsg(f.inbox, 2, optMsgModSeq(7))
+	f.addMsg(f.inbox, 3, optMsgModSeq(9))
 
 	// Neither ReturnModSeq nor ReturnTotalSize: the condition alone needs the
 	// messages columns.
@@ -481,7 +485,7 @@ func TestSearch_ModSeqGteCountOnlyJoinsMessages(t *testing.T) {
 func TestSearch_ModSeqGteIsInclusive(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	id7 := f.add(f.inbox, 1, msgModSeq(7))
+	id7 := f.addMsg(f.inbox, 1, optMsgModSeq(7))
 
 	res := f.search(&searcher.Cond{ModSeqGte: 7}, searcher.Opts{ReturnAll: true})
 	require.Len(t, res.All, 1, "a message exactly on the bound must match")
@@ -493,7 +497,7 @@ func TestSearch_ModSeqGteUsesMaxOfBothColumns(t *testing.T) {
 
 	// The entry carries the higher modseq: a flag change bumps folder_entries
 	// while messages.modseq stays lower. The filter must use the max.
-	idEnt := f.add(f.inbox, 1, msgModSeq(2), entModSeq(9))
+	idEnt := f.addMsg(f.inbox, 1, optMsgModSeq(2), optEntryModSeq(9))
 
 	res := f.search(&searcher.Cond{ModSeqGte: 5}, searcher.Opts{ReturnAll: true})
 	require.Len(t, res.All, 1, "entry modseq 9 dominates message modseq 2")
@@ -503,9 +507,9 @@ func TestSearch_ModSeqGteUsesMaxOfBothColumns(t *testing.T) {
 func TestSearch_ModSeqGteKeepsMaxModSeqAggregate(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1, msgModSeq(5))
-	f.add(f.inbox, 2, msgModSeq(8), flags(string(imap.FlagSeen)))
-	f.add(f.inbox, 3, msgModSeq(12))
+	f.addMsg(f.inbox, 1, optMsgModSeq(5))
+	f.addMsg(f.inbox, 2, optMsgModSeq(8), optMsgFlags(string(imap.FlagSeen)))
+	f.addMsg(f.inbox, 3, optMsgModSeq(12))
 
 	// The top message holds the mailbox maximum, 12. Selecting on a flag only
 	// message 2 carries keeps it out of the matches, so a server that reported
@@ -532,9 +536,9 @@ func TestSearch_BoundaryModSeqFollowsMinAndMaxUID(t *testing.T) {
 	// UIDs ascend while modseqs do not, so the message holding the maximum
 	// modseq is neither the MIN nor the MAX boundary. A result that reported
 	// the maximum for every request would answer 12 throughout.
-	f.add(f.inbox, 1, msgModSeq(5))
-	f.add(f.inbox, 2, msgModSeq(12))
-	f.add(f.inbox, 3, msgModSeq(7))
+	f.addMsg(f.inbox, 1, optMsgModSeq(5))
+	f.addMsg(f.inbox, 2, optMsgModSeq(12))
+	f.addMsg(f.inbox, 3, optMsgModSeq(7))
 
 	cond := &searcher.Cond{}
 	for _, returnAll := range []bool{false, true} {
@@ -572,10 +576,10 @@ func TestSearch_BoundaryModSeqSurvivesGroupByFolder(t *testing.T) {
 	// simply taking the per-folder extremes independently. UIDs are unique
 	// across the two mailboxes here because a repeated UID makes the global
 	// boundary ambiguous: MinUID=1 would then match a message in both.
-	f.add(f.inbox, 1, msgModSeq(5))
-	f.add(f.inbox, 2, msgModSeq(9))
-	f.add(f.other, 3, msgModSeq(6))
-	f.add(f.other, 4, msgModSeq(4))
+	f.addMsg(f.inbox, 1, optMsgModSeq(5))
+	f.addMsg(f.inbox, 2, optMsgModSeq(9))
+	f.addMsg(f.other, 3, optMsgModSeq(6))
+	f.addMsg(f.other, 4, optMsgModSeq(4))
 
 	res := f.search(&searcher.Cond{}, searcher.Opts{
 		ReturnModSeq:  true,
@@ -594,10 +598,10 @@ func TestSearch_BoundaryModSeqSurvivesGroupByFolder(t *testing.T) {
 func TestSearch_Flags(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1, flags(string(imap.FlagSeen), string(imap.FlagFlagged)))
-	f.add(f.inbox, 2, flags(string(imap.FlagSeen)))
-	f.add(f.inbox, 3)
-	f.add(f.inbox, 4, flags(string(imap.FlagFlagged), "custom"))
+	f.addMsg(f.inbox, 1, optMsgFlags(string(imap.FlagSeen), string(imap.FlagFlagged)))
+	f.addMsg(f.inbox, 2, optMsgFlags(string(imap.FlagSeen)))
+	f.addMsg(f.inbox, 3)
+	f.addMsg(f.inbox, 4, optMsgFlags(string(imap.FlagFlagged), "custom"))
 
 	cases := []struct {
 		name string
@@ -628,9 +632,9 @@ func TestSearch_Flags(t *testing.T) {
 func TestSearch_RecentFlag(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1, flags(string(imap.FlagSeen)))
-	f.add(f.inbox, 2, flags(string(imap.FlagSeen)))
-	f.add(f.inbox, 3)
+	f.addMsg(f.inbox, 1, optMsgFlags(string(imap.FlagSeen)))
+	f.addMsg(f.inbox, 2, optMsgFlags(string(imap.FlagSeen)))
+	f.addMsg(f.inbox, 3)
 
 	recents := func(uids ...imap.UID) context.Context {
 		set := recent.Set{}
@@ -664,9 +668,9 @@ func TestSearch_RecentFlag(t *testing.T) {
 func TestSearch_Not(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1, size(10), flags(string(imap.FlagSeen)))
-	f.add(f.inbox, 2, size(20), flags(string(imap.FlagSeen)))
-	f.add(f.inbox, 3, size(30))
+	f.addMsg(f.inbox, 1, optMsgTotalSize(10), optMsgFlags(string(imap.FlagSeen)))
+	f.addMsg(f.inbox, 2, optMsgTotalSize(20), optMsgFlags(string(imap.FlagSeen)))
+	f.addMsg(f.inbox, 3, optMsgTotalSize(30))
 
 	require.Equal(t, []uint32{3}, f.inboxUIDs(searcher.Cond{
 		Not: []*searcher.Cond{{Flag: []string{string(imap.FlagSeen)}}},
@@ -688,10 +692,10 @@ func TestSearch_Not(t *testing.T) {
 func TestSearch_Or(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1, size(10), flags(string(imap.FlagSeen)))
-	f.add(f.inbox, 2, size(20), flags(string(imap.FlagFlagged)))
-	f.add(f.inbox, 3, size(30))
-	f.add(f.inbox, 4, size(40), flags(string(imap.FlagSeen), string(imap.FlagFlagged)))
+	f.addMsg(f.inbox, 1, optMsgTotalSize(10), optMsgFlags(string(imap.FlagSeen)))
+	f.addMsg(f.inbox, 2, optMsgTotalSize(20), optMsgFlags(string(imap.FlagFlagged)))
+	f.addMsg(f.inbox, 3, optMsgTotalSize(30))
+	f.addMsg(f.inbox, 4, optMsgTotalSize(40), optMsgFlags(string(imap.FlagSeen), string(imap.FlagFlagged)))
 
 	require.Equal(t, []uint32{1, 2, 4}, f.inboxUIDs(searcher.Cond{
 		Or: [][]*searcher.Cond{{{Flag: []string{string(imap.FlagSeen)}}, {Flag: []string{string(imap.FlagFlagged)}}}},
@@ -715,14 +719,14 @@ func TestSearch_Or(t *testing.T) {
 func TestSearch_Sort(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1, size(30), received(base.Add(2*time.Hour)), sent(base.Add(3*time.Hour)),
-		from("Zed", "a@x"), to("Bob", "z@x"), cc("", "m@x"))
-	f.add(f.inbox, 2, size(10), received(base.Add(3*time.Hour)), sent(base.Add(1*time.Hour)),
-		from("Amy", "c@x"), to("Cat", "y@x"), cc("", "k@x"))
-	f.add(f.inbox, 3, size(20), received(base.Add(1*time.Hour)), sent(base.Add(2*time.Hour)),
-		from("Mia", "b@x"), to("Ann", "x@x"))
-	f.add(f.inbox, 4, size(20), received(base.Add(1*time.Hour)), sent(base.Add(2*time.Hour)),
-		from("Mia", "b@x"), to("Ann", "x@x"))
+	f.addMsg(f.inbox, 1, optMsgTotalSize(30), optMsgReceivedAt(base.Add(2*time.Hour)), optMsgEnvelopeDate(base.Add(3*time.Hour)),
+		optEnvelopeFrom("Zed", "a@x"), optEnvelopeTo("Bob", "z@x"), optEnvelopeCC("", "m@x"))
+	f.addMsg(f.inbox, 2, optMsgTotalSize(10), optMsgReceivedAt(base.Add(3*time.Hour)), optMsgEnvelopeDate(base.Add(1*time.Hour)),
+		optEnvelopeFrom("Amy", "c@x"), optEnvelopeTo("Cat", "y@x"), optEnvelopeCC("", "k@x"))
+	f.addMsg(f.inbox, 3, optMsgTotalSize(20), optMsgReceivedAt(base.Add(1*time.Hour)), optMsgEnvelopeDate(base.Add(2*time.Hour)),
+		optEnvelopeFrom("Mia", "b@x"), optEnvelopeTo("Ann", "x@x"))
+	f.addMsg(f.inbox, 4, optMsgTotalSize(20), optMsgReceivedAt(base.Add(1*time.Hour)), optMsgEnvelopeDate(base.Add(2*time.Hour)),
+		optEnvelopeFrom("Mia", "b@x"), optEnvelopeTo("Ann", "x@x"))
 
 	cases := []struct {
 		name string
@@ -769,9 +773,9 @@ func TestSearch_Sort(t *testing.T) {
 func TestSearch_AbsentAndEmptyEnvelopeValuesStayDistinct(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	emptyID := f.add(f.inbox, 1, from("", ""), to("", ""))
-	f.add(f.inbox, 2 /* no From/To at all: the columns are NULL */)
-	f.add(f.inbox, 3, from("Amy", "a@x"), to("Ann", "a@x"))
+	emptyID := f.addMsg(f.inbox, 1, optEnvelopeFrom("", ""), optEnvelopeTo("", ""))
+	f.addMsg(f.inbox, 2 /* no From/To at all: the columns are NULL */)
+	f.addMsg(f.inbox, 3, optEnvelopeFrom("Amy", "a@x"), optEnvelopeTo("Ann", "a@x"))
 
 	cases := []struct {
 		name string
@@ -818,19 +822,19 @@ func TestSearch_MaxResults(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{MaxResults: 2})
 
 	for uid := uint32(1); uid <= 4; uid++ {
-		f.add(f.inbox, uid)
+		f.addMsg(f.inbox, uid)
 	}
 
-	require.Equal(t, []uint32{1, 2}, f.uids(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}))
+	require.Equal(t, []uint32{1, 2}, f.searchUIDs(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}))
 }
 
 func TestSearch_Aggregated(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 2, size(10), msgModSeq(3), entModSeq(5))
-	f.add(f.inbox, 5, size(20), msgModSeq(11), entModSeq(4))
-	f.add(f.inbox, 9, size(30), msgModSeq(1), entModSeq(1), flags(string(imap.FlagSeen)))
-	f.add(f.other, 1, size(40))
+	f.addMsg(f.inbox, 2, optMsgTotalSize(10), optMsgModSeq(3), optEntryModSeq(5))
+	f.addMsg(f.inbox, 5, optMsgTotalSize(20), optMsgModSeq(11), optEntryModSeq(4))
+	f.addMsg(f.inbox, 9, optMsgTotalSize(30), optMsgModSeq(1), optEntryModSeq(1), optMsgFlags(string(imap.FlagSeen)))
+	f.addMsg(f.other, 1, optMsgTotalSize(40))
 
 	cond := &searcher.Cond{FolderIDs: []uuid.UUID{f.inbox}}
 
@@ -874,7 +878,7 @@ func TestSearch_Aggregated(t *testing.T) {
 		require.Equal(t, uint32(5), res.MinUID)
 	})
 	t.Run("DeletedExcluded", func(t *testing.T) {
-		id := f.add(f.other, 7)
+		id := f.addMsg(f.other, 7)
 		f.deleteEntry(f.other, id, 50)
 		res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.other}}, searcher.Opts{ReturnCount: true})
 		require.Equal(t, uint32(1), res.Count)
@@ -884,10 +888,10 @@ func TestSearch_Aggregated(t *testing.T) {
 func TestSearch_AggregatedGroupByFolder(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	empty := f.mkFolder(f.acct, "empty")
-	f.add(f.inbox, 1, size(10), msgModSeq(4))
-	f.add(f.inbox, 2, size(20), msgModSeq(6))
-	f.add(f.other, 5, size(40), msgModSeq(9))
+	empty := f.newFolder(f.acct, "empty")
+	f.addMsg(f.inbox, 1, optMsgTotalSize(10), optMsgModSeq(4))
+	f.addMsg(f.inbox, 2, optMsgTotalSize(20), optMsgModSeq(6))
+	f.addMsg(f.other, 5, optMsgTotalSize(40), optMsgModSeq(9))
 
 	res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox, f.other, empty}}, searcher.Opts{
 		GroupByFolder: true, ReturnCount: true, ReturnMinUID: true, ReturnMaxUID: true,
@@ -915,9 +919,9 @@ func TestSearch_AggregatedGroupByFolder(t *testing.T) {
 func TestSearch_AggregatedGroupByFolderSeqNums(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 4)
-	f.add(f.inbox, 8)
-	f.add(f.other, 3)
+	f.addMsg(f.inbox, 4)
+	f.addMsg(f.inbox, 8)
+	f.addMsg(f.other, 3)
 
 	res := f.search(&searcher.Cond{FolderIDs: []uuid.UUID{f.inbox, f.other}}, searcher.Opts{
 		GroupByFolder: true, ReturnMinUID: true, ReturnMaxUID: true, ReturnSeqNums: true, At: &folder.ModSeqState{CreatesAt: 10},
@@ -931,9 +935,9 @@ func TestSearch_AggregatedGroupByFolderSeqNums(t *testing.T) {
 func TestSearch_Shortcuts(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1, flags(string(imap.FlagSeen)))
-	f.add(f.inbox, 2)
-	f.add(f.other, 3, flags(string(imap.FlagSeen)))
+	f.addMsg(f.inbox, 1, optMsgFlags(string(imap.FlagSeen)))
+	f.addMsg(f.inbox, 2)
+	f.addMsg(f.other, 3, optMsgFlags(string(imap.FlagSeen)))
 
 	opts := searcher.Opts{ReturnAll: true}
 
@@ -955,7 +959,7 @@ func TestSearch_Shortcuts(t *testing.T) {
 func TestSearch_Tx(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1)
+	f.addMsg(f.inbox, 1)
 
 	err := f.s.Tx(f.ctx, func(ctx context.Context, s searcher.Searcher) error {
 		res, err := s.SearchFolder(ctx, f.acct.ID, f.inbox, searcher.Opts{ReturnCount: true})
@@ -969,8 +973,8 @@ func TestSearch_Tx(t *testing.T) {
 func TestSearch_EmptyNestedConds(t *testing.T) {
 	f := newFixture(t, searchersql.Cfg{})
 
-	f.add(f.inbox, 1, flags(string(imap.FlagSeen)))
-	f.add(f.inbox, 2)
+	f.addMsg(f.inbox, 1, optMsgFlags(string(imap.FlagSeen)))
+	f.addMsg(f.inbox, 2)
 
 	seen := &searcher.Cond{Flag: []string{string(imap.FlagSeen)}}
 

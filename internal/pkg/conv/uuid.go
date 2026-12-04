@@ -1,4 +1,4 @@
-package foldercore
+package conv
 
 import (
 	"fmt"
@@ -8,7 +8,7 @@ import (
 
 // UUIDFromBlob converts the 16-byte representation stored in a bytea/blob
 // column into a uuid.UUID. It is plain Go and names no dialect, so both
-// kernels (and the shared DTO conversion below) use this one copy.
+// repositories (and the shared DTO conversion below) use this one copy.
 func UUIDFromBlob(b []byte) (uuid.UUID, error) {
 	var id uuid.UUID
 	if len(b) != len(id) {

@@ -24,10 +24,17 @@ func storageInit(c *cli.Context) (storagecli.App, error) {
 	if c.IsSet("debug") {
 		dev, err := zap.NewDevelopment()
 		if err != nil {
-			return storagecli.App{}, err
+			logger.Fatal("debug log init", zap.Error(err))
 		}
 		zap.ReplaceGlobals(dev)
 		logger = dev
+	} else {
+		prod, err := zap.NewProduction()
+		if err != nil {
+			logger.Fatal("log init", zap.Error(err))
+		}
+		zap.ReplaceGlobals(prod)
+		logger = prod
 	}
 	c.Context = contextlib.WithLogger(c.Context, logger)
 

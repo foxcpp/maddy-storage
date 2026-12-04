@@ -46,7 +46,7 @@ func VisibleAt(c EntryColumns, at *folder.ModSeqState) j.BoolExpression {
 //
 // The caller must have set at; a nil state is a programming error because
 // sequence numbers are defined only against a snapshot.
-func SeqNumsWhere(c EntryColumns, folders []uuid.UUID, at *folder.ModSeqState, maxUID uint32, k Kernel) j.BoolExpression {
+func SeqNumsWhere(c EntryColumns, folders []uuid.UUID, at *folder.ModSeqState, maxUID uint32, k DBHelpers) j.BoolExpression {
 	if at == nil {
 		panic("ranges.At must be set to use ranges.SeqNum or returnSeq")
 	}

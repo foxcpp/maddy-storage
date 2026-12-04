@@ -34,7 +34,7 @@ func expireEntryOfMessage(t *testing.T, ctx context.Context, db sqlcommon.DB, ms
 	if backendIsPostgres() {
 		_, err := db.Exec(ctx, table.FolderEntries.UPDATE().
 			SET(table.FolderEntries.DeletedAt.SET(j.Int64(to.UnixMilli()))).
-			WHERE(table.FolderEntries.MessageID.EQ(postgres.ULID(msgID))))
+			WHERE(table.FolderEntries.MessageID.EQ(postgres.UUID(msgID))))
 		require.NoError(t, err)
 		return
 	}

@@ -1,4 +1,4 @@
-package foldersqlite_test
+package repository_test
 
 import (
 	"fmt"

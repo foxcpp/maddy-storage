@@ -11,7 +11,7 @@ import (
 //
 // It embeds the shared model.FolderEntries (the model package is byte-identical
 // on both backends) and carries the "entry_row.seq" QRM alias contract, so the
-// struct definition is identical in both kernels.
+// struct definition is identical in both repositories.
 type entryRow struct {
 	model.FolderEntries
 

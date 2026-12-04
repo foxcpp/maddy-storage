@@ -7,6 +7,7 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
+	"github.com/foxcpp/maddy-storage/internal/pkg/conv"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/model"
 	"github.com/goccy/go-json"
 )
@@ -44,8 +45,8 @@ func AsDTO(ent *changelog.Entry) (*model.ChangelogEntries, error) {
 		At:        ent.At.UnixMilli(),
 		Type:      string(ent.Type),
 		AccountID: ent.AccountID[:],
-		FolderID:  optUUID(ent.FolderID),
-		MessageID: optUUID(ent.MessageID),
+		FolderID:  conv.OptUUID(ent.FolderID),
+		MessageID: conv.OptUUID(ent.MessageID),
 		Meta:      meta,
 		Data:      data,
 	}, nil
@@ -59,16 +60,16 @@ func AsModel(dto *model.ChangelogEntries) (*changelog.Entry, error) {
 	}
 
 	var err error
-	if ent.AccountID, err = uuidFromBlob(dto.AccountID); err != nil {
+	if ent.AccountID, err = conv.UUIDFromBlob(dto.AccountID); err != nil {
 		return nil, err
 	}
 	if dto.FolderID != nil {
-		if ent.FolderID, err = uuidFromBlob(*dto.FolderID); err != nil {
+		if ent.FolderID, err = conv.UUIDFromBlob(*dto.FolderID); err != nil {
 			return nil, err
 		}
 	}
 	if dto.MessageID != nil {
-		if ent.MessageID, err = uuidFromBlob(*dto.MessageID); err != nil {
+		if ent.MessageID, err = conv.UUIDFromBlob(*dto.MessageID); err != nil {
 			return nil, err
 		}
 	}

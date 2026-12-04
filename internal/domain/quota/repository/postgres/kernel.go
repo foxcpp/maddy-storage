@@ -11,7 +11,7 @@ import (
 
 // nullInteger yields a typed SQL NULL for a bigint column, required where jet
 // expects an integer expression rather than a bare expression. The cast must be
-// AS_BIGINT: every quota column is bigint (design D3), and AS_INTEGER would
+// AS_BIGINT: every quota column is bigint, and AS_INTEGER would
 // produce an integer-typed NULL that widens the wrong way.
 func nullInteger() ps.IntegerExpression {
 	return postgres.NullInteger()

@@ -16,7 +16,7 @@ var EscapeLike = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 // returns nil when the filter constrains nothing, never a tautology: nil means
 // "no clause", and WHERE(nil) omits it, whereas j.Bool(true) would serialize a
 // stray placeholder.
-func FilterConds(f *folder.Filter, c FoldersColumns, k Kernel) []j.BoolExpression {
+func FilterConds(f *folder.Filter, c FoldersColumns, k DBHelpers) []j.BoolExpression {
 	// regexp is handled in GetByAccount
 
 	var conds []j.BoolExpression
@@ -59,7 +59,7 @@ func FilterConds(f *folder.Filter, c FoldersColumns, k Kernel) []j.BoolExpressio
 
 // AccountWhere scopes a query to one account and ANDs the filter's predicates
 // and any extra predicate on top.
-func AccountWhere(accountID uuid.UUID, f *folder.Filter, c FoldersColumns, k Kernel, extra ...j.BoolExpression) j.BoolExpression {
+func AccountWhere(accountID uuid.UUID, f *folder.Filter, c FoldersColumns, k DBHelpers, extra ...j.BoolExpression) j.BoolExpression {
 	where := c.AccountID.EQ(k.ULID(accountID))
 	for _, cond := range extra {
 		where = where.AND(cond)
@@ -111,7 +111,7 @@ func IsAnchored(pattern string) bool {
 
 // RangeConds returns nil if the range does not limit anything. An explicitly
 // empty Values set (non-nil, zero length) matches nothing and renders
-// j.Bool(false) -- identical in both dialects, so no kernel is needed.
+// j.Bool(false) -- identical in both dialects.
 //
 // col is the column the range applies to. Callers resolve it: folder_entries.uid
 // for a UID range, or the seqnums.seq column when rang.SeqNum asks for a

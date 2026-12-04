@@ -2,7 +2,7 @@
 // not name a database dialect: model <-> domain conversion.
 //
 // The two generated model packages, sqlitejetdb/model and postgresjetdb/model,
-// are byte-identical by design (design D3): the PostgreSQL binding is generated
+// are byte-identical by design: the PostgreSQL binding is generated
 // with -skip-model and shares the SQLite model package. Core therefore names
 // the SQLite copy; internal/repository/postgres/model_roundtrip_test.go asserts
 // the shapes keep matching.

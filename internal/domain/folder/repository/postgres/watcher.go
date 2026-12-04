@@ -97,7 +97,7 @@ func (w Watcher) Sync(ctx context.Context, folders []uuid.UUID, since folder.Mod
 	).
 		FROM(table.FolderEntries.
 			INNER_JOIN(table.Messages, table.Messages.ID.EQ(table.FolderEntries.MessageID))).
-		WHERE(table.FolderEntries.FolderID.IN(postgres.ULIDList(folders)...).AND(anyChange)).
+		WHERE(table.FolderEntries.FolderID.IN(postgres.UUIDList(folders)...).AND(anyChange)).
 		ORDER_BY(table.FolderEntries.FolderID, table.FolderEntries.UID).
 		LIMIT(int64(w.cfg.MaxSyncEntries) + 1)
 
@@ -217,7 +217,7 @@ func (w Watcher) fillExpungeSeqNums(ctx context.Context, folders []uuid.UUID, si
 			continue
 		}
 
-		cond := e.FolderID.EQ(postgres.ULID(fld)).AND(e.UID.LT_EQ(ps.Int(int64(bound))))
+		cond := e.FolderID.EQ(postgres.UUID(fld)).AND(e.UID.LT_EQ(ps.Int(int64(bound))))
 		if uidBound == nil {
 			uidBound = cond
 		} else {
@@ -240,7 +240,7 @@ func (w Watcher) fillExpungeSeqNums(ctx context.Context, folders []uuid.UUID, si
 		ps.ROW_NUMBER().OVER(ps.PARTITION_BY(e.FolderID).ORDER_BY(e.UID)).AS("seq"),
 	).
 		FROM(e).
-		WHERE(e.FolderID.IN(postgres.ULIDList(folders)...).AND(visible).AND(uidBound)).
+		WHERE(e.FolderID.IN(postgres.UUIDList(folders)...).AND(visible).AND(uidBound)).
 		AsTable("expunge_seqnums")
 
 	seqFolder := e.FolderID.From(seqnums)

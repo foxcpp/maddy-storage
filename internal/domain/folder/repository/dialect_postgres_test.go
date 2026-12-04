@@ -1,4 +1,4 @@
-package foldersqlite_test
+package repository_test
 
 import (
 	"context"
@@ -17,8 +17,8 @@ import (
 )
 
 // postgresDialect implements fixtureDialect over the PostgreSQL repository
-// package. The shared model package is byte-identical to the SQLite one
-// (design D3), so only the table package and the jet import differ.
+// package. The shared model package is byte-identical to the SQLite one,
+// so only the table package and the jet import differ.
 type postgresDialect struct {
 	db sqlcommon.DB
 }
@@ -47,7 +47,7 @@ func (d postgresDialect) NewWatcher(poll time.Duration, maxEntries int) folder.W
 	}, d.db)
 }
 
-func (d postgresDialect) MKMessage(t *testing.T, ctx context.Context, modSeq uint64, totalSize int64) uuid.UUID {
+func (d postgresDialect) NewMessage(t *testing.T, ctx context.Context, modSeq uint64, totalSize int64) uuid.UUID {
 	t.Helper()
 
 	id := uuid.NewV7()
@@ -75,7 +75,7 @@ func (d postgresDialect) SetMessageModSeq(t *testing.T, ctx context.Context, id 
 
 	stmt := table.Messages.UPDATE(table.Messages.Modseq).
 		SET(ps.Int(int64(modSeq))).
-		WHERE(table.Messages.ID.EQ(postgres.ULID(id)))
+		WHERE(table.Messages.ID.EQ(postgres.UUID(id)))
 	_, err := d.db.Exec(ctx, stmt)
 	require.NoError(t, err)
 }
@@ -96,7 +96,7 @@ func (d postgresDialect) BackdateEntryDeletedAt(t *testing.T, ctx context.Contex
 
 	stmt := table.FolderEntries.UPDATE().
 		SET(table.FolderEntries.DeletedAt.SET(ps.Int64(to.UnixMilli()))).
-		WHERE(table.FolderEntries.FolderID.EQ(postgres.ULID(fldID)).
+		WHERE(table.FolderEntries.FolderID.EQ(postgres.UUID(fldID)).
 			AND(table.FolderEntries.UID.EQ(ps.Int(int64(uid)))))
 	_, err := d.db.Exec(ctx, stmt)
 	require.NoError(t, err)
