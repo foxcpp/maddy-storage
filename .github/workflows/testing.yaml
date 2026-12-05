@@ -93,6 +93,6 @@ jobs:
           - name: "imaptest (postgres backend)"
             env:
               TEST_DB: postgres
-              TEST_PG_DSN: host=localhost port=5432 user=postgres password=pw dbname=maddy sslmode=disable
+              TEST_PG_DSN: host=localhost port=5432 user=postgres password=maddy dbname=maddy sslmode=disable
             run: |
               go test -tags imaptest ./tests/imap2
