@@ -3,6 +3,7 @@ package delivery
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
@@ -993,7 +995,8 @@ func TestDeliveryAdditionalPremableCompressed(t *testing.T) {
 	require.NoError(t, d.PrepareBody(ctx, int64(len(testMessageNoCT)), strings.NewReader(testMessageNoCT)))
 
 	storedRoot := d.msg.Message.Parts[0]
-	require.Empty(t, storedRoot.ExternalID, "the root part is stored inline")
+	require.Empty(t, storedRoot.ExternalID,
+		"testMessageNoCT is below InlineMaxPartSize, so its single part stays inline")
 	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, storedRoot.Info,
 		"precondition: part 0 is stored compressed")
 	// The preamble is one header line on top of the original header. If the
@@ -1066,6 +1069,99 @@ func TestDeliveryAdditionalPremableCompressed(t *testing.T) {
 		require.Equal(t, testMessageNoCT, buf.String(),
 			"a recipient without a preamble must receive the message unchanged")
 	})
+}
+
+// TestDeliveryAbortKeepsSharedDedupBlob pins that the per-recipient preamble
+// rewrite does not turn a shared content-addressed blob into a private one.
+//
+// PrependPartInline's encoded branch rebuilds the part inline and clears
+// Deduped. Because Parts shares its backing array with the prepared message, an
+// unrestored Deduped leaves every later recipient of the same delivery believing
+// the restored ExternalID is private. If the delivery commits nothing, cleanup
+// then deletes a blob other accounts still reference.
+func TestDeliveryAbortKeepsSharedDedupBlob(t *testing.T) {
+	ctx := context.Background()
+
+	// Compression is required to reach the rewrite: the verbatim branch never
+	// touches Deduped, so the defect only exists on a re-encoded part.
+	c, blobs, repos := initTestContainerCfg(t, messageusecase.Config{
+		Deduplicate: dedup.DefaultConfig(true),
+		Compress:    compress.Config{Algorithm: compress.AlgorithmZstd},
+	})
+
+	body := make([]byte, 24<<10)
+	_, err := rand.Read(body)
+	require.NoError(t, err)
+	raw := "From: sender@example.com\r\n" +
+		"To: victim@example.com\r\n" +
+		"Subject: shared\r\n" +
+		"Content-Disposition: attachment; filename=shared.bin\r\n" +
+		"\r\n" + string(body)
+
+	victim, err := c.acct.Create(ctx, "victim")
+	require.NoError(t, err)
+	sender, err := c.acct.Create(ctx, "sender")
+	require.NoError(t, err)
+
+	// Deliver to the victim first and let it commit. The blob this stores is
+	// content-addressed, so the aborted delivery below stages the same name.
+	seed, err := c.StartDelivery(ctx, "seed")
+	require.NoError(t, err)
+	require.NoError(t, seed.AddRcpt(ctx, victim.Name, RcptOpts{}))
+	require.NoError(t, seed.SelectFolders(ctx, folder.RoleInbox, nil))
+	require.NoError(t, seed.PrepareBody(ctx, int64(len(raw)), strings.NewReader(raw)))
+
+	seedRoot := seed.msg.Message.Parts[0]
+	require.NotEmpty(t, seedRoot.ExternalID, "precondition: the 24 KiB root is stored externally")
+	require.True(t, seedRoot.Deduped, "precondition: the root is deduplicated")
+	require.Contains(t, blobs.Blobs, seedRoot.ExternalID, "precondition: the shared blob exists")
+	sharedID := seedRoot.ExternalID
+
+	require.NoError(t, seed.Commit(ctx))
+
+	// Fail both recipients, so the prepared parts are released rather than
+	// adopted by a stored message.
+	limit := uint32(1024)
+	require.NoError(t, repos.Quota().UpdateAccountQuota(ctx, sender.ID, &quota.Quota{
+		MaxMessageSize: &limit,
+	}))
+
+	aborted, err := c.StartDelivery(ctx, "aborted")
+	require.NoError(t, err)
+	require.NoError(t, aborted.AddRcpt(ctx, sender.Name, RcptOpts{
+		AdditionalPremable: []byte("X-Delivered-To: sender\r\n"),
+	}))
+	require.NoError(t, aborted.AddRcpt(ctx, sender.Name, RcptOpts{}))
+	require.NoError(t, aborted.SelectFolders(ctx, folder.RoleInbox, nil))
+	require.NoError(t, aborted.PrepareBody(ctx, int64(len(raw)), strings.NewReader(raw)))
+
+	// Same content, same name: that is what makes the abort destructive.
+	require.Equal(t, sharedID, aborted.msg.Message.Parts[0].ExternalID,
+		"precondition: both deliveries stage the same content-addressed name")
+
+	require.ErrorIs(t, aborted.Commit(ctx), ErrMessageTooLarge)
+
+	// The victim's message must still be readable byte for byte. Without the
+	// Deduped restore the abort deletes the shared blob and this fails to open
+	// it.
+	info, err := c.msg.FetchFolderInfo(ctx, victim.ID, folder.FolderINBOX, messageusecase.InfoOpts{
+		ReturnMaxUID: true,
+		CountMsgs:    true,
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, info.Msgs)
+
+	fetched, err := c.msg.Fetch(ctx, victim.ID, info.Folder.ID, folder.Range{
+		Values: []uint32{info.MaxUID},
+	}, 0, false, message.PartialMsgFull)
+	require.NoError(t, err)
+	require.Len(t, fetched, 1)
+
+	var buf bytes.Buffer
+	require.NoError(t, c.msg.WritePart(ctx, &fetched[0].Msg, fetched[0].Msg.Parts[0].Path, &buf,
+		messageusecase.WriteOptions{Specifier: messageusecase.PartDefault}),
+		"the aborted delivery must not delete the shared blob")
+	require.Equal(t, raw, buf.String(), "the victim's message must be unchanged")
 }
 
 // thePartOf returns msg's part at path for assertions on what was committed.

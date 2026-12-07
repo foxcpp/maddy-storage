@@ -26,9 +26,11 @@ import (
 // Info, prefixed, and re-encoded with the current codec. The part then records
 // what that codec wrote, so Info always describes the stored bytes: re-encoding
 // while compression is off yields plaintext with zero Info. The part is
-// materialized inline either way, because the body was rebuilt as one piece; the
-// old blob is not deleted, as sibling copies may still reference it and
-// reference counting reclaims it.
+// materialized inline either way, because the body was rebuilt as one piece. A
+// blob reference dropped this way was never inserted into message_parts, so it
+// has no reference counter: it is registered as an orphan for the reclamation
+// sweep to collect after the grace period. Deleting it here would break the next
+// recipient of the same delivery, which still reads it.
 func (uc *Usecase) PrependPartInline(ctx context.Context, msg *message.NewMsg, path message.Path, preamble []byte) error {
 	var part *message.NewPart
 	for i := range msg.Parts {
@@ -68,6 +70,15 @@ func (uc *Usecase) PrependPartInline(ctx context.Context, msg *message.NewMsg, p
 		encoded, err := uc.codec.WriteBytes(body)
 		if err != nil {
 			return fmt.Errorf("prepend part %v: encode: %w", path, err)
+		}
+
+		// The dropped name is invisible to reclamation: it never reached
+		// message_parts, so no counter row exists. Register it as an orphan so
+		// the sweep collects it the way it collects any other abandoned write.
+		if part.ExternalID != "" {
+			if err := uc.repos.Message().RegisterOrphanBlob(ctx, part.ExternalID); err != nil {
+				return fmt.Errorf("prepend part %v: register dropped blob: %w", path, err)
+			}
 		}
 
 		part.InlineBlob = encoded

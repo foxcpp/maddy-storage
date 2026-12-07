@@ -290,10 +290,13 @@ func (d *Delivery) Commit(ctx context.Context) error {
 
 	// There is always part 0. The snapshot must own its bytes: the preamble is
 	// prepended to a clone each iteration, and appending to the caller's array
-	// would leak recipient 1's preamble into recipient 2's message.
+	// would leak recipient 1's preamble into recipient 2's message. The write-time
+	// flags are snapshotted too, because the rewrite clears them and a recipient
+	// without a preamble must see the part as it was prepared.
 	originalPart0Content := d.msg.Message.Parts[0].Content
 	originalPart0Blob := slices.Clone(d.msg.Message.Parts[0].InlineBlob)
 	originalPart0External := d.msg.Message.Parts[0].ExternalID
+	originalPart0Deduped := d.msg.Message.Parts[0].Deduped
 	originalPart0Info := d.msg.Message.Parts[0].Info
 
 	var (
@@ -321,6 +324,7 @@ func (d *Delivery) Commit(ctx context.Context) error {
 		msg.Parts[0].Content = &content
 		msg.Parts[0].InlineBlob = slices.Clone(originalPart0Blob)
 		msg.Parts[0].ExternalID = originalPart0External
+		msg.Parts[0].Deduped = originalPart0Deduped
 		msg.Parts[0].Info = originalPart0Info
 
 		if rcpt.additionalPreamble != nil {

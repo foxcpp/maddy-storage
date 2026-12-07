@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
@@ -236,6 +237,76 @@ func TestPrependPartInlineCompressedExternal(t *testing.T) {
 
 	require.Equal(t, originalStored, readBlob(t, blobs, originalID),
 		"the old blob is never deleted here: sibling recipients may still reference it")
+}
+
+// TestPrependPartInlineReclaimsDroppedBlob covers the external root part: a plain
+// non-multipart message whose body exceeds InlineMaxPartSize. Rebuilding the part
+// inline drops its blob reference, and that name was never in message_parts, so
+// no counter row exists and nothing else can ever see it. The drop must register
+// an orphan tombstone, not delete the blob: the same delivery re-reads it for the
+// next recipient.
+func TestPrependPartInlineReclaimsDroppedBlob(t *testing.T) {
+	preamble := []byte("X-Delivered-To: rcpt@example.com\r\n")
+	uc, blobs, acct := initMessageTestUsecaseWithConfig(t, Config{
+		Compress: compress.Config{Algorithm: compress.AlgorithmZstd},
+	})
+
+	body := compressionRandomBytes(t, 64<<10)
+	raw := "From: a@example.com\r\n" +
+		"To: b@example.com\r\n" +
+		"Subject: big\r\n" +
+		"\r\n" + string(body)
+
+	prepared := prepareForPrepend(t, uc, acct, raw)
+	stored := *newPart(t, prepared.Message, message.EmptyPath())
+	require.NotEmpty(t, stored.ExternalID,
+		"precondition: the root body is above InlineMaxPartSize and stored externally")
+	require.Empty(t, stored.InlineBlob, "precondition: nothing of the root is stored inline")
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, stored.Info,
+		"precondition: the external root is stored compressed")
+	oldID := stored.ExternalID
+
+	require.NoError(t, uc.PrependPartInline(context.Background(), prepared.Message, message.EmptyPath(), preamble))
+
+	rewritten := newPart(t, prepared.Message, message.EmptyPath())
+	require.Empty(t, rewritten.ExternalID, "the rebuilt part is materialized inline")
+	require.Equal(t, string(preamble)+raw, string(decodeStored(t, uc, rewritten)))
+
+	require.Contains(t, blobs.Blobs, oldID,
+		"the dropped blob must survive the rewrite: a later recipient re-reads it")
+
+	// Commit the rewritten message and release the prepared-message blob locks,
+	// the way an expunge sweep runs after a delivery settles.
+	reloaded := appendPrepared(t, uc, acct, prepared)
+	require.NoError(t, prepared.Close())
+
+	require.NoError(t, uc.ReclaimOrphanBlobs(context.Background(), 0))
+
+	require.NotContains(t, blobs.Blobs, oldID,
+		"the dropped blob must be registered as an orphan so the sweep can reclaim it")
+
+	require.Equal(t, string(preamble)+raw, fetchPartFull(t, uc, reloaded, message.EmptyPath()),
+		"the message still fetches its full body after the old blob is reclaimed")
+}
+
+func TestPrependPartInlineNoContent(t *testing.T) {
+	uc, _, _ := initMessageTestUsecaseWithConfig(t, Config{})
+
+	msg := &message.NewMsg{
+		ID: uuid.NewV7(),
+		Parts: []message.NewPart{{
+			ID:         uuid.NewV7(),
+			Path:       message.EmptyPath(),
+			Content:    nil,
+			InlineBlob: []byte("body"),
+		}},
+	}
+
+	err := uc.PrependPartInline(context.Background(), msg, message.EmptyPath(), []byte("x"))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no content data")
+	require.Nil(t, msg.Parts[0].Content, "the part must be left untouched")
+	require.Equal(t, []byte("body"), msg.Parts[0].InlineBlob)
 }
 
 func TestPrependPartInlineMissingPath(t *testing.T) {
