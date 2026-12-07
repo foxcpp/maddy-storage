@@ -3,12 +3,12 @@ package compress
 
 import (
 	"bytes"
-	"compress/lzw"
 	"errors"
 	"fmt"
 	"io"
 	"runtime"
 
+	"github.com/klauspost/compress/lzw"
 	"github.com/klauspost/compress/zstd"
 )
 
