@@ -221,12 +221,13 @@ func (uc *partStager) storeExternalBlob(
 		Size:       counter.Size,
 		Lines:      counter.Lines,
 		LastByte:   counter.LastByte,
+		// Info follows the bytes, never the size: the codec emits a frame even
+		// for an empty body, and an Info{} would make readers serve that frame
+		// as content.
+		Info: uc.codec.Info(),
 		// A generated name is private to this part; anything else came from the
 		// content hash and may be shared.
 		Deduped: staged.IsDeduplicated(),
-	}
-	if counter.Size != 0 {
-		result.Info = uc.codec.Info()
 	}
 	uc.pending = append(uc.pending, pendingBlob{partID: partID, stage: staged, blob: result})
 	return result, nil

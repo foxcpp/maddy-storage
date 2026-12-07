@@ -339,7 +339,7 @@ func TestCompressionRecordsInfo(t *testing.T) {
 // caller that can hand storePartBlob an empty reader (a zero-byte message whose
 // header read fails), so the guard is asserted there and through encodeInline.
 func TestCompressionSkipsEmptyBody(t *testing.T) {
-	uc, _, acct := initMessageTestUsecaseWithConfig(t, Config{
+	uc, blobStore, acct := initMessageTestUsecaseWithConfig(t, Config{
 		Compress: compress.Config{Algorithm: compress.AlgorithmZstd},
 	})
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
@@ -364,16 +364,32 @@ func TestCompressionSkipsEmptyBody(t *testing.T) {
 	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, info)
 	require.NotEqual(t, []byte("hello"), encoded)
 
-	// storeExternalBlob carries the same guard for the streaming path. The MIME
-	// tree and raw storers never hand it an empty reader, so this documents the
-	// contract for a future caller rather than pinning reachable behaviour.
+	// storeExternalBlob is unreachable from production with an empty reader:
+	// storePartBlob intercepts io.EOF and short reads and keeps those bodies
+	// inline, so the external branch always sees at least InlineMaxPartSize
+	// bytes. The test drives the helper directly to pin what it does anyway.
+	//
+	// The streaming codec still emits a frame for an empty body (13 bytes for
+	// zstd), so the record must name the algorithm those bytes were written
+	// with. Claiming Info{} would serve the frame itself as content.
 	empty, err := stager.storeExternalBlob(ctx, acct.ID, uuid.NewV7(), uuid.NewV7(),
 		bytes.NewReader(nil), false, false)
 	require.NoError(t, err)
-	require.Equal(t, compress.Info{}, empty.Info,
-		"a zero-length external body must record no algorithm")
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, empty.Info,
+		"the bytes stored for an empty body are a frame, so Info must name the codec")
 	require.Zero(t, empty.Size)
-	require.NoError(t, stager.discard())
+
+	// Round-trip the stored octets: the frame must decode back to an empty body
+	// through the same path a reader uses, which fails if Info does not describe
+	// what was written.
+	require.Len(t, stager.pending, 1)
+	_, err = stager.pending[0].stage.Publish(ctx)
+	require.NoError(t, err)
+	stored := readBlob(t, blobStore, empty.ExternalID)
+	require.NotEmpty(t, stored, "the codec writes a frame even for an empty body")
+	decoded, err := uc.codec.ReadBytes(empty.Info, []byte(stored))
+	require.NoError(t, err)
+	require.Empty(t, decoded, "the stored frame must decode back to the empty body")
 
 	// A part that does have a body — even one that is just a header terminator —
 	// is compressed, so the guard above is not skipping everything.
@@ -382,6 +398,50 @@ func TestCompressionSkipsEmptyBody(t *testing.T) {
 	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd},
 		thePart(t, msg, message.Path{2}).Info)
 	require.Equal(t, fx.Parts["2"].Full, fetchPartFull(t, uc, msg, message.Path{2}))
+}
+
+// TestCompressionRootRFC822IsRecorded covers the top-level message/rfc822
+// literal in storeRFC822's !isMIMEPart branch. Every other fixture puts
+// message/rfc822 inside a multipart, which routes to storeRFC822InMIME instead;
+// deleting the Info line from this literal would otherwise go unnoticed.
+func TestCompressionRootRFC822IsRecorded(t *testing.T) {
+	uc, _, acct := initMessageTestUsecaseWithConfig(t, Config{
+		Compress: compress.Config{Algorithm: compress.AlgorithmZstd},
+	})
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+
+	// No multipart wrapper: the top-level Content-Type is message/rfc822, so
+	// storePartsTree sends the root straight to storeRFC822 with isMIMEPart
+	// false. The inner message has its own header and body.
+	outerHeader := "From: outer@example.com\r\n" +
+		"To: b@example.com\r\n" +
+		"Subject: wrapped\r\n" +
+		"Content-Type: message/rfc822\r\n" +
+		"\r\n"
+	innerHeader := "From: inner@example.com\r\n" +
+		"Subject: inner\r\n" +
+		"\r\n"
+	innerBody := "inner body"
+	raw := outerHeader + innerHeader + innerBody
+
+	msg, err := uc.bufferStoreMessage(ctx, acct.ID, 0, time.Now(), nil,
+		int64(len(raw)), strings.NewReader(raw))
+	require.NoError(t, err)
+
+	reloaded := reloadMessage(t, uc, msg.ID)
+	root := thePart(t, reloaded, message.EmptyPath())
+	require.False(t, root.Content.IsMIMEPart,
+		"precondition: the root went through the non-MIME rfc822 branch")
+	require.Equal(t, "message/rfc822", root.Content.Type)
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, root.Info,
+		"the root rfc822 part must record the algorithm it was stored with")
+
+	// A wrong Info is a decode failure, not merely a metadata difference: the
+	// fetch has to reproduce the stored octets through the codec.
+	require.Equal(t, raw, fetchPartFull(t, uc, reloaded, message.EmptyPath()),
+		"the root rfc822 part must fetch back as the appended octets")
+	require.Equal(t, innerHeader+innerBody, fetchPartFull(t, uc, reloaded, message.Path{1}),
+		"the nested message must fetch back unchanged")
 }
 
 func TestCompressionRawFallback(t *testing.T) {
