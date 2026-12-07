@@ -12,7 +12,10 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
+	"github.com/foxcpp/maddy-storage/internal/domain/folder"
+	folderusecase "github.com/foxcpp/maddy-storage/internal/domain/folder/usecase"
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
@@ -575,4 +578,179 @@ func TestDecompressionWithDisabledCodecStillWorks(t *testing.T) {
 		require.Equal(t, want.Full, fetchPartFull(t, disabledUC, disabled, p.Path),
 			"part %v must decode with compression disabled", p.Path)
 	}
+}
+
+// partsByPath indexes a message's parts by their path string. Copy assigns new
+// part IDs, so a copied message must be compared to its source by Path.
+func partsByPath(msg *message.Msg) map[string]message.Part {
+	out := make(map[string]message.Part, len(msg.Parts))
+	for _, p := range msg.Parts {
+		out[p.Path.String()] = p
+	}
+	return out
+}
+
+// TestCompressionSurvivesCopy: a message stored with zstd, then copied into a
+// second folder, must fetch identically from both copies AND the copy must carry
+// the same per-part Info. An octets-only assertion would pass even if the copy
+// re-encoded the part with a different algorithm.
+func TestCompressionSurvivesCopy(t *testing.T) {
+	env := newCompressEnv(t)
+	uc := env.usecase(Config{Compress: compress.Config{Algorithm: compress.AlgorithmZstd}})
+	acct := env.newAccount("copy_compressed")
+
+	// 20000 > InlineMaxPartSize, so the attachment is external, and random, so
+	// it is a real encode rather than a stored run of identical bytes.
+	fx := compressionFixtureWith(t, compressionRandomBytes(t, 20000))
+	msg := storeCompressionFixture(t, uc, acct.ID, fx)
+
+	// Snapshot the source before the copy; it is the reference for Info and
+	// blob names.
+	before := partsByPath(msg)
+
+	folderUC := folderusecase.New(env.container, env.searcher)
+	_, err := folderUC.Create(env.ctx, acct.ID, "target", folder.RoleNone, false)
+	require.NoError(t, err)
+
+	inbox, err := env.container.Folder().GetByPath(env.ctx, acct.ID, folder.FolderINBOX)
+	require.NoError(t, err)
+
+	data, err := uc.Copy(env.ctx, acct.ID, folder.Range{}, inbox.ID, "target")
+	require.NoError(t, err)
+	require.Len(t, data.TargetEntries, 1)
+
+	copied := reloadMessage(t, uc, data.TargetEntries[0].MsgID)
+	require.Len(t, copied.Parts, len(msg.Parts), "the copy must carry every part")
+
+	// Both copies must reproduce the original octets.
+	for _, p := range msg.Parts {
+		want, ok := fx.Parts[p.Path.String()]
+		require.True(t, ok, "unexpected part path %v", p.Path)
+		require.Equal(t, want.Full, fetchPartFull(t, uc, msg, p.Path),
+			"source part %v octets changed", p.Path)
+		require.Equal(t, want.Full, fetchPartFull(t, uc, copied, p.Path),
+			"copied part %v octets changed", p.Path)
+	}
+
+	// Per-part encoding must survive. An octets-only check would pass even if
+	// Copy had dropped or rewritten Info, because a wrong Info only shows up
+	// when the bytes are decoded.
+	after := partsByPath(copied)
+	for path, src := range before {
+		dst, ok := after[path]
+		require.True(t, ok, "the copy is missing part %v", path)
+		require.Equal(t, src.Info, dst.Info, "part %v Info changed by the copy", path)
+		require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, dst.Info,
+			"part %v must still record the algorithm it was stored with", path)
+	}
+
+	// A copied external part must keep referencing the same blob, not rewrite
+	// the bytes under a new name.
+	srcAtt := before[message.Path{2}.String()]
+	dstAtt := after[message.Path{2}.String()]
+	require.NotEmpty(t, srcAtt.ExternalBlobID, "precondition: the attachment is external")
+	require.Equal(t, srcAtt.ExternalBlobID, dstAtt.ExternalBlobID,
+		"the copy must reference the original blob")
+}
+
+// TestDedupSharesCompressedContent: store the same incompressible 20 KiB
+// attachment twice with zstd and dedup enabled. Dedup measures the bytes it
+// receives, which are now the compressed frames, so incompressible content
+// stays above dedup.MinSize and both parts must share one blob.
+//
+// The attachment must be INCOMPRESSIBLE. A compressible body would shrink below
+// MinSize and never deduplicate, so the equality below could not hold.
+func TestDedupSharesCompressedContent(t *testing.T) {
+	env := newCompressEnv(t)
+	uc := env.usecase(Config{
+		Deduplicate: dedup.DefaultConfig(true),
+		Compress:    compress.Config{Algorithm: compress.AlgorithmZstd},
+	})
+	acct := env.newAccount("dedup_compressed")
+
+	body := compressionRandomBytes(t, 20000)
+	fx := compressionFixtureWith(t, body)
+
+	first := storeCompressionFixture(t, uc, acct.ID, fx)
+	second := storeCompressionFixture(t, uc, acct.ID, fx)
+
+	a := thePart(t, first, message.Path{2})
+	b := thePart(t, second, message.Path{2})
+	require.NotEmpty(t, a.ExternalBlobID, "the attachment is stored externally")
+	require.True(t, strings.HasPrefix(a.ExternalBlobID, dedup.NamePrefix),
+		"the attachment must be deduplicated")
+	require.Equal(t, a.ExternalBlobID, b.ExternalBlobID,
+		"byte-identical compressed attachments must share one blob")
+
+	// Negative control: the shared blob is a compressed frame, not the plaintext
+	// part. fx.Parts["2"].Full is exactly what the part would store uncompressed,
+	// so this fails if compression silently stopped happening.
+	require.NotEqual(t, fx.Parts["2"].Full, storedPart(t, env.blobs, a),
+		"the shared blob must be a compressed frame, not the plaintext part")
+}
+
+// XXX: dedup.MinSize is compared against the bytes dedup actually receives,
+// which are now compressed. A compressible attachment above the threshold can
+// therefore stop being deduplicated. This is the accepted consequence of
+// compressing before Stage, not a bug — do not "fix" it by moving compression
+// below dedup.
+func TestCompressionKeepsDedupThresholdOnStoredBytes(t *testing.T) {
+	env := newCompressEnv(t)
+	uc := env.usecase(Config{
+		Deduplicate: dedup.DefaultConfig(true),
+		Compress:    compress.Config{Algorithm: compress.AlgorithmZstd},
+	})
+	acct := env.newAccount("dedup_compressible")
+
+	// Above dedup.MinSize as plaintext, but zstd shrinks it to a few bytes, so
+	// the size dedup measures is far below the threshold.
+	body := strings.Repeat("A", 20000)
+	require.Greater(t, len(body), int(dedup.DefaultMinSize))
+	fx := compressionFixtureWith(t, []byte(body))
+
+	first := storeCompressionFixture(t, uc, acct.ID, fx)
+	second := storeCompressionFixture(t, uc, acct.ID, fx)
+
+	a := thePart(t, first, message.Path{2})
+	b := thePart(t, second, message.Path{2})
+	require.NotEmpty(t, a.ExternalBlobID, "the attachment is stored externally")
+	require.False(t, strings.HasPrefix(a.ExternalBlobID, dedup.NamePrefix),
+		"the compressed form is below the threshold, so it must keep a private name")
+	require.NotEqual(t, a.ExternalBlobID, b.ExternalBlobID,
+		"identical compressible content must not dedup once its stored form is below the threshold")
+
+	// The part must still round-trip, so a layering change fails loudly rather
+	// than silently changing what is stored.
+	require.Equal(t, body, fetchPartBody(t, uc, first, message.Path{2}),
+		"the attachment must round-trip")
+}
+
+// TestCancelledCompressionLeavesNothing: cancel the context before CreateMessage.
+// The external write must fail, the message must not be recorded, and the pipe
+// producer must terminate — the test -timeout is the detector for a leaked
+// goroutine stuck writing to an unread pipe.
+func TestCancelledCompressionLeavesNothing(t *testing.T) {
+	env := newCompressEnv(t)
+	uc := env.usecase(Config{Compress: compress.Config{Algorithm: compress.AlgorithmZstd}})
+	acct := env.newAccount("cancel_compressed")
+
+	// Large enough to force the external path; random so the producer cannot
+	// finish before the pipe is closed.
+	fx := compressionFixtureWith(t, compressionRandomBytes(t, 256*1024))
+
+	// Deterministic cancellation: no goroutine race with the writer.
+	ctx, cancel := context.WithCancel(env.ctx)
+	cancel()
+
+	_, err := uc.CreateMessage(ctx, acct.ID, folder.FolderINBOX, time.Now(), nil,
+		int64(len(fx.Raw)), strings.NewReader(fx.Raw))
+	require.Error(t, err, "a cancelled store must fail")
+
+	// The observable consequence: the folder holds no entry for the failed
+	// message, so nothing half-written was committed.
+	inbox, err := env.container.Folder().GetByPath(env.ctx, acct.ID, folder.FolderINBOX)
+	require.NoError(t, err)
+	entries, err := env.container.Folder().GetEntryByRange(env.ctx, inbox.ID, folder.Range{}, false)
+	require.NoError(t, err)
+	require.Empty(t, entries, "a cancelled write must leave no message behind")
 }
