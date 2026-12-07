@@ -13,6 +13,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	storefs "github.com/foxcpp/maddy-storage/internal/domain/blob/store/fs"
 	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
+	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/foxcpp/maddy-storage/pkg/imap2"
 	"go.uber.org/zap"
 
@@ -21,14 +22,15 @@ import (
 
 func main() {
 	var (
-		debug       = flag.Bool("debug", false, "enable debug mode")
-		addr        = flag.String("listen", "127.0.0.1:143", "addr:port to listen on")
-		sqliteDB    = flag.String("sqlite", "", "path to sqlite DB to operate on")
-		postgresDSN = flag.String("postgres", "", "PostgreSQL DSN to operate on")
-		blobFS      = flag.String("blobfs", "", "path to store message blobs in")
-		lockDir     = flag.String("lockdir", "", "path to directory for blob locks (defaults to sibling of blobfs)")
-		pprof       = flag.String("pprof", "", "path to pprof server address")
-		deduplicate = flag.Bool("deduplicate", false, "store identical external message parts once, keyed by content hash")
+		debug        = flag.Bool("debug", false, "enable debug mode")
+		addr         = flag.String("listen", "127.0.0.1:143", "addr:port to listen on")
+		sqliteDB     = flag.String("sqlite", "", "path to sqlite DB to operate on")
+		postgresDSN  = flag.String("postgres", "", "PostgreSQL DSN to operate on")
+		blobFS       = flag.String("blobfs", "", "path to store message blobs in")
+		lockDir      = flag.String("lockdir", "", "path to directory for blob locks (defaults to sibling of blobfs)")
+		pprof        = flag.String("pprof", "", "path to pprof server address")
+		deduplicate  = flag.Bool("deduplicate", false, "store identical external message parts once, keyed by content hash")
+		compressFlag = flag.String("compress", "none", "compress newly stored message parts: none, zstd or lzw")
 	)
 	flag.Parse()
 
@@ -60,6 +62,20 @@ func main() {
 		Auth: maddy_storage.DummyAuth{},
 	}
 	cfg := maddy_storage.Default()
+
+	// Resolved before any backend work so a bad flag fails immediately, and
+	// before maddy_storage.New so an invalid configuration aborts startup
+	// through its error return rather than being discovered on first delivery.
+	switch *compressFlag {
+	case "none":
+		cfg.Compress.Algorithm = compress.AlgorithmNone
+	case "zstd":
+		cfg.Compress.Algorithm = compress.AlgorithmZstd
+	case "lzw":
+		cfg.Compress.Algorithm = compress.AlgorithmLZW
+	default:
+		log.Fatalf("unknown -compress value %q: expected none, zstd or lzw", *compressFlag)
+	}
 
 	var err error
 

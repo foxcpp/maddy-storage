@@ -97,7 +97,7 @@ func New(components Components, cfg Config) (*Container, error) {
 		c.searcher,
 	)
 	c.message, err = messageusecase.New(
-		messageusecase.Config{Deduplicate: cfg.Deduplicate, DefaultQuotas: cfg.DefaultQuotas},
+		messageusecase.Config{Deduplicate: cfg.Deduplicate, Compress: cfg.Compress, DefaultQuotas: cfg.DefaultQuotas},
 		c.Repos,
 		c.searcher,
 		c.Components.MessageBlobStore,

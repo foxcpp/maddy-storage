@@ -46,6 +46,8 @@ var (
 	flagIMAPLog = flag.Bool("test.imap-log", false, "Write IMAP commands to test log")
 	flagDedup   = flag.Bool("test.dedup-enabled", false,
 		"Force content-addressed deduplication of external parts on for every test server the suite builds")
+	flagCompress = flag.String("test.compress", "none",
+		"Compress newly stored message parts: none, zstd or lzw")
 )
 
 type testAuth struct {
@@ -98,6 +100,10 @@ type Server struct {
 	// Dedup before the use cases are constructed.
 	dedupConfig dedup.Config
 
+	// compressConfig is the message use case and searcher codec configuration,
+	// set by Compress before the use cases are constructed.
+	compressConfig compress.Config
+
 	server   *imapserver.Server
 	listener *trackingListener
 	connect  func() net.Conn
@@ -115,6 +121,38 @@ func Dedup(enable bool) TestServerOption {
 // the harness default must skip under it, since the flag deliberately
 // overrides that default for every server the suite builds.
 func DedupForcedByFlag() bool { return *flagDedup }
+
+// Compress sets the part compression used by the message use case and the
+// searcher, which must agree. A zero value disables compression.
+func Compress(cfg compress.Config) TestServerOption {
+	return func(s *Server) {
+		s.compressConfig = cfg
+	}
+}
+
+// CompressForcedByFlag reports whether -test.compress is set to anything other
+// than none. Tests that pin the uncompressed default must skip under it, since
+// the flag deliberately overrides that default for every server the suite
+// builds.
+func CompressForcedByFlag() bool { return *flagCompress != "none" }
+
+// compressConfigForFlag maps the -test.compress value to a codec configuration,
+// using the same three names as the imapd daemon.
+func compressConfigForFlag(t *testing.T, name string) compress.Config {
+	t.Helper()
+
+	switch name {
+	case "none":
+		return compress.Config{Algorithm: compress.AlgorithmNone}
+	case "zstd":
+		return compress.Config{Algorithm: compress.AlgorithmZstd}
+	case "lzw":
+		return compress.Config{Algorithm: compress.AlgorithmLZW}
+	default:
+		t.Fatalf("unknown -test.compress value %q: expected none, zstd or lzw", name)
+		return compress.Config{}
+	}
+}
 
 func (s *Server) Run() {
 	if s.listener != nil {
@@ -260,7 +298,38 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	db, rc := testrepos.New(t)
 	repoContainer = rc
 
-	codec, err := compress.New(compress.Config{})
+	s := &Server{}
+	s.T = t
+	s.DB = db
+	s.BlobStore = blobStore
+	s.TempBlobStore = tempBlobStore
+
+	s.Auth = &testAuth{
+		Creds: map[string]string{},
+	}
+
+	// The suite-wide flags set the baseline; an explicit Dedup or Compress
+	// option below still wins over them.
+	if *flagDedup {
+		s.dedupConfig = dedup.DefaultConfig(true)
+	}
+	if *flagCompress != "none" {
+		s.compressConfig = compressConfigForFlag(t, *flagCompress)
+	}
+
+	// Options are applied before usecases are constructed so that they can
+	// intercept repository access (see Server.ReposWrap).
+	for _, opt := range opts {
+		opt(s)
+	}
+	if s.ReposWrap != nil {
+		repoContainer = s.ReposWrap(repoContainer)
+	}
+
+	// One codec configuration feeds both the searcher and the message use case:
+	// a server that compresses writes but searches without decoding makes
+	// SEARCH BODY silently stop matching.
+	codec, err := compress.New(s.compressConfig)
 	if err != nil {
 		t.Fatalf("create part codec: %v", err)
 	}
@@ -298,31 +367,6 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		t.Fatalf("unknown database type %T", db)
 	}
 
-	s := &Server{}
-	s.T = t
-	s.DB = db
-	s.BlobStore = blobStore
-	s.TempBlobStore = tempBlobStore
-
-	s.Auth = &testAuth{
-		Creds: map[string]string{},
-	}
-
-	// The suite-wide flag sets the baseline; an explicit Dedup option below
-	// still wins over it.
-	if *flagDedup {
-		s.dedupConfig = dedup.DefaultConfig(true)
-	}
-
-	// Options are applied before usecases are constructed so that they can
-	// intercept repository access (see Server.ReposWrap).
-	for _, opt := range opts {
-		opt(s)
-	}
-	if s.ReposWrap != nil {
-		repoContainer = s.ReposWrap(repoContainer)
-	}
-
 	s.Searcher = searcher
 
 	s.Accounts = accountusecase.NewAccount(
@@ -351,7 +395,7 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		repoContainer,
 	)
 	msgUC, err := messageusecase.New(
-		messageusecase.Config{Deduplicate: s.dedupConfig, DefaultQuotas: s.Quotas},
+		messageusecase.Config{Deduplicate: s.dedupConfig, Compress: s.compressConfig, DefaultQuotas: s.Quotas},
 		repoContainer,
 		s.Searcher,
 		messageBlobs,
