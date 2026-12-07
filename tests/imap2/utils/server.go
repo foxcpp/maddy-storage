@@ -46,9 +46,13 @@ var (
 	flagIMAPLog = flag.Bool("test.imap-log", false, "Write IMAP commands to test log")
 	flagDedup   = flag.Bool("test.dedup-enabled", false,
 		"Force content-addressed deduplication of external parts on for every test server the suite builds")
-	flagCompress = flag.String("test.compress", "none",
+	flagCompress = flag.String("test.compress", compressNone,
 		"Compress newly stored message parts: none, zstd or lzw")
 )
+
+// compressNone is the -test.compress value that disables compression; it is the
+// default and the baseline an explicit utils.Compress option overrides.
+const compressNone = "none"
 
 type testAuth struct {
 	Creds map[string]string
@@ -134,7 +138,7 @@ func Compress(cfg compress.Config) TestServerOption {
 // than none. Tests that pin the uncompressed default must skip under it, since
 // the flag deliberately overrides that default for every server the suite
 // builds.
-func CompressForcedByFlag() bool { return *flagCompress != "none" }
+func CompressForcedByFlag() bool { return *flagCompress != compressNone }
 
 // compressConfigForFlag maps the -test.compress value to a codec configuration,
 // using the same three names as the imapd daemon.
@@ -142,7 +146,7 @@ func compressConfigForFlag(t *testing.T, name string) compress.Config {
 	t.Helper()
 
 	switch name {
-	case "none":
+	case compressNone:
 		return compress.Config{Algorithm: compress.AlgorithmNone}
 	case "zstd":
 		return compress.Config{Algorithm: compress.AlgorithmZstd}
@@ -313,7 +317,7 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	if *flagDedup {
 		s.dedupConfig = dedup.DefaultConfig(true)
 	}
-	if *flagCompress != "none" {
+	if *flagCompress != compressNone {
 		s.compressConfig = compressConfigForFlag(t, *flagCompress)
 	}
 

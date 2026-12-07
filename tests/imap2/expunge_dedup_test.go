@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"sort"
 	"strings"
 	"sync"
@@ -61,7 +62,7 @@ func TestExpungeKeepsFreshDedupTombstone(t *testing.T) {
 	require.NoError(t, err)
 
 	// Folder lookup fails after the attachment has been published.
-	raw := dedupAttachmentRaw(strings.Repeat("a", 20000))
+	raw := dedupAttachmentRaw(incompressibleBody(20000))
 	_, err = s.Message.CreateMessage(ctx, acct.ID, "missing-folder", time.Now(), nil,
 		int64(len(raw)), strings.NewReader(raw))
 	require.Error(t, err, "the missing folder must fail the write")
@@ -107,7 +108,7 @@ func TestExpungeReclaimsExpiredDedupTombstone(t *testing.T) {
 	acct, err := s.Accounts.GetByName(ctx, username)
 	require.NoError(t, err)
 
-	raw := dedupAttachmentRaw(strings.Repeat("a", 20000))
+	raw := dedupAttachmentRaw(incompressibleBody(20000))
 	_, err = s.Message.CreateMessage(ctx, acct.ID, "missing-folder", time.Now(), nil,
 		int64(len(raw)), strings.NewReader(raw))
 	require.Error(t, err, "the missing folder must fail the write")
@@ -202,7 +203,7 @@ func TestExpungeDoesNotUnlinkConcurrentAdoption(t *testing.T) {
 	require.NoError(t, writer.Login(username, password).Wait())
 	acct, err := s.Accounts.GetByName(ctx, username)
 	require.NoError(t, err)
-	body := strings.Repeat("a", 20000)
+	body := incompressibleBody(20000)
 	raw := dedupAttachmentRaw(body)
 	_, err = s.Message.CreateMessage(ctx, acct.ID, "missing-folder", time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
 	require.Error(t, err)
@@ -290,7 +291,7 @@ func TestExpungeExpiredMessageDoesNotUnlinkConcurrentAdoption(t *testing.T) {
 	require.NoError(t, writer.Login(username, password).Wait())
 	acct, err := s.Accounts.GetByName(ctx, username)
 	require.NoError(t, err)
-	body := strings.Repeat("a", 20000)
+	body := incompressibleBody(20000)
 	raw := dedupAttachmentRaw(body)
 	created, err := s.Message.CreateMessage(ctx, acct.ID, folder.FolderINBOX, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
 	require.NoError(t, err)
@@ -399,7 +400,7 @@ func TestTestServerDeduplicatesNothingByDefault(t *testing.T) {
 	acct, err := s.Accounts.GetByName(ctx, username)
 	require.NoError(t, err)
 
-	raw := dedupAttachmentRaw(strings.Repeat("a", 20000))
+	raw := dedupAttachmentRaw(incompressibleBody(20000))
 	_, err = s.Message.CreateMessage(ctx, acct.ID, folder.FolderINBOX, time.Now(), nil,
 		int64(len(raw)), strings.NewReader(raw))
 	require.NoError(t, err)
@@ -539,6 +540,11 @@ func (m probedMessageRepo) ClaimExpiredOrphanExternalIDs(ctx context.Context, id
 // dedupAttachmentRaw builds a multipart message with one 20 KiB attachment,
 // which is above the deduplication size threshold and explicitly listed as an
 // attachment, so it would be deduplicated if the feature were enabled.
+//
+// The attachment body must survive compression: dedup measures the *stored*
+// size, so a compressible body (e.g. strings.Repeat("a", 20000), which zstd
+// shrinks to ~15 octets) falls below dedup.MinSize and never deduplicates. Use
+// incompressibleBody for it.
 func dedupAttachmentRaw(body string) string {
 	return "From: a@example.com\r\n" +
 		"To: b@example.com\r\n" +
@@ -557,6 +563,28 @@ func dedupAttachmentRaw(body string) string {
 		"\r\n" +
 		body + "\r\n" +
 		"--xyz--\r\n"
+}
+
+// incompressibleBody returns n bytes that no supported codec shrinks below
+// dedup.MinSize, so deduplication engages regardless of -test.compress.
+//
+// Deterministic: seeded math/rand/v2, so a failure reproduces exactly. CR and LF
+// are skipped so the body can never terminate the MIME part or fabricate a
+// boundary line; the remaining byte stream is still effectively random and zstd
+// leaves it at n+14 (measured: 20000 -> 20014).
+func incompressibleBody(n int) string {
+	r := rand.New(rand.NewPCG(1, 2))
+
+	b := make([]byte, 0, n)
+	for len(b) < n {
+		c := byte(r.Uint64())
+		if c == '\r' || c == '\n' {
+			continue
+		}
+		b = append(b, c)
+	}
+
+	return string(b)
 }
 
 // dedupTombstoneRaw builds a message whose first sibling is a large attachment
