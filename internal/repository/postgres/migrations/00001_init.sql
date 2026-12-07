@@ -204,6 +204,7 @@ CREATE TABLE message_parts (
     order_ bigint NOT NULL DEFAULT 0,
     path text NOT NULL DEFAULT '1',
     content bytea NOT NULL DEFAULT '\x7b7d', -- {}
+    compress_info bytea NOT NULL DEFAULT '\x7b7d', -- {}
     inline bytea DEFAULT NULL,
     external_blob_id text DEFAULT NULL,
 

@@ -22,6 +22,7 @@ type messagePartsTable struct {
 	Order          sqlite.ColumnInteger
 	Path           sqlite.ColumnString
 	Content        sqlite.ColumnBlob
+	CompressInfo   sqlite.ColumnBlob
 	Inline         sqlite.ColumnBlob
 	ExternalBlobID sqlite.ColumnString
 
@@ -70,11 +71,12 @@ func newMessagePartsTableImpl(schemaName, tableName, alias string) messagePartsT
 		OrderColumn          = sqlite.IntegerColumn("order_")
 		PathColumn           = sqlite.StringColumn("path")
 		ContentColumn        = sqlite.BlobColumn("content")
+		CompressInfoColumn   = sqlite.BlobColumn("compress_info")
 		InlineColumn         = sqlite.BlobColumn("inline")
 		ExternalBlobIDColumn = sqlite.StringColumn("external_blob_id")
-		allColumns           = sqlite.ColumnList{IDColumn, MessageIDColumn, OrderColumn, PathColumn, ContentColumn, InlineColumn, ExternalBlobIDColumn}
-		mutableColumns       = sqlite.ColumnList{MessageIDColumn, OrderColumn, PathColumn, ContentColumn, InlineColumn, ExternalBlobIDColumn}
-		defaultColumns       = sqlite.ColumnList{OrderColumn, PathColumn, ContentColumn, InlineColumn, ExternalBlobIDColumn}
+		allColumns           = sqlite.ColumnList{IDColumn, MessageIDColumn, OrderColumn, PathColumn, ContentColumn, CompressInfoColumn, InlineColumn, ExternalBlobIDColumn}
+		mutableColumns       = sqlite.ColumnList{MessageIDColumn, OrderColumn, PathColumn, ContentColumn, CompressInfoColumn, InlineColumn, ExternalBlobIDColumn}
+		defaultColumns       = sqlite.ColumnList{OrderColumn, PathColumn, ContentColumn, CompressInfoColumn, InlineColumn, ExternalBlobIDColumn}
 	)
 
 	return messagePartsTable{
@@ -86,6 +88,7 @@ func newMessagePartsTableImpl(schemaName, tableName, alias string) messagePartsT
 		Order:          OrderColumn,
 		Path:           PathColumn,
 		Content:        ContentColumn,
+		CompressInfo:   CompressInfoColumn,
 		Inline:         InlineColumn,
 		ExternalBlobID: ExternalBlobIDColumn,
 

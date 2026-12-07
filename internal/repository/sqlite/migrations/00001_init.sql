@@ -187,6 +187,7 @@ CREATE TABLE message_parts (
     order_ INTEGER NOT NULL DEFAULT 0,
     path TEXT NOT NULL DEFAULT '1',
     content BLOB NOT NULL DEFAULT x'7b7d', -- {}
+    compress_info BLOB NOT NULL DEFAULT x'7b7d', -- {}
     inline BLOB DEFAULT NULL,
     external_blob_id TEXT DEFAULT NULL,
 
