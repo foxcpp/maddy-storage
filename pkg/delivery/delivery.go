@@ -1,12 +1,12 @@
 package delivery
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"runtime/trace"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -288,9 +288,13 @@ func (d *Delivery) Commit(ctx context.Context) error {
 		panic("Cannot commit a delivery twice")
 	}
 
-	// There is always part 0.
+	// There is always part 0. The snapshot must own its bytes: the preamble is
+	// prepended to a clone each iteration, and appending to the caller's array
+	// would leak recipient 1's preamble into recipient 2's message.
 	originalPart0Content := d.msg.Message.Parts[0].Content
-	originalPart0Blob := d.msg.Message.Parts[0].InlineBlob
+	originalPart0Blob := slices.Clone(d.msg.Message.Parts[0].InlineBlob)
+	originalPart0External := d.msg.Message.Parts[0].ExternalID
+	originalPart0Info := d.msg.Message.Parts[0].Info
 
 	var (
 		failed   []string
@@ -309,14 +313,20 @@ func (d *Delivery) Commit(ctx context.Context) error {
 			}
 		}
 
-		if rcpt.additionalPreamble != nil {
-			preamble := rcpt.additionalPreamble
-			msg.Parts[0].Content.HeaderSize = originalPart0Content.HeaderSize + uint32(len(preamble))
-			msg.Parts[0].Content.HeaderLines += originalPart0Content.HeaderLines + int64(bytes.Count(preamble, []byte("\n")))
+		// Each recipient starts from the pristine part 0: the loop rewrites it,
+		// and with compression on the rewrite is not a lossless prefix
+		// operation. Content is copied by value so HeaderSize/HeaderLines
+		// accounting does not compound across recipients.
+		content := *originalPart0Content
+		msg.Parts[0].Content = &content
+		msg.Parts[0].InlineBlob = slices.Clone(originalPart0Blob)
+		msg.Parts[0].ExternalID = originalPart0External
+		msg.Parts[0].Info = originalPart0Info
 
-			inlineBlob := append([]byte{}, preamble...)
-			inlineBlob = append(inlineBlob, originalPart0Blob...)
-			msg.Parts[0].InlineBlob = inlineBlob
+		if rcpt.additionalPreamble != nil {
+			if err := d.c.msg.PrependPartInline(ctx, msg, msg.Parts[0].Path, rcpt.additionalPreamble); err != nil {
+				return errors.Join(fmt.Errorf("apply preamble for %v: %w", rcpt.acct.Name, err), d.Close(ctx))
+			}
 		}
 
 		_, err := d.c.msg.AddMessageToFolder(

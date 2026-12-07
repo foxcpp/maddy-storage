@@ -20,6 +20,7 @@ import (
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
+	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
@@ -951,4 +952,131 @@ func TestDeliveryAdditionalPremable(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, fold2Data.Msgs, 1)
 	checkMsg(acct2, &fold2Data)
+}
+
+// TestDeliveryAdditionalPremableCompressed is the same delivery script with part
+// compression on. It also pins the per-recipient restore: with three recipients
+// and distinct preambles, each must fetch its own preamble exactly once, which a
+// shared Content pointer or a non-cloned blob snapshot would break by
+// compounding the accounting and re-prepending earlier preambles.
+func TestDeliveryAdditionalPremableCompressed(t *testing.T) {
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+
+	c, _, _ := initTestContainerCfg(t, messageusecase.Config{
+		Compress: compress.Config{Algorithm: compress.AlgorithmZstd},
+	})
+
+	names := []string{"test_account1", "test_account2", "test_account3"}
+	var accts []*account.Account
+	for _, name := range names {
+		acct, err := c.acct.Create(ctx, name)
+		require.NoError(t, err)
+		accts = append(accts, acct)
+	}
+	// A recipient without a preamble, placed after recipients that have one:
+	// it must receive the message unchanged, not inherit a predecessor's
+	// preamble through the shared Parts backing array.
+	plainAcct, err := c.acct.Create(ctx, "test_account_no_preamble")
+	require.NoError(t, err)
+
+	d, err := c.StartDelivery(ctx, "DELIVERY_ID")
+	require.NoError(t, err, "StartDelivery failed")
+
+	d.SetFlags([]string{"custom_flag"})
+	for _, name := range names {
+		require.NoError(t, d.AddRcpt(ctx, name, RcptOpts{
+			AdditionalPremable: []byte("X-Delivered-To: " + name + "\r\n"),
+		}))
+	}
+	require.NoError(t, d.AddRcpt(ctx, plainAcct.Name, RcptOpts{}))
+	require.NoError(t, d.SelectFolders(ctx, folder.RoleInbox, nil))
+	require.NoError(t, d.PrepareBody(ctx, int64(len(testMessageNoCT)), strings.NewReader(testMessageNoCT)))
+
+	storedRoot := d.msg.Message.Parts[0]
+	require.Empty(t, storedRoot.ExternalID, "the root part is stored inline")
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, storedRoot.Info,
+		"precondition: part 0 is stored compressed")
+	// The preamble is one header line on top of the original header. If the
+	// per-recipient Content copy is dropped, every recipient's accounting grows
+	// on the previous one's and the stored numbers compound.
+	baseHeaderSize := storedRoot.Content.HeaderSize
+	baseHeaderLines := storedRoot.Content.HeaderLines
+
+	require.NoError(t, d.Commit(ctx))
+
+	for _, acct := range accts {
+		t.Run(acct.Name, func(t *testing.T) {
+			info, err := c.msg.FetchFolderInfo(ctx, acct.ID, folder.FolderINBOX, messageusecase.InfoOpts{
+				ReturnMaxUID: true,
+				CountMsgs:    true,
+			})
+			require.NoError(t, err)
+			require.EqualValues(t, 1, info.Msgs)
+
+			fetched, err := c.msg.Fetch(ctx, acct.ID, info.Folder.ID, folder.Range{
+				Values: []uint32{info.MaxUID},
+			}, folder.ModSeq(0), false, message.PartialMsgFull)
+			require.NoError(t, err)
+			require.Len(t, fetched, 1)
+
+			assert.Equal(t, []string{"custom_flag"}, fetched[0].Msg.Flags)
+			assert.Equal(t, "DELIVERY_ID", fetched[0].Msg.Meta["delivery_id"])
+
+			ownPreamble := []byte("X-Delivered-To: " + acct.Name + "\r\n")
+			root := thePartOf(t, &fetched[0].Msg, fetched[0].Msg.Parts[0].Path)
+			require.Equal(t, baseHeaderSize+uint32(len(ownPreamble)), root.Content.HeaderSize,
+				"each recipient's header size grows by exactly its own preamble")
+			require.Equal(t, baseHeaderLines+int64(strings.Count(string(ownPreamble), "\n")), root.Content.HeaderLines,
+				"each recipient's header line count grows by exactly its own preamble")
+
+			var buf bytes.Buffer
+			require.NoError(t, c.msg.WritePart(
+				ctx, &fetched[0].Msg, fetched[0].Msg.Parts[0].Path,
+				&buf, messageusecase.WriteOptions{Specifier: messageusecase.PartDefault},
+			))
+			require.Equal(t, "X-Delivered-To: "+acct.Name+"\r\n"+testMessageNoCT, buf.String(),
+				"each recipient must read its own preamble exactly once")
+		})
+	}
+
+	t.Run(plainAcct.Name, func(t *testing.T) {
+		info, err := c.msg.FetchFolderInfo(ctx, plainAcct.ID, folder.FolderINBOX, messageusecase.InfoOpts{
+			ReturnMaxUID: true,
+			CountMsgs:    true,
+		})
+		require.NoError(t, err)
+		require.EqualValues(t, 1, info.Msgs)
+
+		fetched, err := c.msg.Fetch(ctx, plainAcct.ID, info.Folder.ID, folder.Range{
+			Values: []uint32{info.MaxUID},
+		}, folder.ModSeq(0), false, message.PartialMsgFull)
+		require.NoError(t, err)
+		require.Len(t, fetched, 1)
+
+		root := thePartOf(t, &fetched[0].Msg, fetched[0].Msg.Parts[0].Path)
+		require.Equal(t, baseHeaderSize, root.Content.HeaderSize,
+			"a recipient without a preamble must not inherit a predecessor's accounting")
+		require.Equal(t, baseHeaderLines, root.Content.HeaderLines)
+
+		var buf bytes.Buffer
+		require.NoError(t, c.msg.WritePart(
+			ctx, &fetched[0].Msg, fetched[0].Msg.Parts[0].Path,
+			&buf, messageusecase.WriteOptions{Specifier: messageusecase.PartDefault},
+		))
+		require.Equal(t, testMessageNoCT, buf.String(),
+			"a recipient without a preamble must receive the message unchanged")
+	})
+}
+
+// thePartOf returns msg's part at path for assertions on what was committed.
+func thePartOf(t *testing.T, msg *message.Msg, path message.Path) *message.Part {
+	t.Helper()
+
+	for i := range msg.Parts {
+		if msg.Parts[i].Path.Equals(path) {
+			return &msg.Parts[i]
+		}
+	}
+	require.FailNow(t, "message has no part at the given path")
+	return nil
 }
