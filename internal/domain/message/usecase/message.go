@@ -1,6 +1,7 @@
 package messageusecase
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
@@ -11,6 +12,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
+	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 )
 
@@ -35,6 +37,10 @@ type Config struct {
 	// value disables it and reproduces the behaviour of a build without the
 	// feature.
 	Deduplicate dedup.Config
+
+	// Compress controls how newly stored part bodies are encoded. The zero
+	// value disables it and stores bodies verbatim.
+	Compress compress.Config
 
 	// DefaultQuotas are the account-wide limits used when an account has no
 	// override. The composition layer copies them from the single configured
@@ -64,6 +70,7 @@ type Usecase struct {
 	tempStore  blob.Store
 	blobLocker locker.Locker
 	dedup      dedup.Service
+	codec      *compress.Codec
 }
 
 func New(
@@ -74,6 +81,11 @@ func New(
 	tempStore blob.Store,
 	blobLocker locker.Locker,
 ) (Usecase, error) {
+	codec, err := compress.New(cfg.Compress)
+	if err != nil {
+		return Usecase{}, fmt.Errorf("init part codec: %w", err)
+	}
+
 	dedupStore, err := dedup.New(cfg.Deduplicate, blobStore, tempStore)
 	if err != nil {
 		return Usecase{}, err
@@ -87,6 +99,7 @@ func New(
 		tempStore:  tempStore,
 		blobLocker: blobLocker,
 		dedup:      dedupStore,
+		codec:      codec,
 	}
 	if uc.cfg.InlineMaxPartSize == 0 {
 		uc.cfg.InlineMaxPartSize = defaultInlineMaxPartSize

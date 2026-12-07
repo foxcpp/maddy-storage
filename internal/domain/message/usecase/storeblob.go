@@ -11,6 +11,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"go.uber.org/zap"
@@ -77,9 +78,29 @@ type storedBlob struct {
 	Lines    int
 	LastByte byte // populated only if countLines=true (Lines!=0), see countingWriter
 
+	// Info describes how Inline / the external blob are encoded. Size, Lines and
+	// LastByte always describe the uncompressed octets.
+	Info compress.Info
+
 	// See message.Part.Deduped / Created.
 	Deduped bool
 	Created bool
+}
+
+// encodeInline returns how a part too small for external storage is stored: the
+// input unchanged with Info{} when the codec is disabled or the input is empty,
+// and otherwise the compressed bytes paired with the algorithm that produced
+// them.
+func (uc *partStager) encodeInline(in []byte) ([]byte, compress.Info, error) {
+	if len(in) == 0 || uc.codec.Info() == (compress.Info{}) {
+		return in, compress.Info{}, nil
+	}
+
+	encoded, err := uc.codec.WriteBytes(in)
+	if err != nil {
+		return nil, compress.Info{}, err
+	}
+	return encoded, uc.codec.Info(), nil
 }
 
 func (uc *partStager) storePartBlob(
@@ -100,15 +121,21 @@ func (uc *partStager) storePartBlob(
 				lines = bytes.Count(initial[:actualSize], []byte("\r\n"))
 			}
 
+			inline, info, err := uc.encodeInline(initial[:actualSize])
+			if err != nil {
+				return storedBlob{}, fmt.Errorf("compress part %v: %w", partID, err)
+			}
+
 			return storedBlob{
-				Inline:   initial[:actualSize],
+				Inline:   inline,
+				Info:     info,
 				Size:     actualSize,
 				Lines:    lines,
 				LastByte: initial[actualSize-1],
 			}, nil
 		}
 		if err == io.EOF {
-			// Special case: message with empty body.
+			// Special case: message with empty body. Nothing to compress.
 			return storedBlob{Inline: []byte{}}, nil
 		}
 		// Some I/O error happened, bail out.
@@ -122,8 +149,14 @@ func (uc *partStager) storePartBlob(
 			lines = bytes.Count(initial[:actualSize], []byte("\r\n"))
 		}
 
+		inline, info, err := uc.encodeInline(initial[:actualSize])
+		if err != nil {
+			return storedBlob{}, fmt.Errorf("compress part %v: %w", partID, err)
+		}
+
 		return storedBlob{
-			Inline:   initial[:actualSize],
+			Inline:   inline,
+			Info:     info,
 			Size:     actualSize,
 			Lines:    lines,
 			LastByte: initial[actualSize-1],
@@ -147,7 +180,36 @@ func (uc *partStager) storeExternalBlob(
 	// counting is optional.
 	counter := &countingWriter{countLines: countLines}
 
-	staged, err := uc.dedup.Stage(ctx, uniqueID, io.TeeReader(from, counter), canDeduplicate)
+	// Compress the stream feeding the dedup service. The counter has to stay
+	// upstream of the compressor so it keeps describing the plaintext.
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cw, werr := uc.codec.Write(pw)
+		if werr != nil {
+			_ = pw.CloseWithError(werr)
+			_ = pr.CloseWithError(werr)
+			return
+		}
+		// counter sees plaintext: it must keep describing what the client wrote.
+		if _, werr = io.Copy(cw, io.TeeReader(from, counter)); werr != nil {
+			_ = cw.Close()
+			_ = pw.CloseWithError(werr)
+			return
+		}
+		if werr = cw.Close(); werr != nil {
+			_ = pw.CloseWithError(werr)
+			return
+		}
+		_ = pw.Close()
+	}()
+
+	staged, err := uc.dedup.Stage(ctx, uniqueID, pr, canDeduplicate)
+	// Always unblock the producer: Stage may return early (I/O error, cancelled
+	// context) with the goroutine still writing.
+	_ = pr.Close()
+	<-done
 	if err != nil {
 		return storedBlob{}, storeerrors.InternalError{
 			Reason: fmt.Errorf("store part %v blob: %w", partID, err),
@@ -162,6 +224,9 @@ func (uc *partStager) storeExternalBlob(
 		// A generated name is private to this part; anything else came from the
 		// content hash and may be shared.
 		Deduped: staged.IsDeduplicated(),
+	}
+	if counter.Size != 0 {
+		result.Info = uc.codec.Info()
 	}
 	uc.pending = append(uc.pending, pendingBlob{partID: partID, stage: staged, blob: result})
 	return result, nil

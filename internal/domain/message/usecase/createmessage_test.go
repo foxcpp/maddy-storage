@@ -28,6 +28,16 @@ import (
 )
 
 func initMessageTestUsecase(t *testing.T) (Usecase, *storememory.Store, *account.Account) {
+	t.Helper()
+
+	return initMessageTestUsecaseWithConfig(t, Config{})
+}
+
+// initMessageTestUsecaseWithConfig builds a use case over a fresh in-memory
+// database and blob store with an explicit configuration.
+func initMessageTestUsecaseWithConfig(t *testing.T, cfg Config) (Usecase, *storememory.Store, *account.Account) {
+	t.Helper()
+
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
 	blobStore := storememory.New()
@@ -47,7 +57,7 @@ func initMessageTestUsecase(t *testing.T) (Usecase, *storememory.Store, *account
 	searcher := newSearcher(db)
 
 	uc, err := New(
-		Config{},
+		cfg,
 		repos,
 		searcher,
 		blobStore, blobStore,

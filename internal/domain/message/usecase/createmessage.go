@@ -404,50 +404,32 @@ func (uc *partStager) storeRawPart(
 	ctx context.Context, accountID uuid.UUID,
 	msgID uuid.UUID, tempBuf Buffer,
 ) (part *message.NewPart, err error) {
-	var inline []byte
-	var blobID string
-	var blobSize uint32
-	var deduped bool
-	if tempBuf.Len() <= uc.cfg.InlineMaxPartSize {
-		var err error
-		inline, err = tempBuf.ReadBytes(ctx)
-		if err != nil {
-			return nil, storeerrors.InternalError{Reason: fmt.Errorf("read tempbuf: %v", err)}
-		}
-		blobSize = uint32(len(inline))
-	} else {
-		rc, err := tempBuf.Open(ctx)
-		if err != nil {
-			return nil, storeerrors.InternalError{Reason: fmt.Errorf("open tempbuf: %v", err)}
-		}
-		defer rc.Close()
+	rc, err := tempBuf.Open(ctx)
+	if err != nil {
+		return nil, storeerrors.InternalError{Reason: fmt.Errorf("open tempbuf: %v", err)}
+	}
+	defer rc.Close()
 
-		// The raw fallback stores a message that failed MIME tree parsing as one
-		// opaque blob. It has no part data to judge a disposition from, so it is
-		// never offered to deduplication. eligible=false sets the hasher to nil,
-		// so even when the store can rename, storeByRename returns uniqueID
-		// unhashed: the name stays private to this write and cleanup can delete
-		// it outright, exactly as before the feature existed. A failed write is
-		// cleaned up by the service itself, which owns the writer.
-		blob, err := uc.storeExternalBlob(ctx, accountID, msgID, msgID, rc, false, false)
-		if err != nil {
-			return nil, storeerrors.InternalError{Reason: fmt.Errorf("store external part: %v", err)}
-		}
-
-		blobID = blob.ExternalID
-		blobSize = uint32(blob.Size)
-		deduped = blob.Deduped
+	// The raw fallback stores a message that failed MIME tree parsing as one
+	// opaque blob. It has no part data to judge a disposition from, so it is
+	// never offered to deduplication: eligible=false keeps the generated name
+	// private, and cleanup can delete it outright, exactly as before the feature
+	// existed. A failed write is cleaned up by the service itself, which owns the
+	// writer.
+	blob, err := uc.storePartBlob(ctx, accountID, msgID, msgID, rc, false, false)
+	if err != nil {
+		return nil, storeerrors.InternalError{Reason: fmt.Errorf("store raw part: %v", err)}
 	}
 
 	return &message.NewPart{
-		ID:   msgID,
-		Path: message.Path{1},
-		Content: &message.ContentPartData{
-			ContentSize: blobSize,
-		},
-		InlineBlob: inline,
-		ExternalID: blobID,
-		Deduped:    deduped,
+		ID:         msgID,
+		Path:       message.Path{1},
+		Content:    &message.ContentPartData{ContentSize: uint32(blob.Size)},
+		InlineBlob: blob.Inline,
+		ExternalID: blob.ExternalID,
+		Info:       blob.Info,
+		Deduped:    blob.Deduped,
+		Created:    blob.Created,
 	}, nil
 }
 

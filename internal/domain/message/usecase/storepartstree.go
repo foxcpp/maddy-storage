@@ -110,6 +110,7 @@ func (uc *partStager) storeLeafPart(
 		Content:    partData,
 		InlineBlob: blob.Inline,
 		ExternalID: blob.ExternalID,
+		Info:       blob.Info,
 		Deduped:    blob.Deduped,
 		Created:    blob.Created,
 	}}, nil
@@ -166,6 +167,7 @@ func (uc *partStager) storeMultipart(
 		Content:    partData,
 		InlineBlob: blob.Inline,
 		ExternalID: blob.ExternalID,
+		Info:       blob.Info,
 		Deduped:    blob.Deduped,
 		Created:    blob.Created,
 	}}
@@ -335,6 +337,7 @@ func (uc *partStager) storeRFC822InMIME(
 		Content:    partData,
 		InlineBlob: blob.Inline,
 		ExternalID: blob.ExternalID,
+		Info:       blob.Info,
 		Deduped:    blob.Deduped,
 		Created:    blob.Created,
 	}}
@@ -444,6 +447,7 @@ func (uc *partStager) storeRFC822(
 		Content:    partData,
 		InlineBlob: blob.Inline,
 		ExternalID: blob.ExternalID,
+		Info:       blob.Info,
 		Deduped:    blob.Deduped,
 		Created:    blob.Created,
 	}}

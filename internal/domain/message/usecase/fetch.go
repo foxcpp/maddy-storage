@@ -463,25 +463,41 @@ type readCloser struct {
 	io.Closer
 }
 
+// closerFunc adapts a function to io.Closer, so a decoder and a blob reader can
+// be closed together.
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
 func (uc *Usecase) openPart(ctx context.Context, part *message.Part) (io.ReadCloser, error) {
-	var r io.Reader
-	r = bytes.NewReader(part.Inline)
+	var r io.Reader = bytes.NewReader(part.Inline)
 
-	if part.ExternalBlobID == "" {
-		return readCloser{
-			Reader: r,
-			Closer: io.NopCloser(nil),
-		}, nil
+	var blobR io.Closer
+	if part.ExternalBlobID != "" {
+		opened, err := uc.blobStore.Open(ctx, part.ExternalBlobID)
+		if err != nil {
+			return nil, storeerrors.InternalError{Reason: fmt.Errorf("writePart: failed to open blob: %w", err)}
+		}
+		blobR = opened
+		r = io.MultiReader(r, opened)
 	}
 
-	blobR, err := uc.blobStore.Open(ctx, part.ExternalBlobID)
+	partR, err := uc.codec.Read(part.Info, r)
 	if err != nil {
-		return nil, storeerrors.InternalError{Reason: fmt.Errorf("writePart: failed to open blob: %w", err)}
+		if blobR != nil {
+			_ = blobR.Close()
+		}
+		return nil, fmt.Errorf("decode part %v: %w", part.Path, err)
 	}
-	r = io.MultiReader(r, blobR)
 
+	// Closing the decoder returns a zstd decoder to its pool, so it must not be
+	// skipped when the blob reader is also closed. codec.Read passes through
+	// unchanged for Info{}, so uncompressed parts behave exactly as before.
+	if blobR == nil {
+		return readCloser{Reader: partR, Closer: partR}, nil
+	}
 	return readCloser{
-		Reader: r,
-		Closer: blobR,
+		Reader: partR,
+		Closer: closerFunc(func() error { return errors.Join(partR.Close(), blobR.Close()) }),
 	}, nil
 }
