@@ -23,6 +23,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher/scan"
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	quotausecase "github.com/foxcpp/maddy-storage/internal/domain/quota/usecase"
+	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	postgresrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/postgres"
 	sqliterepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/sqlite"
@@ -68,15 +69,17 @@ func New(components Components, cfg Config) (*Container, error) {
 	if components.Auth == nil {
 		components.Auth = StubAuth{}
 	}
+	codec, err := compress.New(cfg.Compress)
+	if err != nil {
+		return nil, fmt.Errorf("init part codec: %w", err)
+	}
 	if components.Searcher == nil {
-		var err error
-		components.Searcher, err = defaultSearcher(c.Repos, &components, &cfg)
+		components.Searcher, err = defaultSearcher(c.Repos, &components, &cfg, codec)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if components.Locker == nil {
-		var err error
 		components.Locker, err = defaultLocker(c.Repos, &components, &cfg)
 		if err != nil {
 			return nil, err
@@ -93,7 +96,6 @@ func New(components Components, cfg Config) (*Container, error) {
 		c.Repos,
 		c.searcher,
 	)
-	var err error
 	c.message, err = messageusecase.New(
 		messageusecase.Config{Deduplicate: cfg.Deduplicate, DefaultQuotas: cfg.DefaultQuotas},
 		c.Repos,
@@ -128,7 +130,7 @@ func validateSetup(components Components, cfg Config) error {
 	return nil
 }
 
-func defaultSearcher(repos repos.Container, components *Components, cfg *Config) (searcher.Searcher, error) {
+func defaultSearcher(repos repos.Container, components *Components, cfg *Config, codec *compress.Codec) (searcher.Searcher, error) {
 	switch db := components.DB.(type) {
 	case sqlite.DB:
 		return scan.New(
@@ -140,6 +142,7 @@ func defaultSearcher(repos repos.Container, components *Components, cfg *Config)
 			}),
 			repos.Message(),
 			components.MessageBlobStore,
+			codec,
 		), nil
 	case postgres.DB:
 		return scan.New(
@@ -151,6 +154,7 @@ func defaultSearcher(repos repos.Container, components *Components, cfg *Config)
 			}),
 			repos.Message(),
 			components.MessageBlobStore,
+			codec,
 		), nil
 	default:
 		return nil, errors.New("no default search implementation for used db")

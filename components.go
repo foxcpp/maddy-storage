@@ -16,7 +16,10 @@ import (
 )
 
 type Components struct {
-	DB               DB
+	DB DB
+	// Searcher answers SEARCH. The default decompresses part bodies using the
+	// compression configuration; a caller-supplied searcher must do the same,
+	// or SEARCH BODY/HEADER will not match compressed parts.
 	Searcher         Searcher
 	TempBlobStore    BlobStore
 	MessageBlobStore BlobStore

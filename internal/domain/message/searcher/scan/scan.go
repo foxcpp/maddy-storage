@@ -3,6 +3,7 @@ package scan
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"runtime/trace"
@@ -12,6 +13,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"go.uber.org/zap"
@@ -27,14 +29,16 @@ type Searcher struct {
 	metaSearch searcher.Searcher
 	msgRepo    message.Repo
 	blobStore  blob.Store
+	codec      *compress.Codec
 }
 
-func New(cfg Cfg, metaSearch searcher.Searcher, msgRepo message.Repo, bodyStore blob.Store) *Searcher {
+func New(cfg Cfg, metaSearch searcher.Searcher, msgRepo message.Repo, bodyStore blob.Store, codec *compress.Codec) *Searcher {
 	return &Searcher{
 		cfg:        cfg,
 		metaSearch: metaSearch,
 		msgRepo:    msgRepo,
 		blobStore:  bodyStore,
+		codec:      codec,
 	}
 }
 
@@ -43,24 +47,43 @@ type readCloser struct {
 	io.Closer
 }
 
+// closerFunc adapts a function to io.Closer, so a decoder and a blob reader can
+// be closed together.
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
 func (s *Searcher) matchMessage(ctx context.Context, ent *searcher.FoundMsg, msg *message.Msg, bodyCond *searcher.Cond) (bool, error) {
 	return searcher.Match(ctx, ent, msg, func(ctx context.Context, part *message.Part) (io.ReadCloser, error) {
-		var r io.Reader
-		r = bytes.NewReader(part.Inline)
+		var r io.Reader = bytes.NewReader(part.Inline)
 
-		if part.ExternalBlobID == "" {
-			return io.NopCloser(r), nil
+		var blobR io.Closer
+		if part.ExternalBlobID != "" {
+			opened, err := s.blobStore.Open(ctx, part.ExternalBlobID)
+			if err != nil {
+				return nil, storeerrors.InternalError{Reason: fmt.Errorf("writePart: failed to open blob: %w", err)}
+			}
+			blobR = opened
+			r = io.MultiReader(r, opened)
 		}
 
-		blobR, err := s.blobStore.Open(ctx, part.ExternalBlobID)
+		partR, err := s.codec.Read(part.Info, r)
 		if err != nil {
-			return nil, storeerrors.InternalError{Reason: fmt.Errorf("writePart: failed to open blob: %w", err)}
+			if blobR != nil {
+				_ = blobR.Close()
+			}
+			return nil, fmt.Errorf("decode part %v: %w", part.Path, err)
 		}
-		r = io.MultiReader(r, blobR)
 
+		// Closing the decoder returns a zstd decoder to its pool, so it must
+		// not be skipped when the blob reader is also closed. codec.Read passes
+		// through unchanged for Info{}, so uncompressed parts behave as before.
+		if blobR == nil {
+			return readCloser{Reader: partR, Closer: partR}, nil
+		}
 		return readCloser{
-			Reader: r,
-			Closer: blobR,
+			Reader: partR,
+			Closer: closerFunc(func() error { return errors.Join(partR.Close(), blobR.Close()) }),
 		}, nil
 	}, bodyCond)
 }
@@ -161,6 +184,7 @@ func (s *Searcher) Tx(ctx context.Context, inTx func(ctx context.Context, s sear
 			metaSearch: tx,
 			msgRepo:    s.msgRepo,
 			blobStore:  s.blobStore,
+			codec:      s.codec,
 		})
 	})
 }

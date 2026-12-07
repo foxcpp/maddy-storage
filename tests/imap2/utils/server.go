@@ -33,6 +33,7 @@ import (
 	messageusecase "github.com/foxcpp/maddy-storage/internal/domain/message/usecase"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	quotausecase "github.com/foxcpp/maddy-storage/internal/domain/quota/usecase"
+	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
@@ -259,6 +260,11 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	db, rc := testrepos.New(t)
 	repoContainer = rc
 
+	codec, err := compress.New(compress.Config{})
+	if err != nil {
+		t.Fatalf("create part codec: %v", err)
+	}
+
 	// The three dialect-specific pieces are picked by the concrete handle
 	// type, mirroring new.go's two arms. A type switch rather than
 	// testrepos.DBImplementation() keeps exhaustiveness a compile-time
@@ -276,7 +282,7 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 			BatchSize: 100,
 		}, metaonlysqlite.New(hdb, metaonlysqlite.Cfg{
 			MaxResults: 1000,
-		}), rc.Message(), blobStore)
+		}), rc.Message(), blobStore, codec)
 	case postgres.DB:
 		recents = recentpostgres.New(hdb)
 		watcher = folderpostgres.NewWatcher(folderpostgres.WatcherConfig{
@@ -287,7 +293,7 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 			BatchSize: 100,
 		}, metaonlypostgres.New(hdb, metaonlypostgres.Cfg{
 			MaxResults: 1000,
-		}), rc.Message(), blobStore)
+		}), rc.Message(), blobStore, codec)
 	default:
 		t.Fatalf("unknown database type %T", db)
 	}
