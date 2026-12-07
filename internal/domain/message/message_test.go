@@ -5,6 +5,7 @@ import (
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
+	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/stretchr/testify/require"
 )
 
@@ -51,4 +52,39 @@ func TestCopy_CarriesDedupFacts(t *testing.T) {
 	require.Equal(t, "dedup/abc", copied.Parts[0].ExternalBlobID)
 	require.True(t, copied.Parts[0].Deduped)
 	require.True(t, copied.Parts[0].Created)
+}
+
+// TestPartCopyPreservesInfo pins that a copied part keeps describing the bytes
+// it references: the copy shares the stored body, so it must keep its encoding.
+func TestPartCopyPreservesInfo(t *testing.T) {
+	p := Part{
+		ID:      uuid.NewV7(),
+		Order:   1,
+		Path:    Path{1, 2},
+		Content: &ContentPartData{Type: "text/plain", ContentSize: 3},
+		Inline:  []byte("abc"),
+		Info:    compress.Info{Algorithm: compress.AlgorithmZstd},
+	}
+
+	cp := p.Copy()
+
+	require.NotEqual(t, p.ID, cp.ID)
+	require.Equal(t, p.Info, cp.Info)
+}
+
+// TestNewCarriesPartInfo pins that compression info supplied for a new part
+// reaches the Part it is mapped to, since that is what the repository persists.
+func TestNewCarriesPartInfo(t *testing.T) {
+	msg, err := New(&NewMsg{
+		Content: &ContentData{},
+		Parts: []NewPart{{
+			Path:       Path{1},
+			Content:    &ContentPartData{Type: "text/plain", ContentSize: 3},
+			InlineBlob: []byte("abc"),
+			Info:       compress.Info{Algorithm: compress.AlgorithmLZW},
+		}},
+	}, metadata.New())
+	require.NoError(t, err)
+
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmLZW}, msg.Parts[0].Info)
 }

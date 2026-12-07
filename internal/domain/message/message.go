@@ -8,6 +8,7 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
+	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 )
 
 type PartialMsgMask int32
@@ -138,6 +139,12 @@ type Part struct {
 	Content        *ContentPartData
 	Inline         []byte
 	ExternalBlobID string
+	// Info describes how the stored bytes (Inline, or the external blob) are
+	// encoded. The zero value means they are stored verbatim.
+	//
+	// Unlike Deduped and Created, Info is a property of the stored bytes and is
+	// persisted: a part loaded from the database describes its own encoding.
+	Info compress.Info
 
 	// Deduped reports that ExternalBlobID names shared content rather than a
 	// name private to this part. Created reports that the write which produced
@@ -158,6 +165,7 @@ func (p *Part) Copy() *Part {
 		Content:        p.Content,
 		Inline:         p.Inline,
 		ExternalBlobID: p.ExternalBlobID,
+		Info:           p.Info,
 		Deduped:        p.Deduped,
 		Created:        p.Created,
 	}
@@ -201,6 +209,8 @@ type NewPart struct {
 	Content    *ContentPartData
 	InlineBlob []byte
 	ExternalID string
+	// See Part.Info.
+	Info compress.Info
 
 	// See Part.Deduped and Part.Created.
 	Deduped bool
@@ -244,6 +254,7 @@ func New(data *NewMsg, additionalMeta metadata.Md) (*Msg, error) {
 			Content:        p.Content,
 			Inline:         p.InlineBlob,
 			ExternalBlobID: p.ExternalID,
+			Info:           p.Info,
 			Deduped:        p.Deduped,
 			Created:        p.Created,
 		}
