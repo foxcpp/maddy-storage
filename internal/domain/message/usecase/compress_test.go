@@ -726,9 +726,13 @@ func TestCompressionKeepsDedupThresholdOnStoredBytes(t *testing.T) {
 }
 
 // TestCancelledCompressionLeavesNothing: cancel the context before CreateMessage.
-// The external write must fail, the message must not be recorded, and the pipe
-// producer must terminate — the test -timeout is the detector for a leaked
-// goroutine stuck writing to an unread pipe.
+// The external write must fail, the message must not be recorded, and no blob
+// may survive in either store.
+//
+// The -timeout guards the pipe ordering: if the producer is left blocked on an
+// unread pipe while its consumer waits for it, the test function deadlocks and
+// the timeout fires. It does not catch a producer goroutine that is merely
+// detached from the call path, so the store assertions carry the leak check.
 func TestCancelledCompressionLeavesNothing(t *testing.T) {
 	env := newCompressEnv(t)
 	uc := env.usecase(Config{Compress: compress.Config{Algorithm: compress.AlgorithmZstd}})
@@ -737,6 +741,8 @@ func TestCancelledCompressionLeavesNothing(t *testing.T) {
 	// Large enough to force the external path; random so the producer cannot
 	// finish before the pipe is closed.
 	fx := compressionFixtureWith(t, compressionRandomBytes(t, 256*1024))
+
+	blobsBefore, tempBefore := env.blobs.Len(), env.temp.Len()
 
 	// Deterministic cancellation: no goroutine race with the writer.
 	ctx, cancel := context.WithCancel(env.ctx)
@@ -753,4 +759,8 @@ func TestCancelledCompressionLeavesNothing(t *testing.T) {
 	entries, err := env.container.Folder().GetEntryByRange(env.ctx, inbox.ID, folder.Range{}, false)
 	require.NoError(t, err)
 	require.Empty(t, entries, "a cancelled write must leave no message behind")
+
+	// And no blob escaped: a cancelled external write must abort, not publish.
+	require.Equal(t, blobsBefore, env.blobs.Len(), "a cancelled write must leave no blob behind")
+	require.Equal(t, tempBefore, env.temp.Len(), "a cancelled write must leave no temp blob behind")
 }
