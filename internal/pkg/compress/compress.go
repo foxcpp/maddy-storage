@@ -4,6 +4,7 @@ package compress
 import (
 	"bytes"
 	"compress/lzw"
+	"errors"
 	"fmt"
 	"io"
 	"runtime"
@@ -26,6 +27,9 @@ const (
 // lzwLitWidth is the literal width used for both encoding and decoding; a
 // mismatch silently decodes garbage instead of failing.
 const lzwLitWidth = 8
+
+// errClosed is returned by a Write or Read wrapper used after it was closed.
+var errClosed = errors.New("compress: used after Close")
 
 // Info records how a stored part body was encoded.
 //
@@ -289,6 +293,10 @@ type zstdWriter struct {
 }
 
 func (w *zstdWriter) Write(p []byte) (int, error) {
+	if w.enc == nil {
+		return 0, errClosed
+	}
+
 	return w.enc.Write(p)
 }
 
@@ -321,6 +329,10 @@ type zstdReader struct {
 }
 
 func (r *zstdReader) Read(p []byte) (int, error) {
+	if r.dec == nil {
+		return 0, errClosed
+	}
+
 	return r.dec.Read(p)
 }
 

@@ -230,6 +230,38 @@ func TestEmptyInputStoresNoFrame(t *testing.T) {
 	}
 }
 
+// TestUseAfterClose is an error, not a panic: the wrappers are reachable
+// through io.Copy and deferred closes.
+func TestUseAfterClose(t *testing.T) {
+	codec, err := compress.New(compress.Config{Algorithm: compress.AlgorithmZstd})
+	require.NoError(t, err)
+
+	var encoded bytes.Buffer
+
+	w, err := codec.Write(&encoded)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	_, err = w.Write([]byte("late"))
+	require.Error(t, err)
+
+	plain := []byte("read after close")
+	stored, err := codec.WriteBytes(plain)
+	require.NoError(t, err)
+
+	r, err := codec.Read(codec.Info(), bytes.NewReader(stored))
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+
+	_, err = r.Read(make([]byte, 8))
+	require.Error(t, err)
+
+	// Closing twice is a no-op, so a deferred close after an explicit one is
+	// harmless.
+	require.NoError(t, w.Close())
+	require.NoError(t, r.Close())
+}
+
 // TestConcurrentUse verifies the codec pools never block a burst of callers
 // larger than the pool itself.
 func TestConcurrentUse(t *testing.T) {
