@@ -3,11 +3,17 @@ package scan_test
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
@@ -45,6 +51,7 @@ type scanFixture struct {
 	rc    repos.Container
 	meta  searcher.Searcher
 	codec *compress.Codec
+	blobs *storememory.Store
 	s     *scan.Searcher
 	acct  *account.Account
 	uid   uuid.UUID // the INBOX folder id
@@ -72,8 +79,9 @@ func newScanFixture(t *testing.T) *scanFixture {
 		rc:    rc,
 		meta:  meta,
 		codec: codec,
-		s:     scan.New(scan.Cfg{BatchSize: 100}, meta, rc.Message(), storememory.New(), codec),
+		blobs: storememory.New(),
 	}
+	f.s = scan.New(scan.Cfg{BatchSize: 100}, meta, rc.Message(), f.blobs, codec)
 
 	f.acct, err = account.NewAccount("test")
 	require.NoError(t, err)
@@ -107,6 +115,45 @@ func (f *scanFixture) compressBody(plain string) []byte {
 func (f *scanFixture) addMsg(uid uint32, stored []byte, info compress.Info, contentSize uint32) uuid.UUID {
 	f.t.Helper()
 
+	return f.addMsgPart(uid, message.Part{
+		Inline: stored,
+		Info:   info,
+	}, contentSize)
+}
+
+// addMsgExternal stores one message whose root part lives in the blob store
+// rather than inline, as every part over the inline size threshold does. The
+// compressed frame is written through the store's Create/Close so it is only
+// readable once published, matching the real write path. It returns the message
+// id and the blob name the part refers to.
+func (f *scanFixture) addMsgExternal(uid uint32, frame []byte, info compress.Info, contentSize uint32) (uuid.UUID, string) {
+	f.t.Helper()
+
+	blobID := fmt.Sprintf("test-blob-%d", uid)
+	w, err := f.blobs.Create(f.ctx, blobID)
+	require.NoError(f.t, err)
+	_, err = w.Write(frame)
+	require.NoError(f.t, err)
+	require.NoError(f.t, w.Close())
+
+	msgID := f.addMsgPart(uid, message.Part{
+		ExternalBlobID: blobID,
+		Info:           info,
+	}, contentSize)
+
+	return msgID, blobID
+}
+
+// addMsgPart stores a message with the given root part, filling the fields the
+// searcher needs and giving it a folder entry.
+func (f *scanFixture) addMsgPart(uid uint32, root message.Part, contentSize uint32) uuid.UUID {
+	f.t.Helper()
+
+	root.ID = uuid.NewV7()
+	root.Order = 0
+	root.Path = message.EmptyPath()
+	root.Content = &message.ContentPartData{Type: "text/plain", ContentSize: contentSize}
+
 	msg := &message.Msg{
 		ID:              uuid.NewV7(),
 		ReceivedAt:      base,
@@ -117,14 +164,7 @@ func (f *scanFixture) addMsg(uid uint32, stored []byte, info compress.Info, cont
 		Meta:            metadata.Md{},
 		TotalSize:       contentSize,
 		Content:         &message.ContentData{Envelope: &message.ContentEnvelope{Date: base}},
-		Parts: []message.Part{{
-			ID:      uuid.NewV7(),
-			Order:   0,
-			Path:    message.EmptyPath(),
-			Inline:  stored,
-			Info:    info,
-			Content: &message.ContentPartData{Type: "text/plain", ContentSize: contentSize},
-		}},
+		Parts:           []message.Part{root},
 	}
 
 	require.NoError(f.t, f.rc.Message().Create(f.ctx, *msg))
@@ -169,7 +209,11 @@ func TestScanSearcherMatchesCompressedBody(t *testing.T) {
 
 	// A short body would leave the needle verbatim inside the zstd frame; the
 	// filler forces the matcher to actually decode.
-	f.addCompressed(1, "Subject: hi\r\n\r\n"+lorem+"needle is here.\r\n")
+	body := "Subject: hi\r\n\r\n" + lorem + "needle is here.\r\n"
+	frame := f.compressBody(body)
+	require.NotContains(t, frame, []byte("needle"),
+		"the needle must not sit verbatim in the zstd frame, or a match would not prove the body was decoded")
+	f.addMsg(1, frame, compress.Info{Algorithm: compress.AlgorithmZstd}, uint32(len(body)))
 	f.addPlain(2, "Subject: other\r\n\r\nhaystackonly text lives here\r\n")
 	f.addPlain(3, "Subject: plain\r\n\r\nneedle also in an uncompressed part\r\n")
 
@@ -189,7 +233,11 @@ func TestScanSearcherMatchesCompressedBody(t *testing.T) {
 func TestScanSearcherMatchesCompressedHeader(t *testing.T) {
 	f := newScanFixture(t)
 
-	f.addCompressed(1, "Subject: needlesubject\r\n\r\n"+lorem+"\r\n")
+	body := "Subject: needlesubject\r\n\r\n" + lorem + "\r\n"
+	frame := f.compressBody(body)
+	require.NotContains(t, frame, []byte("needlesubject"),
+		"the header value must not sit verbatim in the zstd frame, or a match would not prove the header was decoded")
+	f.addMsg(1, frame, compress.Info{Algorithm: compress.AlgorithmZstd}, uint32(len(body)))
 	f.addPlain(2, "Subject: other subject\r\n\r\nbody text\r\n")
 
 	require.Equal(t, []uint32{1}, f.searchUIDs(f.s, &searcher.Cond{
@@ -239,4 +287,129 @@ func TestScanSearcherTxCarriesCodec(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
+}
+
+// externalBody is a plaintext body comfortably above the 8 KiB inline
+// threshold, so the part is external exactly as a real attachment or large body
+// is. The filler is far past the point where zstd falls back to raw literals,
+// so the stored frame is genuinely opaque.
+func externalBody(needle string) string {
+	return "Subject: large\r\n\r\n" + strings.Repeat(lorem, 60) + needle + "\r\n"
+}
+
+// TestScanSearcherMatchesCompressedExternalBlob covers the branch every part
+// over InlineMaxPartSize takes: the body is a compressed external blob rather
+// than inline bytes. The inline tests never reach it, and it is the common case
+// for real bodies and attachments.
+func TestScanSearcherMatchesCompressedExternalBlob(t *testing.T) {
+	f := newScanFixture(t)
+
+	plain := externalBody("needle lives in a large compressed body.\r\n")
+	require.Greater(t, len(plain), 8192, "the body must exceed InlineMaxPartSize to go external")
+
+	frame := f.compressBody(plain)
+	require.NotContains(t, frame, []byte("needle"),
+		"the needle must not sit verbatim in the zstd frame, or a match would not prove the blob was decoded")
+	msgID, blobID := f.addMsgExternal(1, frame, compress.Info{Algorithm: compress.AlgorithmZstd}, uint32(len(plain)))
+
+	f.addPlain(2, "Subject: other\r\n\r\nhaystackonly text lives here\r\n")
+
+	// The stored part must really be external, or the test would silently fall
+	// back to the inline path it is meant to complement.
+	msg, err := f.rc.Message().GetByID(f.ctx, message.PartialMsgFull, msgID)
+	require.NoError(t, err)
+	require.Empty(t, msg.Parts[0].Inline)
+	require.Equal(t, blobID, msg.Parts[0].ExternalBlobID)
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, msg.Parts[0].Info)
+
+	require.Equal(t, []uint32{1}, f.searchUIDs(f.s, &searcher.Cond{
+		FolderIDs:  []uuid.UUID{f.uid},
+		InBodyOnly: []string{"needle"},
+	}), "external compressed bodies must match through the blob reader")
+
+	require.Equal(t, []uint32{2}, f.searchUIDs(f.s, &searcher.Cond{
+		FolderIDs:  []uuid.UUID{f.uid},
+		InBodyOnly: []string{"haystackonly"},
+	}), "a term only in another message's plaintext must not match the external one")
+}
+
+// trackedReader records Close calls on a blob reader returned by Open.
+type trackedReader struct {
+	io.ReadCloser
+
+	mu     sync.Mutex
+	closed int
+}
+
+func (r *trackedReader) Close() error {
+	r.mu.Lock()
+	r.closed++
+	r.mu.Unlock()
+
+	return r.ReadCloser.Close()
+}
+
+func (r *trackedReader) closeCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.closed
+}
+
+// trackingStore wraps a Store and remembers every reader handed out by Open, so
+// the searcher's obligation to close the blob reader is observable through the
+// public Search path. storememory.Open returns an io.NopCloser, so nothing is
+// released by Close there; a real store backs it with a descriptor, and the
+// regression this guards against leaks exactly that.
+type trackingStore struct {
+	blob.Store
+
+	mu     sync.Mutex
+	opened []*trackedReader
+}
+
+func (s *trackingStore) Open(ctx context.Context, path string) (io.ReadCloser, error) {
+	r, err := s.Store.Open(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	tr := &trackedReader{ReadCloser: r}
+
+	s.mu.Lock()
+	s.opened = append(s.opened, tr)
+	s.mu.Unlock()
+
+	return tr, nil
+}
+
+func (s *trackingStore) readers() []*trackedReader {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.opened)
+}
+
+// TestScanSearcherClosesExternalBlob pins the close path for external blobs: a
+// search that reads one must close the reader it opened. Dropping blobR.Close()
+// from the success closer leaks one descriptor per searched message on the
+// production-hot path, and every other assertion in this file still passes.
+func TestScanSearcherClosesExternalBlob(t *testing.T) {
+	f := newScanFixture(t)
+
+	plain := externalBody("needle in an external blob.\r\n")
+	f.addMsgExternal(1, f.compressBody(plain), compress.Info{Algorithm: compress.AlgorithmZstd}, uint32(len(plain)))
+	store := &trackingStore{Store: f.blobs}
+	s := scan.New(scan.Cfg{BatchSize: 100}, f.meta, f.rc.Message(), store, f.codec)
+
+	uids := f.searchUIDs(s, &searcher.Cond{
+		FolderIDs:  []uuid.UUID{f.uid},
+		InBodyOnly: []string{"needle"},
+	})
+	require.Equal(t, []uint32{1}, uids, "the external body must match, or the close assertions below prove nothing")
+
+	opened := store.readers()
+	require.NotEmpty(t, opened, "the searcher must open the external blob to decode it")
+	for i, r := range opened {
+		require.Equal(t, 1, r.closeCount(), "open #%d of the external blob was not closed exactly once", i)
+	}
 }
