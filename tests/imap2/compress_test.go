@@ -127,7 +127,7 @@ func TestAppendFetchWithCompression(t *testing.T) {
 	require.Len(t, msgs, 1)
 
 	for _, p := range msgs[0].Msg.Parts {
-		require.NotEqual(t, compress.AlgorithmNone, p.Info.Algorithm,
+		require.NotEqual(t, compress.AlgorithmNone, p.Compression.Algorithm,
 			"part %v was stored without compression; -test.compress did not reach the write path", p.Path)
 	}
 

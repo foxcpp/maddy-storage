@@ -92,7 +92,7 @@ type storedBlob struct {
 // and otherwise the compressed bytes paired with the algorithm that produced
 // them.
 func (uc *partStager) encodeInline(in []byte) ([]byte, compress.Info, error) {
-	if len(in) == 0 || uc.codec.Info() == (compress.Info{}) {
+	if len(in) == 0 || uc.codec.IsNoop() {
 		return in, compress.Info{}, nil
 	}
 
@@ -167,7 +167,7 @@ func (uc *partStager) storePartBlob(
 		io.MultiReader(bytes.NewReader(initial[:actualSize]), from), countLines, canDeduplicate)
 }
 
-func (uc *partStager) storeExternalBlob(
+func (uc *partStager) storeCompressedExternalBlob(
 	ctx context.Context, accountID, msgID, partID uuid.UUID,
 	from io.Reader, countLines, canDeduplicate bool,
 ) (storedBlob, error) {
@@ -225,6 +225,38 @@ func (uc *partStager) storeExternalBlob(
 		// for an empty body, and an Info{} would make readers serve that frame
 		// as content.
 		Info: uc.codec.Info(),
+		// A generated name is private to this part; anything else came from the
+		// content hash and may be shared.
+		Deduped: staged.IsDeduplicated(),
+	}
+	uc.pending = append(uc.pending, pendingBlob{partID: partID, stage: staged, blob: result})
+	return result, nil
+}
+
+func (uc *partStager) storeExternalBlob(
+	ctx context.Context, accountID, msgID, partID uuid.UUID,
+	from io.Reader, countLines, canDeduplicate bool,
+) (storedBlob, error) {
+	if !uc.codec.IsNoop() {
+		return uc.storeCompressedExternalBlob(ctx, accountID, msgID, partID, from, countLines, canDeduplicate)
+	}
+
+	uniqueID := accountID.String() + "_" + msgID.String() + "_" + partID.String()
+	counter := &countingWriter{countLines: countLines}
+
+	staged, err := uc.dedup.Stage(ctx, uniqueID, io.TeeReader(from, counter), canDeduplicate)
+	if err != nil {
+		return storedBlob{}, storeerrors.InternalError{
+			Reason: fmt.Errorf("store part %v blob: %w", partID, err),
+		}
+	}
+
+	result := storedBlob{
+		ExternalID: staged.ID(),
+		Size:       counter.Size,
+		Lines:      counter.Lines,
+		LastByte:   counter.LastByte,
+		Info:       uc.codec.Info(),
 		// A generated name is private to this part; anything else came from the
 		// content hash and may be shared.
 		Deduped: staged.IsDeduplicated(),

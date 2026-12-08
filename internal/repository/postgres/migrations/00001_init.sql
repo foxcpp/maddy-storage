@@ -71,16 +71,16 @@ CREATE TABLE imap_folders(
 );
 
 CREATE TABLE messages (
-      id bytea NOT NULL PRIMARY KEY,
-      date timestamp NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
-      received_at timestamp NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
-      total_size bigint NOT NULL DEFAULT 0,
-      modseq bigint NOT NULL,
-      created_at_modseq bigint NOT NULL,
-      created_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint),
-      updated_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint),
-      meta bytea NOT NULL DEFAULT '\x7b7d', -- {}
-      content bytea NOT NULL DEFAULT '\x7b7d',
+    id bytea NOT NULL PRIMARY KEY,
+    date timestamp NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
+    received_at timestamp NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
+    total_size bigint NOT NULL DEFAULT 0,
+    modseq bigint NOT NULL,
+    created_at_modseq bigint NOT NULL,
+    created_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint),
+    updated_at bigint NOT NULL DEFAULT (floor(extract(epoch from now()))::bigint),
+    meta bytea NOT NULL DEFAULT '\x7b7d', -- {}
+    content bytea NOT NULL DEFAULT '\x7b7d',
 
     -- Denormalized copy of the root part envelope, extracted from content.
     -- Searcher queries and sorts reference these columns directly instead of
@@ -204,7 +204,7 @@ CREATE TABLE message_parts (
     order_ bigint NOT NULL DEFAULT 0,
     path text NOT NULL DEFAULT '1',
     content bytea NOT NULL DEFAULT '\x7b7d', -- {}
-    compress_info bytea NOT NULL DEFAULT '\x7b7d', -- {}
+    compression bytea NOT NULL DEFAULT '\x7b7d', -- {}
     inline bytea DEFAULT NULL,
     external_blob_id text DEFAULT NULL,
 

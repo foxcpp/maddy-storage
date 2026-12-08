@@ -104,15 +104,15 @@ func (uc *partStager) storeLeafPart(
 		zap.Any("content", partData))
 
 	return []message.NewPart{{
-		ID:         partID,
-		Order:      orderOffset,
-		Path:       path,
-		Content:    partData,
-		InlineBlob: blob.Inline,
-		ExternalID: blob.ExternalID,
-		Info:       blob.Info,
-		Deduped:    blob.Deduped,
-		Created:    blob.Created,
+		ID:          partID,
+		Order:       orderOffset,
+		Path:        path,
+		Content:     partData,
+		InlineBlob:  blob.Inline,
+		ExternalID:  blob.ExternalID,
+		Compression: blob.Info,
+		Deduped:     blob.Deduped,
+		Created:     blob.Created,
 	}}, nil
 }
 
@@ -161,15 +161,15 @@ func (uc *partStager) storeMultipart(
 	}
 
 	parts := []message.NewPart{{
-		ID:         partID,
-		Order:      orderOffset,
-		Path:       path,
-		Content:    partData,
-		InlineBlob: blob.Inline,
-		ExternalID: blob.ExternalID,
-		Info:       blob.Info,
-		Deduped:    blob.Deduped,
-		Created:    blob.Created,
+		ID:          partID,
+		Order:       orderOffset,
+		Path:        path,
+		Content:     partData,
+		InlineBlob:  blob.Inline,
+		ExternalID:  blob.ExternalID,
+		Compression: blob.Info,
+		Deduped:     blob.Deduped,
+		Created:     blob.Created,
 	}}
 
 	partsCount, subparts, err := uc.storeMultipartSubparts(
@@ -331,15 +331,15 @@ func (uc *partStager) storeRFC822InMIME(
 
 	// Outer message. CT: message/rfc822.
 	parts := []message.NewPart{{
-		ID:         partID,
-		Order:      orderOffset,
-		Path:       path,
-		Content:    partData,
-		InlineBlob: blob.Inline,
-		ExternalID: blob.ExternalID,
-		Info:       blob.Info,
-		Deduped:    blob.Deduped,
-		Created:    blob.Created,
+		ID:          partID,
+		Order:       orderOffset,
+		Path:        path,
+		Content:     partData,
+		InlineBlob:  blob.Inline,
+		ExternalID:  blob.ExternalID,
+		Compression: blob.Info,
+		Deduped:     blob.Deduped,
+		Created:     blob.Created,
 	}}
 
 	if mimeutils.IsMultipart(nestedHeader) {
@@ -441,15 +441,15 @@ func (uc *partStager) storeRFC822(
 
 	// Outer message. CT: message/rfc822.
 	parts := []message.NewPart{{
-		ID:         partID,
-		Order:      orderOffset,
-		Path:       path,
-		Content:    partData,
-		InlineBlob: blob.Inline,
-		ExternalID: blob.ExternalID,
-		Info:       blob.Info,
-		Deduped:    blob.Deduped,
-		Created:    blob.Created,
+		ID:          partID,
+		Order:       orderOffset,
+		Path:        path,
+		Content:     partData,
+		InlineBlob:  blob.Inline,
+		ExternalID:  blob.ExternalID,
+		Compression: blob.Info,
+		Deduped:     blob.Deduped,
+		Created:     blob.Created,
 	}}
 
 	// Inner message. CT: whatever.

@@ -137,14 +137,12 @@ type Part struct {
 	Path  Path
 
 	Content        *ContentPartData
-	Inline         []byte
+	Inline         []byte // contents may be compressed, see Compression
 	ExternalBlobID string
-	// Info describes how the stored bytes (Inline, or the external blob) are
+
+	// Compression describes how the stored bytes (Inline, or the external blob) are
 	// encoded. The zero value means they are stored verbatim.
-	//
-	// Unlike Deduped and Created, Info is a property of the stored bytes and is
-	// persisted: a part loaded from the database describes its own encoding.
-	Info compress.Info
+	Compression compress.Info
 
 	// Deduped reports that ExternalBlobID names shared content rather than a
 	// name private to this part. Created reports that the write which produced
@@ -165,7 +163,7 @@ func (p *Part) Copy() *Part {
 		Content:        p.Content,
 		Inline:         p.Inline,
 		ExternalBlobID: p.ExternalBlobID,
-		Info:           p.Info,
+		Compression:    p.Compression,
 		Deduped:        p.Deduped,
 		Created:        p.Created,
 	}
@@ -207,10 +205,11 @@ type NewPart struct {
 	Path  Path
 
 	Content    *ContentPartData
-	InlineBlob []byte
+	InlineBlob []byte // contents may be compressed, see Compression
 	ExternalID string
-	// See Part.Info.
-	Info compress.Info
+
+	// See Part.Compression.
+	Compression compress.Info
 
 	// See Part.Deduped and Part.Created.
 	Deduped bool
@@ -254,7 +253,7 @@ func New(data *NewMsg, additionalMeta metadata.Md) (*Msg, error) {
 			Content:        p.Content,
 			Inline:         p.InlineBlob,
 			ExternalBlobID: p.ExternalID,
-			Info:           p.Info,
+			Compression:    p.Compression,
 			Deduped:        p.Deduped,
 			Created:        p.Created,
 		}

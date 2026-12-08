@@ -13,7 +13,7 @@ type MessageParts struct {
 	Order          int64
 	Path           string
 	Content        []byte
-	CompressInfo   []byte
+	Compression    []byte
 	Inline         *[]byte
 	ExternalBlobID *string
 }

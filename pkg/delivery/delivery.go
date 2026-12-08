@@ -297,7 +297,7 @@ func (d *Delivery) Commit(ctx context.Context) error {
 	originalPart0Blob := slices.Clone(d.msg.Message.Parts[0].InlineBlob)
 	originalPart0External := d.msg.Message.Parts[0].ExternalID
 	originalPart0Deduped := d.msg.Message.Parts[0].Deduped
-	originalPart0Info := d.msg.Message.Parts[0].Info
+	originalPart0Info := d.msg.Message.Parts[0].Compression
 
 	var (
 		failed   []string
@@ -325,7 +325,7 @@ func (d *Delivery) Commit(ctx context.Context) error {
 		msg.Parts[0].InlineBlob = slices.Clone(originalPart0Blob)
 		msg.Parts[0].ExternalID = originalPart0External
 		msg.Parts[0].Deduped = originalPart0Deduped
-		msg.Parts[0].Info = originalPart0Info
+		msg.Parts[0].Compression = originalPart0Info
 
 		if rcpt.additionalPreamble != nil {
 			if err := d.c.msg.PrependPartInline(ctx, msg, msg.Parts[0].Path, rcpt.additionalPreamble); err != nil {

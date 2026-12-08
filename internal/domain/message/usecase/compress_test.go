@@ -194,15 +194,17 @@ func fetchPartBody(t *testing.T, uc Usecase, msg *message.Msg, path message.Path
 	return out.String()
 }
 
-// storedPart returns the octets of a part as they are stored, without decoding,
+// readStoredPart returns the octets of a part as they are stored, without decoding,
 // so a test can prove compression actually happened.
-func storedPart(t *testing.T, blobs *storememory.Store, part *message.Part) string {
+func readStoredPart(t *testing.T, blobs *storememory.Store, part *message.Part) string {
 	t.Helper()
 
-	if part.Inline != nil {
-		return string(part.Inline)
+	result := string(part.Inline)
+	if part.ExternalBlobID != "" {
+		result += readExternalBlob(t, blobs, part.ExternalBlobID)
 	}
-	return readBlob(t, blobs, part.ExternalBlobID)
+
+	return result
 }
 
 // setPartCompressInfo rewrites one message_parts.compress_info row directly,
@@ -212,14 +214,14 @@ func setPartCompressInfo(t *testing.T, ctx context.Context, db sqlcommon.DB, par
 
 	if backendIsPostgres() {
 		_, err := db.Exec(ctx, table.MessageParts.UPDATE().
-			SET(table.MessageParts.CompressInfo.SET(ps.Bytea([]byte(info)))).
+			SET(table.MessageParts.Compression.SET(ps.Bytea([]byte(info)))).
 			WHERE(table.MessageParts.ID.EQ(postgres.UUID(partID))))
 		require.NoError(t, err)
 		return
 	}
 
 	_, err := db.Exec(ctx, sqlitetable.MessageParts.UPDATE().
-		SET(sqlitetable.MessageParts.CompressInfo.SET(j.Blob([]byte(info)))).
+		SET(sqlitetable.MessageParts.Compression.SET(j.Blob([]byte(info)))).
 		WHERE(sqlitetable.MessageParts.ID.EQ(sqlite.ULID(partID))))
 	require.NoError(t, err)
 }
@@ -336,22 +338,22 @@ func TestCompressionRecordsInfo(t *testing.T) {
 
 	root := thePart(t, zstdLoaded, message.EmptyPath())
 	attachment := thePart(t, zstdLoaded, message.Path{2})
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, root.Info,
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, root.Compression,
 		"the multipart root must record the algorithm it was stored with")
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, attachment.Info,
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, attachment.Compression,
 		"the attachment must record the algorithm it was stored with")
 	// Every part of this message has a non-empty body, so every part is stored
 	// compressed.
 	for _, p := range zstdLoaded.Parts {
-		require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, p.Info,
+		require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, p.Compression,
 			"part %v must record the algorithm", p.Path)
 	}
 
 	plainLoaded := storeCompressionFixture(t, plainUC, plainAcct.ID, fx)
 
-	require.Equal(t, compress.Info{}, thePart(t, plainLoaded, message.EmptyPath()).Info,
+	require.Equal(t, compress.Info{}, thePart(t, plainLoaded, message.EmptyPath()).Compression,
 		"with compression disabled the root must record none")
-	require.Equal(t, compress.Info{}, thePart(t, plainLoaded, message.Path{2}).Info,
+	require.Equal(t, compress.Info{}, thePart(t, plainLoaded, message.Path{2}).Compression,
 		"with compression disabled the attachment must record none")
 }
 
@@ -374,7 +376,7 @@ func TestCompressionSkipsEmptyBody(t *testing.T) {
 	stager := &partStager{Usecase: &uc}
 	part, err := stager.storeRawPart(ctx, acct.ID, uuid.NewV7(), memoryBuffer{})
 	require.NoError(t, err)
-	require.Equal(t, compress.Info{}, part.Info, "an empty body must record no algorithm")
+	require.Equal(t, compress.Info{}, part.Compression, "an empty body must record no algorithm")
 	require.NotNil(t, part.InlineBlob, "an empty body is stored as a non-nil empty slice")
 	require.Empty(t, part.InlineBlob)
 
@@ -411,7 +413,7 @@ func TestCompressionSkipsEmptyBody(t *testing.T) {
 	require.Len(t, stager.pending, 1)
 	_, err = stager.pending[0].stage.Publish(ctx)
 	require.NoError(t, err)
-	stored := readBlob(t, blobStore, empty.ExternalID)
+	stored := readExternalBlob(t, blobStore, empty.ExternalID)
 	require.NotEmpty(t, stored, "the codec writes a frame even for an empty body")
 	decoded, err := uc.codec.ReadBytes(empty.Info, []byte(stored))
 	require.NoError(t, err)
@@ -422,7 +424,7 @@ func TestCompressionSkipsEmptyBody(t *testing.T) {
 	fx := compressionFixtureWith(t, nil)
 	msg := storeCompressionFixture(t, uc, acct.ID, fx)
 	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd},
-		thePart(t, msg, message.Path{2}).Info)
+		thePart(t, msg, message.Path{2}).Compression)
 	require.Equal(t, fx.Parts["2"].Full, fetchPartFull(t, uc, msg, message.Path{2}))
 }
 
@@ -459,7 +461,7 @@ func TestCompressionRootRFC822IsRecorded(t *testing.T) {
 	require.False(t, root.Content.IsMIMEPart,
 		"precondition: the root went through the non-MIME rfc822 branch")
 	require.Equal(t, "message/rfc822", root.Content.Type)
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, root.Info,
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, root.Compression,
 		"the root rfc822 part must record the algorithm it was stored with")
 
 	// A wrong Info is a decode failure, not merely a metadata difference: the
@@ -490,7 +492,7 @@ func TestCompressionRawFallback(t *testing.T) {
 	require.Len(t, reloaded.Parts, 1, "the raw fallback stores exactly one part")
 	part := reloaded.Parts[0]
 	require.Equal(t, message.Path{1}, part.Path)
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Info,
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Compression,
 		"the raw part must be compressed like any other part")
 	require.Equal(t, uint32(len(raw)), part.Content.ContentSize,
 		"the raw part reports the uncompressed size")
@@ -514,9 +516,9 @@ func TestCompressionIncompressibleGrowsStorage(t *testing.T) {
 	require.NotEmpty(t, part.ExternalBlobID, "the 64 KiB attachment is stored externally")
 	require.Equal(t, uint32(64<<10), part.Content.ContentSize,
 		"the reported content size is the plaintext size, not the blob size")
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Info)
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Compression)
 
-	stored := readBlob(t, blobs, part.ExternalBlobID)
+	stored := readExternalBlob(t, blobs, part.ExternalBlobID)
 	require.Greater(t, len(stored), int(part.Content.HeaderSize+part.Content.ContentSize),
 		"incompressible content stored compressed must be larger than its plaintext")
 	require.Equal(t, fx.Parts["2"].Full, fetchPartFull(t, uc, reloaded, message.Path{2}))
@@ -534,19 +536,19 @@ func TestDecompressionIgnoresCurrentConfig(t *testing.T) {
 
 	stored := storeCompressionFixture(t, zstdUC, acct.ID, fx)
 	part := thePart(t, stored, message.Path{2})
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Info,
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Compression,
 		"precondition: the part was stored compressed")
 
 	// The stored bytes must differ from the plaintext, or the assertion below
 	// would pass for a use case that never decoded anything.
-	require.NotEqual(t, fx.Parts["2"].Full, storedPart(t, env.blobs, part),
+	require.NotEqual(t, fx.Parts["2"].Full, readStoredPart(t, env.blobs, part),
 		"precondition: the stored octets are compressed, not plaintext")
 	require.Empty(t, part.Inline, "the attachment is stored externally")
 
 	disabledUC := env.usecase(Config{})
 	disabled := reloadMessage(t, disabledUC, stored.ID)
 	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd},
-		thePart(t, disabled, message.Path{2}).Info,
+		thePart(t, disabled, message.Path{2}).Compression,
 		"the stored Info must survive a configuration change")
 	require.Equal(t, fx.Parts["2"].Full, fetchPartFull(t, disabledUC, disabled, message.Path{2}),
 		"a disabled codec must still decode what it reads")
@@ -564,7 +566,7 @@ func TestDecompressionFailureIsAnError(t *testing.T) {
 
 	stored := storeCompressionFixture(t, uc, acct.ID, fx)
 	part := thePart(t, stored, message.Path{2})
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Info)
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Compression)
 
 	// Claim the bytes are LZW while they are zstd frames. The decoder is chosen
 	// by the stored Info alone, so the read must fail.
@@ -590,7 +592,7 @@ func TestDecompressionWithDisabledCodecStillWorks(t *testing.T) {
 
 	stored := storeCompressionFixture(t, lzwUC, acct.ID, fx)
 	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmLZW},
-		thePart(t, stored, message.Path{2}).Info)
+		thePart(t, stored, message.Path{2}).Compression)
 
 	disabledUC := env.usecase(Config{})
 	disabled := reloadMessage(t, disabledUC, stored.ID)
@@ -662,8 +664,8 @@ func TestCompressionSurvivesCopy(t *testing.T) {
 	for path, src := range before {
 		dst, ok := after[path]
 		require.True(t, ok, "the copy is missing part %v", path)
-		require.Equal(t, src.Info, dst.Info, "part %v Info changed by the copy", path)
-		require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, dst.Info,
+		require.Equal(t, src.Compression, dst.Compression, "part %v Info changed by the copy", path)
+		require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, dst.Compression,
 			"part %v must still record the algorithm it was stored with", path)
 	}
 
@@ -708,7 +710,7 @@ func TestDedupSharesCompressedContent(t *testing.T) {
 	// Negative control: the shared blob is a compressed frame, not the plaintext
 	// part. fx.Parts["2"].Full is exactly what the part would store uncompressed,
 	// so this fails if compression silently stopped happening.
-	require.NotEqual(t, fx.Parts["2"].Full, storedPart(t, env.blobs, a),
+	require.NotEqual(t, fx.Parts["2"].Full, readStoredPart(t, env.blobs, a),
 		"the shared blob must be a compressed frame, not the plaintext part")
 }
 
@@ -902,7 +904,7 @@ func TestOpenPartClosesBlobOnDecodeFailure(t *testing.T) {
 	require.NotEmpty(t, part.ExternalBlobID)
 
 	// Corrupt the stored frame so decoding fails after the blob is opened.
-	frame := []byte(readBlob(t, env.blobs, part.ExternalBlobID))
+	frame := []byte(readExternalBlob(t, env.blobs, part.ExternalBlobID))
 	require.Greater(t, len(frame), 8)
 	frame[4] ^= 0xFF
 	frame[5] ^= 0xFF
@@ -948,7 +950,7 @@ func TestOpenPartClosesBlobOnUnknownAlgorithm(t *testing.T) {
 	require.NotEmpty(t, part.ExternalBlobID)
 
 	// Claim an algorithm no build knows, as a future release might.
-	part.Info = compress.Info{Algorithm: compress.Algorithm("brotli")}
+	part.Compression = compress.Info{Algorithm: "brotli"}
 
 	rc, err := uc.openPart(env.ctx, &part)
 	require.Error(t, err, "an unknown algorithm must fail the read up front")

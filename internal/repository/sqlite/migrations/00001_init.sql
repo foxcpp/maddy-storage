@@ -72,16 +72,16 @@ CREATE TABLE imap_folders(
 ) WITHOUT ROWID;
 
 CREATE TABLE messages (
-      id BLOB NOT NULL PRIMARY KEY,
-      date TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      received_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      total_size INTEGER NOT NULL DEFAULT 0,
-      modseq INTEGER NOT NULL,
-      created_at_modseq INTEGER NOT NULL,
-      created_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
-      updated_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
-      meta BLOB NOT NULL DEFAULT x'7b7d', -- {}
-      content BLOB NOT NULL DEFAULT x'7b7d',
+    id BLOB NOT NULL PRIMARY KEY,
+    date TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    received_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    total_size INTEGER NOT NULL DEFAULT 0,
+    modseq INTEGER NOT NULL,
+    created_at_modseq INTEGER NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
+    meta BLOB NOT NULL DEFAULT x'7b7d', -- {}
+    content BLOB NOT NULL DEFAULT x'7b7d',
 
     -- Denormalized copy of the root part envelope, extracted from content.
     -- Searcher queries and sorts reference these columns directly instead of
@@ -187,7 +187,7 @@ CREATE TABLE message_parts (
     order_ INTEGER NOT NULL DEFAULT 0,
     path TEXT NOT NULL DEFAULT '1',
     content BLOB NOT NULL DEFAULT x'7b7d', -- {}
-    compress_info BLOB NOT NULL DEFAULT x'7b7d', -- {}
+    compression BLOB NOT NULL DEFAULT x'7b7d', -- {}
     inline BLOB DEFAULT NULL,
     external_blob_id TEXT DEFAULT NULL,
 

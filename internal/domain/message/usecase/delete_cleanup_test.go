@@ -206,7 +206,7 @@ func TestCleanupClaimRollbackLeavesRecoverableTombstone(t *testing.T) {
 	require.ErrorIs(t, uc.CleanDanglingMessages(ctx), errCleanupClaimRollback)
 	require.Equal(t, []string{id}, l.acquired)
 	require.Equal(t, l.acquired, l.released)
-	require.NotEmpty(t, readBlob(t, blobs, id))
+	require.NotEmpty(t, readExternalBlob(t, blobs, id))
 	orphans, err := container.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{id}, orphans)
@@ -223,7 +223,7 @@ func TestCleanupLockFailureLeavesRecoverableTombstone(t *testing.T) {
 	id := externalPart(t, msg).ExternalBlobID
 	uc.blobLocker = &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 1}
 	require.ErrorIs(t, uc.CleanDanglingMessages(ctx), context.DeadlineExceeded)
-	require.NotEmpty(t, readBlob(t, blobs, id))
+	require.NotEmpty(t, readExternalBlob(t, blobs, id))
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{id}, orphans)
@@ -302,7 +302,7 @@ func TestCleanDeletedKeepsBlobSharedWithSurvivingMessage(t *testing.T) {
 	sharedID := externalPart(t, doomed).ExternalBlobID
 	require.Equal(t, sharedID, externalPart(t, survivor).ExternalBlobID,
 		"precondition: identical attachments must share one blob")
-	content := readBlob(t, env.blobs, sharedID)
+	content := readExternalBlob(t, env.blobs, sharedID)
 
 	inbox, err := uc.repos.Folder().GetByPath(env.ctx, acct.ID, folder.FolderINBOX)
 	require.NoError(t, err)
@@ -319,7 +319,7 @@ func TestCleanDeletedKeepsBlobSharedWithSurvivingMessage(t *testing.T) {
 
 	_, err = env.blobs.Open(env.ctx, sharedID)
 	require.NoError(t, err, "a blob another message still references must survive the sweep")
-	require.Equal(t, content, readBlob(t, env.blobs, sharedID))
+	require.Equal(t, content, readExternalBlob(t, env.blobs, sharedID))
 
 	reloaded := reloadMessage(t, uc, survivor.ID)
 	require.Contains(t, writePartBody(t, uc, reloaded, externalPart(t, reloaded).Path), body,
@@ -359,7 +359,7 @@ func TestCleanDeletedPreservesOtherEntriesUntilTheirRetentionExpires(t *testing.
 	require.NoError(t, err)
 	require.Len(t, freshEntries, 1, "unexpired deletion must stay attached")
 	require.Equal(t, msg.ID, freshEntries[0].MsgID)
-	require.NotEmpty(t, readBlob(t, env.blobs, id))
+	require.NotEmpty(t, readExternalBlob(t, env.blobs, id))
 	retained := reloadMessage(t, uc, msg.ID)
 	require.Contains(t, writePartBody(t, uc, retained, externalPart(t, retained).Path), body,
 		"the retained message's parts must stay intact while an unexpired entry references it")
@@ -368,7 +368,7 @@ func TestCleanDeletedPreservesOtherEntriesUntilTheirRetentionExpires(t *testing.
 	require.NoError(t, err)
 	expireEntry(t, env, otherInbox.ID, msg.ID)
 	require.NoError(t, uc.CleanDeleted(env.ctx, other.ID, otherInbox.ID))
-	require.NotEmpty(t, readBlob(t, env.blobs, id), "unexpired deleted entry still retains the message")
+	require.NotEmpty(t, readExternalBlob(t, env.blobs, id), "unexpired deleted entry still retains the message")
 
 	expireEntry(t, env, fresh.ID, msg.ID)
 	require.NoError(t, uc.CleanDeleted(env.ctx, owner.ID, fresh.ID))

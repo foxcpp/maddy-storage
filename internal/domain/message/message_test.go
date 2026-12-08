@@ -58,18 +58,18 @@ func TestCopy_CarriesDedupFacts(t *testing.T) {
 // it references: the copy shares the stored body, so it must keep its encoding.
 func TestPartCopyPreservesInfo(t *testing.T) {
 	p := Part{
-		ID:      uuid.NewV7(),
-		Order:   1,
-		Path:    Path{1, 2},
-		Content: &ContentPartData{Type: "text/plain", ContentSize: 3},
-		Inline:  []byte("abc"),
-		Info:    compress.Info{Algorithm: compress.AlgorithmZstd},
+		ID:          uuid.NewV7(),
+		Order:       1,
+		Path:        Path{1, 2},
+		Content:     &ContentPartData{Type: "text/plain", ContentSize: 3},
+		Inline:      []byte("abc"),
+		Compression: compress.Info{Algorithm: compress.AlgorithmZstd},
 	}
 
 	cp := p.Copy()
 
 	require.NotEqual(t, p.ID, cp.ID)
-	require.Equal(t, p.Info, cp.Info)
+	require.Equal(t, p.Compression, cp.Compression)
 }
 
 // TestNewCarriesPartInfo pins that compression info supplied for a new part
@@ -78,13 +78,13 @@ func TestNewCarriesPartInfo(t *testing.T) {
 	msg, err := New(&NewMsg{
 		Content: &ContentData{},
 		Parts: []NewPart{{
-			Path:       Path{1},
-			Content:    &ContentPartData{Type: "text/plain", ContentSize: 3},
-			InlineBlob: []byte("abc"),
-			Info:       compress.Info{Algorithm: compress.AlgorithmLZW},
+			Path:        Path{1},
+			Content:     &ContentPartData{Type: "text/plain", ContentSize: 3},
+			InlineBlob:  []byte("abc"),
+			Compression: compress.Info{Algorithm: compress.AlgorithmLZW},
 		}},
 	}, metadata.New())
 	require.NoError(t, err)
 
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmLZW}, msg.Parts[0].Info)
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmLZW}, msg.Parts[0].Compression)
 }

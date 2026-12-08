@@ -116,8 +116,8 @@ func (f *scanFixture) addMsg(uid uint32, stored []byte, info compress.Info, cont
 	f.t.Helper()
 
 	return f.addMsgPart(uid, message.Part{
-		Inline: stored,
-		Info:   info,
+		Inline:      stored,
+		Compression: info,
 	}, contentSize)
 }
 
@@ -138,7 +138,7 @@ func (f *scanFixture) addMsgExternal(uid uint32, frame []byte, info compress.Inf
 
 	msgID := f.addMsgPart(uid, message.Part{
 		ExternalBlobID: blobID,
-		Info:           info,
+		Compression:    info,
 	}, contentSize)
 
 	return msgID, blobID
@@ -320,7 +320,7 @@ func TestScanSearcherMatchesCompressedExternalBlob(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, msg.Parts[0].Inline)
 	require.Equal(t, blobID, msg.Parts[0].ExternalBlobID)
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, msg.Parts[0].Info)
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, msg.Parts[0].Compression)
 
 	require.Equal(t, []uint32{1}, f.searchUIDs(f.s, &searcher.Cond{
 		FolderIDs:  []uuid.UUID{f.uid},

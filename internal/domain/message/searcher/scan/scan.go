@@ -67,7 +67,7 @@ func (s *Searcher) matchMessage(ctx context.Context, ent *searcher.FoundMsg, msg
 			r = io.MultiReader(r, opened)
 		}
 
-		partR, err := s.codec.Read(part.Info, r)
+		partR, err := s.codec.Read(part.Compression, r)
 		if err != nil {
 			if blobR != nil {
 				_ = blobR.Close()

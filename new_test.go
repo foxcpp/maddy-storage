@@ -97,7 +97,7 @@ func TestNewWiresCompression(t *testing.T) {
 	require.Len(t, stored, 1)
 	require.NotEmpty(t, stored[0].Parts)
 	for _, p := range stored[0].Parts {
-		require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, p.Info,
+		require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, p.Compression,
 			"part %v was stored without compression even though Config.Compress selects zstd", p.Path)
 	}
 

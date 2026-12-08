@@ -358,7 +358,7 @@ func TestDedup_FilteringOffDeduplicatesInlinePart(t *testing.T) {
 	firstPart := externalPart(t, first)
 	require.True(t, strings.HasPrefix(firstPart.ExternalBlobID, dedup.NamePrefix),
 		"an inline part must be deduplicated when filtering is off")
-	require.Contains(t, readBlob(t, env.blobs, firstPart.ExternalBlobID), body)
+	require.Contains(t, readExternalBlob(t, env.blobs, firstPart.ExternalBlobID), body)
 	require.Equal(t, firstPart.ExternalBlobID, externalPart(t, second).ExternalBlobID,
 		"two byte-identical inline parts must share one name")
 	require.Equal(t, []string{firstPart.ExternalBlobID}, dedupStoreNames(env.blobs))
@@ -404,7 +404,7 @@ func TestDedup_MinSizeZeroAdmitsSmallExternalPart(t *testing.T) {
 		require.NotContains(t, part.ExternalBlobID, "/",
 			"below the default minimum size the name stays private")
 		require.Empty(t, dedupStoreNames(env.blobs))
-		require.Contains(t, readBlob(t, env.blobs, part.ExternalBlobID), body)
+		require.Contains(t, readExternalBlob(t, env.blobs, part.ExternalBlobID), body)
 	})
 }
 
@@ -449,7 +449,7 @@ func TestDedup_SameAttachmentInTwoAccounts(t *testing.T) {
 		"accounts sharing a blob store must share byte-identical content")
 	require.Equal(t, []string{primaryPart.ExternalBlobID}, dedupStoreNames(env.blobs),
 		"the second account must not publish a second copy")
-	content := readBlob(t, env.blobs, primaryPart.ExternalBlobID)
+	content := readExternalBlob(t, env.blobs, primaryPart.ExternalBlobID)
 
 	// Release the first account's message through the same path deletion uses.
 	deleted, _, _, err := uc.deleteMessagesWithBlobs(env.ctx, []uuid.UUID{primaryMsg.ID})
@@ -459,7 +459,7 @@ func TestDedup_SameAttachmentInTwoAccounts(t *testing.T) {
 	_, err = env.blobs.Open(env.ctx, secondaryPart.ExternalBlobID)
 	require.NoError(t, err,
 		"deleting one account's message must not release a blob another account references")
-	require.Equal(t, content, readBlob(t, env.blobs, secondaryPart.ExternalBlobID))
+	require.Equal(t, content, readExternalBlob(t, env.blobs, secondaryPart.ExternalBlobID))
 
 	reloaded := reloadMessage(t, uc, secondaryMsg.ID)
 	require.Contains(t, writePartBody(t, uc, reloaded, secondaryPart.Path), body,
@@ -528,7 +528,7 @@ func TestDedup_PepperChangeStopsReuse(t *testing.T) {
 	first := createTestMessageWithAttachment(t, before, acct, "a.txt", body)
 	oldID := externalPart(t, first).ExternalBlobID
 	require.True(t, strings.HasPrefix(oldID, dedup.NamePrefix))
-	oldContent := readBlob(t, env.blobs, oldID)
+	oldContent := readExternalBlob(t, env.blobs, oldID)
 
 	cfg := dedup.DefaultConfig(true)
 	cfg.HashPepper = "OTHER-PEPPER"
@@ -541,9 +541,9 @@ func TestDedup_PepperChangeStopsReuse(t *testing.T) {
 	require.NotEqual(t, oldID, newID, "a different pepper must yield a different name")
 	require.ElementsMatch(t, []string{oldID, newID}, dedupStoreNames(env.blobs),
 		"the old blob must survive the pepper change")
-	require.Equal(t, oldContent, readBlob(t, env.blobs, oldID),
+	require.Equal(t, oldContent, readExternalBlob(t, env.blobs, oldID),
 		"the previously stored blob must remain readable under the old name")
-	require.NotEmpty(t, readBlob(t, env.blobs, newID))
+	require.NotEmpty(t, readExternalBlob(t, env.blobs, newID))
 
 	// "Remains readable" is a claim about the message, not just about the store:
 	// the part row must still name the old blob, and the body must come back

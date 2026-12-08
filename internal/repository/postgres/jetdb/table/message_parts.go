@@ -22,7 +22,7 @@ type messagePartsTable struct {
 	Order          postgres.ColumnInteger
 	Path           postgres.ColumnString
 	Content        postgres.ColumnBytea
-	CompressInfo   postgres.ColumnBytea
+	Compression    postgres.ColumnBytea
 	Inline         postgres.ColumnBytea
 	ExternalBlobID postgres.ColumnString
 
@@ -71,12 +71,12 @@ func newMessagePartsTableImpl(schemaName, tableName, alias string) messagePartsT
 		OrderColumn          = postgres.IntegerColumn("order_")
 		PathColumn           = postgres.StringColumn("path")
 		ContentColumn        = postgres.ByteaColumn("content")
-		CompressInfoColumn   = postgres.ByteaColumn("compress_info")
+		CompressionColumn    = postgres.ByteaColumn("compression")
 		InlineColumn         = postgres.ByteaColumn("inline")
 		ExternalBlobIDColumn = postgres.StringColumn("external_blob_id")
-		allColumns           = postgres.ColumnList{IDColumn, MessageIDColumn, OrderColumn, PathColumn, ContentColumn, CompressInfoColumn, InlineColumn, ExternalBlobIDColumn}
-		mutableColumns       = postgres.ColumnList{MessageIDColumn, OrderColumn, PathColumn, ContentColumn, CompressInfoColumn, InlineColumn, ExternalBlobIDColumn}
-		defaultColumns       = postgres.ColumnList{OrderColumn, PathColumn, ContentColumn, CompressInfoColumn}
+		allColumns           = postgres.ColumnList{IDColumn, MessageIDColumn, OrderColumn, PathColumn, ContentColumn, CompressionColumn, InlineColumn, ExternalBlobIDColumn}
+		mutableColumns       = postgres.ColumnList{MessageIDColumn, OrderColumn, PathColumn, ContentColumn, CompressionColumn, InlineColumn, ExternalBlobIDColumn}
+		defaultColumns       = postgres.ColumnList{OrderColumn, PathColumn, ContentColumn, CompressionColumn}
 	)
 
 	return messagePartsTable{
@@ -88,7 +88,7 @@ func newMessagePartsTableImpl(schemaName, tableName, alias string) messagePartsT
 		Order:          OrderColumn,
 		Path:           PathColumn,
 		Content:        ContentColumn,
-		CompressInfo:   CompressInfoColumn,
+		Compression:    CompressionColumn,
 		Inline:         InlineColumn,
 		ExternalBlobID: ExternalBlobIDColumn,
 

@@ -298,7 +298,7 @@ func dedupStoreNames(store *storememory.Store) []string {
 	return names
 }
 
-func readBlob(t *testing.T, store *storememory.Store, id string) string {
+func readExternalBlob(t *testing.T, store *storememory.Store, id string) string {
 	t.Helper()
 
 	r, err := store.Open(context.Background(), id)
@@ -482,7 +482,7 @@ func TestDedup_FailedWriteAfterPublicationLeavesTombstone(t *testing.T) {
 	require.Equal(t, []string{publishedID}, orphans,
 		"the failed write must register the blob as a tombstone")
 
-	before := readBlob(t, blobs, publishedID)
+	before := readExternalBlob(t, blobs, publishedID)
 
 	// A later write of the same content adopts the tombstoned blob instead of
 	// publishing a new one. Created distinguishes the two: on an adoption the
@@ -496,7 +496,7 @@ func TestDedup_FailedWriteAfterPublicationLeavesTombstone(t *testing.T) {
 		"the later write must adopt the tombstoned blob")
 	require.False(t, adoptedPart.Created,
 		"the adopting write must not have published the blob")
-	require.Equal(t, before, readBlob(t, blobs, publishedID))
+	require.Equal(t, before, readExternalBlob(t, blobs, publishedID))
 	require.Equal(t, []string{publishedID}, dedupStoreNames(blobs))
 	require.NoError(t, uc.RemoveDanglingParts(ctx, adopted))
 }
@@ -552,7 +552,7 @@ func TestDedup_AdoptionCancelsTombstone(t *testing.T) {
 
 	// Even with a zero grace period the now-referenced blob must survive.
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
-	require.NotEmpty(t, readBlob(t, blobs, tombstoned),
+	require.NotEmpty(t, readExternalBlob(t, blobs, tombstoned),
 		"the sweep must leave an adopted blob in place")
 }
 
@@ -628,7 +628,7 @@ func TestDedup_SweepLeavesBlobWhenClaimRollsBack(t *testing.T) {
 	require.Error(t, err, "the aborted transaction must be reported")
 
 	// Neither the file nor the row may be gone: the claim was rolled back.
-	require.NotEmpty(t, readBlob(t, blobs, tombstoned),
+	require.NotEmpty(t, readExternalBlob(t, blobs, tombstoned),
 		"a rolled-back claim must not delete the file")
 
 	// Read the row through the unwrapped container.
@@ -712,7 +712,7 @@ func TestDedup_SweepSkipsUnclaimedCandidate(t *testing.T) {
 		return nil, nil
 	}}
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
-	require.NotEmpty(t, readBlob(t, blobs, id))
+	require.NotEmpty(t, readExternalBlob(t, blobs, id))
 	require.Equal(t, []string{id}, l.acquired)
 	require.Equal(t, l.acquired, l.released)
 }
@@ -742,7 +742,7 @@ func TestDedup_SweepRechecksCandidateAfterAdoption(t *testing.T) {
 	}}
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
 	require.True(t, adopted, "candidate must be enumerated before adoption")
-	require.NotEmpty(t, readBlob(t, blobs, id), "a committed reference must prevent unlink")
+	require.NotEmpty(t, readExternalBlob(t, blobs, id), "a committed reference must prevent unlink")
 }
 
 func TestDedup_SweepPreservesRefreshedTombstone(t *testing.T) {
@@ -775,7 +775,7 @@ func TestDedup_SweepPreservesRefreshedTombstone(t *testing.T) {
 	}}
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, time.Hour))
 	require.True(t, transitioned, "the expired candidate must have been selected")
-	require.NotEmpty(t, readBlob(t, blobs, id), "a refreshed tombstone must not be unlinked")
+	require.NotEmpty(t, readExternalBlob(t, blobs, id), "a refreshed tombstone must not be unlinked")
 	fresh, err := container.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{id}, fresh)
@@ -818,7 +818,7 @@ func TestDedup_SweepPositiveSubsecondGrace(t *testing.T) {
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 200*time.Millisecond))
 	_, err := blobs.Open(ctx, ids[0])
 	require.ErrorIs(t, err, blob.ErrNotFound, "the older tombstone must be reclaimed")
-	require.NotEmpty(t, readBlob(t, blobs, ids[1]), "positive grace must protect the cutoff second")
+	require.NotEmpty(t, readExternalBlob(t, blobs, ids[1]), "positive grace must protect the cutoff second")
 }
 
 func TestDedup_SweepReturnsUnlinkCancellation(t *testing.T) {
@@ -842,7 +842,7 @@ func TestDedup_SweepReturnsUnlinkCancellation(t *testing.T) {
 			require.ErrorIs(t, uc.ReclaimOrphanBlobs(ctx, 0), tc.err)
 			require.Equal(t, []string{id}, l.acquired)
 			require.Equal(t, l.acquired, l.released)
-			require.NotEmpty(t, readBlob(t, blobs, id), "failed unlink may leave the file")
+			require.NotEmpty(t, readExternalBlob(t, blobs, id), "failed unlink may leave the file")
 			orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
 			require.NoError(t, err)
 			require.Empty(t, orphans, "claim committed before failed unlink")
@@ -857,7 +857,7 @@ func TestDedup_SweepLockFailurePreservesTombstone(t *testing.T) {
 	id := dedupStoreNames(blobs)[0]
 	uc.blobLocker = &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 1}
 	require.ErrorIs(t, uc.ReclaimOrphanBlobs(ctx, 0), context.DeadlineExceeded)
-	require.NotEmpty(t, readBlob(t, blobs, id))
+	require.NotEmpty(t, readExternalBlob(t, blobs, id))
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{id}, orphans)
@@ -908,14 +908,14 @@ func TestDedup_ReusedBlobSurvivesFailedWrite(t *testing.T) {
 
 	original := createTestMessageWithAttachment(t, uc, acct, "a.txt", body)
 	originalPart := externalPart(t, original)
-	originalContent := readBlob(t, blobs, originalPart.ExternalBlobID)
+	originalContent := readExternalBlob(t, blobs, originalPart.ExternalBlobID)
 
 	// The second write reuses the blob (created=false), then fails on its other
 	// sibling. Losing a blob this write did not publish would break the first
 	// message.
 	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", body))
 
-	require.Equal(t, originalContent, readBlob(t, blobs, originalPart.ExternalBlobID),
+	require.Equal(t, originalContent, readExternalBlob(t, blobs, originalPart.ExternalBlobID),
 		"a blob the failing write only reused must survive")
 
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
@@ -923,7 +923,7 @@ func TestDedup_ReusedBlobSurvivesFailedWrite(t *testing.T) {
 	require.Empty(t, orphans, "a blob another message references is not a tombstone")
 
 	// The original message still reads its attachment.
-	require.Equal(t, originalContent, readBlob(t, blobs, originalPart.ExternalBlobID))
+	require.Equal(t, originalContent, readExternalBlob(t, blobs, originalPart.ExternalBlobID))
 }
 
 func TestDedup_SweepReclaimsExpiredTombstone(t *testing.T) {
@@ -950,7 +950,7 @@ func TestDedup_SweepReclaimsExpiredTombstone(t *testing.T) {
 	// again under the same content-derived name.
 	rewritten := createTestMessageWithAttachment(t, uc, acct, "a.txt", body)
 	require.Equal(t, tombstoned, externalPart(t, rewritten).ExternalBlobID)
-	require.NotEmpty(t, readBlob(t, blobs, tombstoned))
+	require.NotEmpty(t, readExternalBlob(t, blobs, tombstoned))
 }
 
 func TestDedup_SweepLeavesFreshTombstone(t *testing.T) {
@@ -966,7 +966,7 @@ func TestDedup_SweepLeavesFreshTombstone(t *testing.T) {
 
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, time.Hour))
 
-	require.NotEmpty(t, readBlob(t, blobs, tombstoned),
+	require.NotEmpty(t, readExternalBlob(t, blobs, tombstoned),
 		"a tombstone inside the grace period must survive")
 
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
@@ -993,7 +993,7 @@ func TestDedup_LastReferenceReleasesBlob(t *testing.T) {
 	deleted, err := uc.repos.Message().DeleteUnreferencedByIDs(ctx, second.ID)
 	require.NoError(t, err)
 	require.Equal(t, []uuid.UUID{second.ID}, deleted)
-	require.NotEmpty(t, readBlob(t, blobs, deduped),
+	require.NotEmpty(t, readExternalBlob(t, blobs, deduped),
 		"the blob must survive while a reference remains")
 
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)

@@ -50,19 +50,19 @@ func AsDTO(m *message.Msg) (*model.Messages, []model.MessageFlags, []model.Messa
 			return nil, nil, nil, fmt.Errorf("failed to marshal part content data: %w", err)
 		}
 
-		infoJSON, err := json.Marshal(p.Info)
+		infoJSON, err := json.Marshal(p.Compression)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("failed to marshal part compression info: %w", err)
 		}
 
 		parts[i] = model.MessageParts{
-			ID:           p.ID[:],
-			MessageID:    m.ID[:],
-			Order:        int64(p.Order),
-			Path:         p.Path.String(),
-			Content:      partJSON,
-			CompressInfo: infoJSON,
-			Inline:       NilIfNil(p.Inline),
+			ID:          p.ID[:],
+			MessageID:   m.ID[:],
+			Order:       int64(p.Order),
+			Path:        p.Path.String(),
+			Content:     partJSON,
+			Compression: infoJSON,
+			Inline:      NilIfNil(p.Inline),
 		}
 		if p.ExternalBlobID != "" {
 			parts[i].ExternalBlobID = &p.ExternalBlobID
@@ -226,14 +226,14 @@ func AsModel(partial message.PartialMsgMask, dto *model.Messages, flags []model.
 				msg.Parts[i].ExternalBlobID = *p.ExternalBlobID
 			}
 
-			if err := json.Unmarshal(p.Content, &msg.Parts[i].Content); err != nil {
-				return nil, fmt.Errorf("failed to unmarshal part %v content data: %w", partID, err)
+			if len(p.Content) != 0 {
+				if err := json.Unmarshal(p.Content, &msg.Parts[i].Content); err != nil {
+					return nil, fmt.Errorf("failed to unmarshal part %v content data: %w", partID, err)
+				}
 			}
 
-			// The column is NOT NULL DEFAULT '{}', so an empty value should not
-			// occur; the guard keeps a hand-written or pre-migration row loading.
-			if len(p.CompressInfo) != 0 {
-				if err := json.Unmarshal(p.CompressInfo, &msg.Parts[i].Info); err != nil {
+			if len(p.Compression) != 0 {
+				if err := json.Unmarshal(p.Compression, &msg.Parts[i].Compression); err != nil {
 					return nil, fmt.Errorf("failed to unmarshal part %v compression info: %w", partID, err)
 				}
 			}

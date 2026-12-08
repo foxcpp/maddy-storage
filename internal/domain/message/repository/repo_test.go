@@ -174,7 +174,7 @@ func requireSameMsg(t *testing.T, want message.Msg, got *message.Msg) {
 		require.Equal(t, wp.Path, gp.Path)
 		require.Equal(t, wp.Inline, gp.Inline)
 		require.Equal(t, wp.ExternalBlobID, gp.ExternalBlobID)
-		require.Equal(t, wp.Info, gp.Info)
+		require.Equal(t, wp.Compression, gp.Compression)
 		require.Equal(t, wp.Content, gp.Content)
 	}
 }

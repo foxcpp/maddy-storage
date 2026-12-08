@@ -39,6 +39,10 @@ type Info struct {
 	Algorithm Algorithm `json:"algorithm,omitempty"`
 }
 
+func (i Info) IsNoop() bool {
+	return i.Algorithm == AlgorithmNone
+}
+
 // Config controls the codec.
 //
 // The zero value stores bodies verbatim. ZstdDicts decode previously encoded
@@ -56,9 +60,9 @@ type Codec struct {
 	cfg  Config
 	info Info
 
-	encoders chan *zstd.Encoder
-	decoders chan *zstd.Decoder
-	decOpts  []zstd.DOption
+	zstdEncoders chan *zstd.Encoder
+	zstdDecoders chan *zstd.Decoder
+	zstdDecOpts  []zstd.DOption
 }
 
 // New validates cfg and builds the codec pools.
@@ -80,32 +84,32 @@ func New(cfg Config) (*Codec, error) {
 	// Built for every algorithm: it validates the dictionaries, decodes bodies
 	// written by a previous configuration, and is what lets a disabled codec
 	// still read compressed parts.
-	c.decOpts = []zstd.DOption{
+	c.zstdDecOpts = []zstd.DOption{
 		zstd.WithDecoderConcurrency(1),
 		zstd.WithDecoderDicts(cfg.ZstdDicts...),
 	}
-	c.decoders = make(chan *zstd.Decoder, poolSize())
-	for i := 0; i < cap(c.decoders); i++ {
-		dec, err := zstd.NewReader(nil, c.decOpts...)
+	c.zstdDecoders = make(chan *zstd.Decoder, poolSize())
+	for i := 0; i < cap(c.zstdDecoders); i++ {
+		dec, err := zstd.NewReader(nil, c.zstdDecOpts...)
 		if err != nil {
 			return nil, fmt.Errorf("compress: init zstd decoder: %w", err)
 		}
 
-		c.decoders <- dec
+		c.zstdDecoders <- dec
 	}
 
 	if cfg.Algorithm != AlgorithmZstd {
 		return c, nil
 	}
 
-	c.encoders = make(chan *zstd.Encoder, poolSize())
-	for i := 0; i < cap(c.encoders); i++ {
+	c.zstdEncoders = make(chan *zstd.Encoder, poolSize())
+	for i := 0; i < cap(c.zstdEncoders); i++ {
 		enc, err := zstd.NewWriter(nil, c.encoderOpts()...)
 		if err != nil {
 			return nil, fmt.Errorf("compress: init zstd encoder: %w", err)
 		}
 
-		c.encoders <- enc
+		c.zstdEncoders <- enc
 	}
 
 	return c, nil
@@ -131,6 +135,10 @@ func (c *Codec) encoderOpts() []zstd.EOption {
 // Info returns what a body written by this codec records.
 func (c *Codec) Info() Info {
 	return c.info
+}
+
+func (c *Codec) IsNoop() bool {
+	return c.info.Algorithm == AlgorithmNone
 }
 
 // Write returns a writer that encodes the body written to it into w. Closing
@@ -234,7 +242,7 @@ func (c *Codec) ReadBytes(info Info, src []byte) ([]byte, error) {
 // a burst of writers must not block behind the pool.
 func (c *Codec) takeEncoder() (*zstd.Encoder, error) {
 	select {
-	case enc := <-c.encoders:
+	case enc := <-c.zstdEncoders:
 		return enc, nil
 	default:
 		// Same options as the pool, so a fresh encoder behaves identically.
@@ -251,17 +259,17 @@ func (c *Codec) takeEncoder() (*zstd.Encoder, error) {
 // putEncoder returns an encoder to the pool, dropping it when the pool is full.
 func (c *Codec) putEncoder(enc *zstd.Encoder) {
 	select {
-	case c.encoders <- enc:
+	case c.zstdEncoders <- enc:
 	default:
 	}
 }
 
 func (c *Codec) takeDecoder() (*zstd.Decoder, error) {
 	select {
-	case dec := <-c.decoders:
+	case dec := <-c.zstdDecoders:
 		return dec, nil
 	default:
-		dec, err := zstd.NewReader(nil, c.decOpts...)
+		dec, err := zstd.NewReader(nil, c.zstdDecOpts...)
 		if err != nil {
 			return nil, fmt.Errorf("compress: create zstd decoder: %w", err)
 		}
@@ -273,7 +281,7 @@ func (c *Codec) takeDecoder() (*zstd.Decoder, error) {
 // putDecoder returns a decoder to the pool, dropping it when the pool is full.
 func (c *Codec) putDecoder(dec *zstd.Decoder) {
 	select {
-	case c.decoders <- dec:
+	case c.zstdDecoders <- dec:
 	default:
 	}
 }

@@ -422,14 +422,14 @@ func (uc *partStager) storeRawPart(
 	}
 
 	return &message.NewPart{
-		ID:         msgID,
-		Path:       message.Path{1},
-		Content:    &message.ContentPartData{ContentSize: uint32(blob.Size)},
-		InlineBlob: blob.Inline,
-		ExternalID: blob.ExternalID,
-		Info:       blob.Info,
-		Deduped:    blob.Deduped,
-		Created:    blob.Created,
+		ID:          msgID,
+		Path:        message.Path{1},
+		Content:     &message.ContentPartData{ContentSize: uint32(blob.Size)},
+		InlineBlob:  blob.Inline,
+		ExternalID:  blob.ExternalID,
+		Compression: blob.Info,
+		Deduped:     blob.Deduped,
+		Created:     blob.Created,
 	}, nil
 }
 

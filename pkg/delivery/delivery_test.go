@@ -997,7 +997,7 @@ func TestDeliveryAdditionalPremableCompressed(t *testing.T) {
 	storedRoot := d.msg.Message.Parts[0]
 	require.Empty(t, storedRoot.ExternalID,
 		"testMessageNoCT is below InlineMaxPartSize, so its single part stays inline")
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, storedRoot.Info,
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, storedRoot.Compression,
 		"precondition: part 0 is stored compressed")
 	// The preamble is one header line on top of the original header. If the
 	// per-recipient Content copy is dropped, every recipient's accounting grows
