@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"io"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
@@ -147,6 +151,25 @@ func (e *compressEnv) newAccount(name string) *account.Account {
 	acct, err := e.accounts.Create(e.ctx, name)
 	require.NoError(e.t, err)
 	return acct
+}
+
+// newUsecaseWithBlobStore builds a use case over the env's repositories but a
+// substituted blob store, so a test can observe the readers it hands out.
+func newUsecaseWithBlobStore(t *testing.T, env *compressEnv, cfg Config, store blob.Store) Usecase {
+	t.Helper()
+
+	uc, err := New(cfg, env.container, env.searcher, store, env.temp, env.locker)
+	require.NoError(t, err)
+	return uc
+}
+
+// algName renders an Algorithm for a subtest name; the empty AlgorithmNone has
+// no printable form.
+func algName(a compress.Algorithm) string {
+	if a == compress.AlgorithmNone {
+		return "none"
+	}
+	return string(a)
 }
 
 // fetchPartFull renders a part the way a client reads it back, header and body.
@@ -763,4 +786,179 @@ func TestCancelledCompressionLeavesNothing(t *testing.T) {
 	// And no blob escaped: a cancelled external write must abort, not publish.
 	require.Equal(t, blobsBefore, env.blobs.Len(), "a cancelled write must leave no blob behind")
 	require.Equal(t, tempBefore, env.temp.Len(), "a cancelled write must leave no temp blob behind")
+}
+
+// closeTrackingStore remembers every reader handed out by Open so a test can
+// assert the read path releases it. storememory.Open returns an io.NopCloser,
+// so nothing is released by Close there; a real store backs it with a
+// descriptor, and the regression this guards against leaks exactly that.
+type closeTrackingStore struct {
+	*storememory.Store
+
+	mu      sync.Mutex
+	readers []*closeTrackingReader
+}
+
+func (s *closeTrackingStore) Open(ctx context.Context, path string) (io.ReadCloser, error) {
+	r, err := s.Store.Open(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+
+	tr := &closeTrackingReader{ReadCloser: r}
+
+	s.mu.Lock()
+	s.readers = append(s.readers, tr)
+	s.mu.Unlock()
+
+	return tr, nil
+}
+
+func (s *closeTrackingStore) opened() []*closeTrackingReader {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.readers)
+}
+
+type closeTrackingReader struct {
+	io.ReadCloser
+
+	mu     sync.Mutex
+	closed int
+}
+
+func (r *closeTrackingReader) Close() error {
+	r.mu.Lock()
+	r.closed++
+	r.mu.Unlock()
+
+	return r.ReadCloser.Close()
+}
+
+func (r *closeTrackingReader) closeCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.closed
+}
+
+// TestOpenPartClosesExternalBlob pins the read path's only resource release:
+// fetching an externally stored part must close the reader the blob store
+// handed out, on the success path and on the decode-failure path alike.
+// Dropping either Close leaks one descriptor per FETCH on the production-hot
+// path, and every other assertion in this file still passes.
+func TestOpenPartClosesExternalBlob(t *testing.T) {
+	for _, alg := range []compress.Algorithm{compress.AlgorithmNone, compress.AlgorithmZstd, compress.AlgorithmLZW} {
+		t.Run(algName(alg), func(t *testing.T) {
+			env := newCompressEnv(t)
+			store := &closeTrackingStore{Store: env.blobs}
+			uc := newUsecaseWithBlobStore(t, env, Config{
+				Compress: compress.Config{Algorithm: alg},
+			}, store)
+			acct := env.newAccount("openpart_close_" + algName(alg))
+
+			// Larger than the inline threshold so the part is stored externally.
+			raw := "From: a@b\r\nSubject: s\r\n\r\n" + strings.Repeat("body line for close test\r\n", 1000)
+			msg, err := createTestMessageRaw(t, uc, acct, raw)
+			require.NoError(t, err)
+
+			reloaded := reloadMessage(t, uc, msg.ID)
+			part := reloaded.Parts[0]
+			require.NotEmpty(t, part.ExternalBlobID, "the part must be external for this test to mean anything")
+
+			rc, err := uc.openPart(env.ctx, &part)
+			require.NoError(t, err)
+			_, err = io.Copy(io.Discard, rc)
+			require.NoError(t, err)
+			require.NoError(t, rc.Close())
+
+			opened := store.opened()
+			require.NotEmpty(t, opened, "the fetch must open the external blob")
+			for i, r := range opened {
+				require.Equal(t, 1, r.closeCount(), "open #%d of the external blob was not closed exactly once", i)
+			}
+		})
+	}
+}
+
+// TestOpenPartClosesBlobOnDecodeFailure covers the error arm: a part whose
+// stored bytes are not what its Info claims must fail the read AND still
+// release the blob reader.
+func TestOpenPartClosesBlobOnDecodeFailure(t *testing.T) {
+	env := newCompressEnv(t)
+	store := &closeTrackingStore{Store: env.blobs}
+	uc := newUsecaseWithBlobStore(t, env, Config{
+		Compress: compress.Config{Algorithm: compress.AlgorithmZstd},
+	}, store)
+	acct := env.newAccount("openpart_close_fail")
+
+	raw := "From: a@b\r\nSubject: s\r\n\r\n" + strings.Repeat("corrupt me\r\n", 1000)
+	msg, err := createTestMessageRaw(t, uc, acct, raw)
+	require.NoError(t, err)
+
+	reloaded := reloadMessage(t, uc, msg.ID)
+	part := reloaded.Parts[0]
+	require.NotEmpty(t, part.ExternalBlobID)
+
+	// Corrupt the stored frame so decoding fails after the blob is opened.
+	frame := []byte(readBlob(t, env.blobs, part.ExternalBlobID))
+	require.Greater(t, len(frame), 8)
+	frame[4] ^= 0xFF
+	frame[5] ^= 0xFF
+	env.blobs.Blobs[part.ExternalBlobID].Reset()
+	_, _ = env.blobs.Blobs[part.ExternalBlobID].Write(frame)
+
+	rc, err := uc.openPart(env.ctx, &part)
+	if err != nil {
+		require.Nil(t, rc)
+	} else {
+		// The decoder may only fail once it is read.
+		_, readErr := io.Copy(io.Discard, rc)
+		require.Error(t, readErr, "corrupt data must not read as plaintext")
+		require.NoError(t, rc.Close())
+	}
+
+	opened := store.opened()
+	require.NotEmpty(t, opened, "the fetch must have opened the external blob")
+	for i, r := range opened {
+		require.Equal(t, 1, r.closeCount(),
+			"open #%d of the external blob was not closed on the failure path", i)
+	}
+}
+
+// TestOpenPartClosesBlobOnUnknownAlgorithm covers the arm that a corrupted
+// frame does not reach: codec.Read fails up front only for an algorithm this
+// build does not know, which is what a newer daemon's data looks like to an
+// older one. The blob reader must be released before returning.
+func TestOpenPartClosesBlobOnUnknownAlgorithm(t *testing.T) {
+	env := newCompressEnv(t)
+	store := &closeTrackingStore{Store: env.blobs}
+	uc := newUsecaseWithBlobStore(t, env, Config{
+		Compress: compress.Config{Algorithm: compress.AlgorithmZstd},
+	}, store)
+	acct := env.newAccount("openpart_unknown_alg")
+
+	raw := "From: a@b\r\nSubject: s\r\n\r\n" + strings.Repeat("body\r\n", 2000)
+	msg, err := createTestMessageRaw(t, uc, acct, raw)
+	require.NoError(t, err)
+
+	reloaded := reloadMessage(t, uc, msg.ID)
+	part := reloaded.Parts[0]
+	require.NotEmpty(t, part.ExternalBlobID)
+
+	// Claim an algorithm no build knows, as a future release might.
+	part.Info = compress.Info{Algorithm: compress.Algorithm("brotli")}
+
+	rc, err := uc.openPart(env.ctx, &part)
+	require.Error(t, err, "an unknown algorithm must fail the read up front")
+	require.Nil(t, rc)
+	require.Contains(t, err.Error(), "brotli")
+
+	opened := store.opened()
+	require.NotEmpty(t, opened, "the fetch must have opened the external blob")
+	for i, r := range opened {
+		require.Equal(t, 1, r.closeCount(),
+			"open #%d of the external blob was not closed on the unknown-algorithm path", i)
+	}
 }
