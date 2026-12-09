@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"runtime/trace"
 	"uuid"
 
@@ -79,20 +78,4 @@ func (uc *Usecase) Fetch(
 	}
 
 	return fetched, nil
-}
-
-func (uc *Usecase) PartSize(
-	ctx context.Context,
-	msg *message.Msg, path message.Path,
-	opts WriteOptions,
-) (uint32, error) {
-	return uc.renderer.PartSize(ctx, msg, path, opts)
-}
-
-func (uc *Usecase) WritePart(
-	ctx context.Context,
-	msg *message.Msg, path message.Path, to io.Writer,
-	opts WriteOptions,
-) error {
-	return uc.renderer.WritePart(ctx, msg, path, to, opts)
 }

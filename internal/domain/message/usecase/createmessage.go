@@ -8,7 +8,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/emersion/go-message/textproto"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
@@ -51,41 +50,6 @@ func (uc *Usecase) CreateMessage(
 			zap.Stringer("message_id", newMsg.Message.ID), zap.Stringer("account_id", accountID), zap.Error(err))
 	}
 	return createData, nil
-}
-
-// PrepareMessage saves parts without saving the message or initializing ModSeq.
-// The caller must release the guard after committing the message, or call
-// RemoveDanglingParts on failure. accountID generates temporary identifiers;
-// the resulting parts can be saved for multiple accounts.
-func (uc *Usecase) PrepareMessage(
-	ctx context.Context,
-	accountID uuid.UUID,
-	date time.Time, flags []string,
-	size int64, mime io.Reader,
-) (*PreparedMessage, error) {
-	return uc.stager.PrepareMessage(ctx, accountID, date, flags, size, mime)
-}
-
-func (uc *Usecase) PrepareMessageBodyBuffered(
-	ctx context.Context,
-	accountID uuid.UUID,
-	date time.Time, flags []string,
-	header textproto.Header, buffer Buffer,
-) (*PreparedMessage, error) {
-	return uc.stager.PrepareMessageBodyBuffered(ctx, accountID, date, flags, header, buffer)
-}
-
-func (uc *Usecase) PrepareMessageBuffered(
-	ctx context.Context,
-	accountID uuid.UUID,
-	date time.Time, flags []string,
-	buffer Buffer,
-) (*PreparedMessage, error) {
-	return uc.stager.PrepareMessageBuffered(ctx, accountID, date, flags, buffer)
-}
-
-func (uc *Usecase) RemoveDanglingParts(ctx context.Context, prepared *PreparedMessage) (err error) {
-	return uc.stager.RemoveDanglingParts(ctx, prepared)
 }
 
 func (uc *Usecase) AddMessageToFolder(

@@ -18,9 +18,6 @@ import (
 )
 
 const (
-	defaultInlineMaxPartSize     = 8192            // 8 KiB
-	defaultMemoryBufferMaxSize   = 1 * 1024 * 1024 // 1 MiB
-	defaultMaxPartNesting        = 10
 	defaultDeletedEntryRetention = time.Hour
 )
 
@@ -50,7 +47,8 @@ type Config struct {
 }
 
 // bodyConfig projects the part-staging limits into the body service. It is
-// idempotent because New already applied the defaults to the receiver.
+// idempotent because body.Config.withDefaults is: unset limits keep their
+// package defaults, so projecting an already defaulted configuration is safe.
 func (c Config) bodyConfig() body.Config {
 	return body.Config{
 		InlineMaxPartSize:   c.InlineMaxPartSize,
@@ -85,13 +83,6 @@ type Usecase struct {
 	repos    repoProvider
 	searcher searcher.Searcher
 
-	// blobStore, tempStore and blobLocker are the dependencies New builds the
-	// body services from. No production code reads them directly anymore; the
-	// test helpers that rewire the services do.
-	blobStore  blob.Store
-	tempStore  blob.Store
-	blobLocker locker.Locker
-
 	flagOps  *flags.Flags
 	renderer *body.Renderer
 	stager   *body.Stager
@@ -102,45 +93,33 @@ func New(
 	cfg Config,
 	repos repoProvider,
 	searcher searcher.Searcher,
-	blobStore blob.Store,
-	tempStore blob.Store,
-	blobLocker locker.Locker,
+	parts blob.Store,
+	temp blob.Store,
+	locks locker.Locker,
 ) (Usecase, error) {
 	codec, err := compress.New(cfg.Compress)
 	if err != nil {
 		return Usecase{}, fmt.Errorf("init part codec: %w", err)
 	}
 
-	dedupStore, err := dedup.New(cfg.Deduplicate, blobStore, tempStore)
+	dedupSvc, err := dedup.New(cfg.Deduplicate, parts, temp)
 	if err != nil {
 		return Usecase{}, err
 	}
 
 	uc := Usecase{
-		cfg:        cfg,
-		repos:      repos,
-		searcher:   searcher,
-		blobStore:  blobStore,
-		tempStore:  tempStore,
-		blobLocker: blobLocker,
-	}
-	if uc.cfg.InlineMaxPartSize == 0 {
-		uc.cfg.InlineMaxPartSize = defaultInlineMaxPartSize
-	}
-	if uc.cfg.MemoryBufferMaxSize == 0 {
-		uc.cfg.MemoryBufferMaxSize = defaultMemoryBufferMaxSize
-	}
-	if uc.cfg.MaxPartNesting == 0 {
-		uc.cfg.MaxPartNesting = defaultMaxPartNesting
+		cfg:      cfg,
+		repos:    repos,
+		searcher: searcher,
 	}
 	if uc.cfg.DeletedEntryRetention == 0 {
 		uc.cfg.DeletedEntryRetention = defaultDeletedEntryRetention
 	}
 
 	uc.flagOps = flags.New(repos)
-	uc.renderer = body.NewRenderer(blobStore, codec)
-	uc.gc = body.NewBlobGC(blobStore, blobLocker, repos)
-	uc.stager = body.NewStager(uc.cfg.bodyConfig(), blobStore, tempStore, blobLocker, codec, dedupStore, uc.gc)
+	uc.renderer = body.NewRenderer(parts, codec)
+	uc.gc = body.NewBlobGC(parts, locks, repos)
+	uc.stager = body.NewStager(cfg.bodyConfig(), parts, temp, locks, codec, dedupSvc, uc.gc)
 	return uc, nil
 }
 

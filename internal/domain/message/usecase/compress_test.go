@@ -412,10 +412,10 @@ func TestCompressionRawFallback(t *testing.T) {
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
 	// No headers at all, so parsing fails, and larger than the inline threshold
-	// so the fallback stores it externally. The embedded blank line makes the
-	// raw part fetchable as header+body.
+	// (8 KiB by default) so the fallback stores it externally. The embedded
+	// blank line makes the raw part fetchable as header+body.
 	raw := "garbage without headers\r\n\r\n" + strings.Repeat("g", 20000)
-	require.Greater(t, len(raw), defaultInlineMaxPartSize)
+	require.Greater(t, len(raw), 8<<10, "the raw part must be too large to stay inline")
 
 	msg, err := uc.bufferStoreMessage(ctx, acct.ID, 0, time.Now(), nil,
 		int64(len(raw)), strings.NewReader(raw))

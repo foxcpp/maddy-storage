@@ -30,32 +30,34 @@ import (
 )
 
 // initDedupTestUsecase is initMessageTestUsecase with deduplication enabled. It
-// hands back both blob stores so a test can inspect what was published.
+// hands back both blob stores and the locker so a test can inspect what was
+// published and rebuild the services over explicit dependencies.
 //
 // The stores are separate instances on purpose: storememory deliberately does not
 // implement blob.RenameStore, so these tests exercise the copy publication
 // strategy.
-func initDedupTestUsecase(t *testing.T, cfg dedup.Config) (Usecase, *storememory.Store, *storememory.Store, *account.Account) {
+func initDedupTestUsecase(t *testing.T, cfg dedup.Config) (Usecase, *storememory.Store, *storememory.Store, *account.Account, *lockmemory.Locker) {
 	t.Helper()
 
-	uc, blobStore, tempStore, acct, _ := initDedupTestUsecaseRepos(t, cfg)
-	return uc, blobStore, tempStore, acct
+	uc, blobStore, tempStore, acct, _, _, locks := initDedupTestUsecaseDB(t, cfg)
+	return uc, blobStore, tempStore, acct, locks
 }
 
 // initDedupTestUsecaseRepos is initDedupTestUsecase plus the repository
 // container, which a test needs to interpose on the sweep's transaction.
-func initDedupTestUsecaseRepos(t *testing.T, cfg dedup.Config) (Usecase, *storememory.Store, *storememory.Store, *account.Account, repos.Container) {
+func initDedupTestUsecaseRepos(t *testing.T, cfg dedup.Config) (Usecase, *storememory.Store, *storememory.Store, *account.Account, repos.Container, *lockmemory.Locker) {
 	t.Helper()
-	uc, blobs, temp, acct, container, _ := initDedupTestUsecaseDB(t, cfg)
-	return uc, blobs, temp, acct, container
+	uc, blobs, temp, acct, container, _, locks := initDedupTestUsecaseDB(t, cfg)
+	return uc, blobs, temp, acct, container, locks
 }
 
-func initDedupTestUsecaseDB(t *testing.T, cfg dedup.Config) (Usecase, *storememory.Store, *storememory.Store, *account.Account, repos.Container, sqlcommon.DB) {
+func initDedupTestUsecaseDB(t *testing.T, cfg dedup.Config) (Usecase, *storememory.Store, *storememory.Store, *account.Account, repos.Container, sqlcommon.DB, *lockmemory.Locker) {
 	t.Helper()
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	blobStore := storememory.New()
 	tempStore := storememory.New()
+	locks := lockmemory.New()
 	db, container := testrepos.New(t)
 
 	acctUC := accountusecase.NewAccount(accountusecase.Cfg{}, container, accountusecase.StubAuth{})
@@ -67,10 +69,10 @@ func initDedupTestUsecaseDB(t *testing.T, cfg dedup.Config) (Usecase, *storememo
 		container,
 		newSearcher(db),
 		blobStore, tempStore,
-		lockmemory.New(),
+		locks,
 	)
 	require.NoError(t, err)
-	return uc, blobStore, tempStore, acct, container, db
+	return uc, blobStore, tempStore, acct, container, db, locks
 }
 
 // externalPart returns the single part of msg that was stored in the blob store.
@@ -153,9 +155,9 @@ func multipartAttachments(bodies ...string) string {
 }
 
 func TestDedup_MultipartLocksAcquireSortedBeforePublish(t *testing.T) {
-	uc, blobs, temp, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.swapBodyDeps(t, nil, nil, l, nil)
+	uc.swapBodyDeps(t, blobs, temp, l, nil)
 	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000), strings.Repeat("c", 20000))
 	_, err := createTestMessageRaw(t, uc, acct, raw)
 	require.NoError(t, err)
@@ -169,9 +171,9 @@ func TestDedup_MultipartLocksAcquireSortedBeforePublish(t *testing.T) {
 }
 
 func TestDedup_DuplicateMultipartNameAcquiresOneLock(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.swapBodyDeps(t, nil, nil, l, nil)
+	uc.swapBodyDeps(t, blobs, temp, l, nil)
 	body := strings.Repeat("x", 20000)
 	_, err := createTestMessageRaw(t, uc, acct, multipartAttachments(body, body))
 	require.NoError(t, err)
@@ -181,9 +183,9 @@ func TestDedup_DuplicateMultipartNameAcquiresOneLock(t *testing.T) {
 }
 
 func TestDedup_PreparedReleaseIsIdempotent(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.swapBodyDeps(t, nil, nil, l, nil)
+	uc.swapBodyDeps(t, blobs, temp, l, nil)
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	raw := attachmentMessageRaw("a.txt", strings.Repeat("a", 20000))
 	prepared, err := uc.PrepareMessage(ctx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
@@ -194,9 +196,9 @@ func TestDedup_PreparedReleaseIsIdempotent(t *testing.T) {
 }
 
 func TestDedup_LockTimeoutDiscardsStagesAndReleasesReverse(t *testing.T) {
-	uc, blobs, temp, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 3}
-	uc.swapBodyDeps(t, nil, nil, l, nil)
+	uc.swapBodyDeps(t, blobs, temp, l, nil)
 	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000), strings.Repeat("c", 20000))
 	_, err := createTestMessageRaw(t, uc, acct, raw)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -235,9 +237,9 @@ func (s failingPublishStage) Publish(ctx context.Context) (bool, error) {
 }
 
 func TestDedup_PublishFailureCleansPublishedAndStagedParts(t *testing.T) {
-	uc, blobs, temp, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.swapBodyDeps(t, nil, nil, l, func(svc dedup.Service) dedup.Service {
+	uc.swapBodyDeps(t, blobs, temp, l, func(svc dedup.Service) dedup.Service {
 		return &failingPublishService{Service: svc}
 	})
 	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000))
@@ -402,7 +404,7 @@ func failAfterPublication(t *testing.T, uc Usecase, acct *account.Account, raw s
 }
 
 func TestDedup_IdenticalAttachmentsShareOneBlob(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	body := strings.Repeat("a", 20000)
 
 	first := createTestMessageWithAttachment(t, uc, acct, "a.txt", body)
@@ -420,7 +422,7 @@ func TestDedup_IdenticalAttachmentsShareOneBlob(t *testing.T) {
 }
 
 func TestDedup_NonAttachmentIsNotDeduplicated(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 
 	body := strings.Repeat("b", 20000)
 	raw := "From: a@example.com\r\n" +
@@ -443,7 +445,7 @@ func TestDedup_NonAttachmentIsNotDeduplicated(t *testing.T) {
 }
 
 func TestDedup_FailedWriteAfterPublicationLeavesTombstone(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
@@ -483,7 +485,7 @@ func TestDedup_FailedWriteAfterPublicationLeavesTombstone(t *testing.T) {
 // the write that actually publishes the blob reports Created=true. Without this
 // the adoption assertion above could pass for a writer that always says false.
 func TestDedup_FirstWriterCreatedFlag(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
@@ -504,7 +506,7 @@ func TestDedup_FirstWriterCreatedFlag(t *testing.T) {
 // content, and the sweep must then leave both the file and the row alone. It
 // fails if the adoption does not raise copies back above zero.
 func TestDedup_AdoptionCancelsTombstone(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
@@ -537,7 +539,7 @@ func TestDedup_AdoptionCancelsTombstone(t *testing.T) {
 // TestDedup_AdoptedBlobSurvivesFailureBeforeOwnerCommits verifies a second
 // writer cannot adopt until the owner commits and releases its guard.
 func TestDedup_AdoptedBlobSurvivesFailureBeforeOwnerCommits(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
@@ -586,7 +588,7 @@ func TestDedup_AdoptedBlobSurvivesFailureBeforeOwnerCommits(t *testing.T) {
 // fails, nothing may be unlinked, because the rolled-back rows would otherwise
 // point at missing files.
 func TestDedup_SweepLeavesBlobWhenClaimRollsBack(t *testing.T) {
-	uc, blobs, _, acct, container := initDedupTestUsecaseRepos(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, container, _ := initDedupTestUsecaseRepos(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
@@ -597,11 +599,10 @@ func TestDedup_SweepLeavesBlobWhenClaimRollsBack(t *testing.T) {
 	require.Len(t, published, 1)
 	tombstoned := published[0]
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.blobLocker = l
 
 	// Perform the claim, then fail the callback so the transaction rolls back.
 	uc.repos = rollbackAfterClaim{Container: container}
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
+	uc.swapBodyDeps(t, blobs, temp, l, nil)
 
 	err := uc.ReclaimOrphanBlobs(ctx, 0)
 	require.Error(t, err, "the aborted transaction must be reported")
@@ -612,7 +613,7 @@ func TestDedup_SweepLeavesBlobWhenClaimRollsBack(t *testing.T) {
 
 	// Read the row through the unwrapped container.
 	uc.repos = container
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
+	uc.swapBodyDeps(t, blobs, temp, l, nil)
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{tombstoned}, orphans,
@@ -662,7 +663,7 @@ type sweepProbeBlob struct {
 func (s sweepProbeBlob) Delete(ctx context.Context, id string) error { return s.delete(ctx, id) }
 
 func TestDedup_SweepLocksCandidateThroughUnlink(t *testing.T) {
-	uc, blobs, _, acct, container := initDedupTestUsecaseRepos(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, container, _ := initDedupTestUsecaseRepos(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("a", 20000)))
 	id := dedupStoreNames(blobs)[0]
@@ -686,7 +687,7 @@ func TestDedup_SweepLocksCandidateThroughUnlink(t *testing.T) {
 }
 
 func TestDedup_SweepSkipsUnclaimedCandidate(t *testing.T) {
-	uc, blobs, _, acct, container := initDedupTestUsecaseRepos(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, container, _ := initDedupTestUsecaseRepos(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("a", 20000)))
 	id := dedupStoreNames(blobs)[0]
@@ -712,14 +713,14 @@ func (l beforeSweepLock) Lock(ctx context.Context, name string) (func() error, e
 }
 
 func TestDedup_SweepRechecksCandidateAfterAdoption(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, locks := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", body))
 	id := dedupStoreNames(blobs)[0]
 	writer := uc
 	adopted := false
-	uc.swapBodyDeps(t, nil, nil, beforeSweepLock{Locker: writer.blobLocker, before: func() {
+	uc.swapBodyDeps(t, blobs, temp, beforeSweepLock{Locker: locks, before: func() {
 		msg := createTestMessageWithAttachment(t, writer, acct, "a.txt", body)
 		require.Equal(t, id, externalPart(t, msg).ExternalBlobID)
 		adopted = true
@@ -730,7 +731,7 @@ func TestDedup_SweepRechecksCandidateAfterAdoption(t *testing.T) {
 }
 
 func TestDedup_SweepPreservesRefreshedTombstone(t *testing.T) {
-	uc, blobs, _, acct, container, db := initDedupTestUsecaseDB(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, container, db, locks := initDedupTestUsecaseDB(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 	raw := attachmentMessageRaw("a.txt", body)
@@ -743,7 +744,7 @@ func TestDedup_SweepPreservesRefreshedTombstone(t *testing.T) {
 
 	writer := uc
 	transitioned := false
-	uc.swapBodyDeps(t, nil, nil, beforeSweepLock{Locker: writer.blobLocker, before: func() {
+	uc.swapBodyDeps(t, blobs, temp, beforeSweepLock{Locker: locks, before: func() {
 		msg := prepareDanglingMessage(t, writer, acct, raw)
 		require.Equal(t, id, externalPart(t, msg).ExternalBlobID)
 		deleted, err := container.Message().DeleteUnreferencedByIDs(ctx, msg.ID)
@@ -785,7 +786,7 @@ func (r beforeSweepSelectionMessage) OrphanExternalIDs(ctx context.Context, cuto
 }
 
 func TestDedup_SweepPositiveSubsecondGrace(t *testing.T) {
-	uc, blobs, _, acct, container, db := initDedupTestUsecaseDB(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, container, db, locks := initDedupTestUsecaseDB(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("a", 20000)))
 	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("b", 20000)))
@@ -799,7 +800,7 @@ func TestDedup_SweepPositiveSubsecondGrace(t *testing.T) {
 			setPendingSince(t, ctx, db, id, stamp)
 		}
 	}}
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
+	uc.swapBodyDeps(t, blobs, temp, locks, nil)
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 200*time.Millisecond))
 	_, err := blobs.Open(ctx, ids[0])
 	require.ErrorIs(t, err, blob.ErrNotFound, "the older tombstone must be reclaimed")
@@ -815,14 +816,14 @@ func TestDedup_SweepReturnsUnlinkCancellation(t *testing.T) {
 		{"deadline", context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+			uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 			ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 			failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("a", 20000)))
 			id := dedupStoreNames(blobs)[0]
 			l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
 			uc.swapBodyDeps(t, sweepProbeBlob{Store: blobs, delete: func(context.Context, string) error {
 				return fmt.Errorf("interrupted unlink: %w", tc.err)
-			}}, nil, l, nil)
+			}}, temp, l, nil)
 			require.ErrorIs(t, uc.ReclaimOrphanBlobs(ctx, 0), tc.err)
 			require.Equal(t, []string{id}, l.acquired)
 			require.Equal(t, l.acquired, l.released)
@@ -835,11 +836,11 @@ func TestDedup_SweepReturnsUnlinkCancellation(t *testing.T) {
 }
 
 func TestDedup_SweepLockFailurePreservesTombstone(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("a", 20000)))
 	id := dedupStoreNames(blobs)[0]
-	uc.swapBodyDeps(t, nil, nil, &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 1}, nil)
+	uc.swapBodyDeps(t, blobs, temp, &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 1}, nil)
 	require.ErrorIs(t, uc.ReclaimOrphanBlobs(ctx, 0), context.DeadlineExceeded)
 	require.NotEmpty(t, readExternalBlob(t, blobs, id))
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
@@ -856,12 +857,12 @@ func TestDedup_SweepReleasesLockOnUnlinkErrors(t *testing.T) {
 		{"other error", errors.New("unlink failed")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+			uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 			ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 			failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("a", 20000)))
 			id := dedupStoreNames(blobs)[0]
 			l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-			uc.swapBodyDeps(t, sweepProbeBlob{Store: blobs, delete: func(context.Context, string) error { return tc.err }}, nil, l, nil)
+			uc.swapBodyDeps(t, sweepProbeBlob{Store: blobs, delete: func(context.Context, string) error { return tc.err }}, temp, l, nil)
 			require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
 			require.Equal(t, []string{id}, l.acquired)
 			require.Equal(t, l.acquired, l.released)
@@ -885,7 +886,7 @@ func (r rollbackAfterClaim) Tx(ctx context.Context, opts *repos.TxOptions, f fun
 }
 
 func TestDedup_ReusedBlobSurvivesFailedWrite(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
@@ -910,7 +911,7 @@ func TestDedup_ReusedBlobSurvivesFailedWrite(t *testing.T) {
 }
 
 func TestDedup_SweepReclaimsExpiredTombstone(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
@@ -937,7 +938,7 @@ func TestDedup_SweepReclaimsExpiredTombstone(t *testing.T) {
 }
 
 func TestDedup_SweepLeavesFreshTombstone(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
@@ -959,7 +960,7 @@ func TestDedup_SweepLeavesFreshTombstone(t *testing.T) {
 }
 
 func TestDedup_LastReferenceReleasesBlob(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	body := strings.Repeat("a", 20000)
 
@@ -997,7 +998,7 @@ func TestDedup_LastReferenceReleasesBlob(t *testing.T) {
 // TestDedup_RFC822HeaderBlobReleasedOnNestedFailure verifies private stages are
 // discarded when traversal fails below an RFC822 header.
 func TestDedup_RFC822HeaderBlobReleasedOnNestedFailure(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
 	// X-Pad pushes the stored MIME header above the inline threshold, so the
@@ -1036,7 +1037,7 @@ func TestDedup_RFC822HeaderBlobReleasedOnNestedFailure(t *testing.T) {
 // TestDedup_MultipartHeaderBlobReleasedOnSubpartFailure verifies that neither
 // generated nor deduplicated header stages survive a traversal failure.
 func TestDedup_MultipartHeaderBlobReleasedOnSubpartFailure(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
 	t.Run("generated name", func(t *testing.T) {

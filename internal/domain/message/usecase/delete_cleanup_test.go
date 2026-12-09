@@ -69,8 +69,7 @@ func TestCleanupWriterFirstPreservesBlob(t *testing.T) {
 			t.Cleanup(func() { _ = prepared.Close() })
 			requests := make(chan string, 1)
 			cleaner := uc
-			cleaner.blobLocker = cleanupRequestLocker{Locker: env.locker, requests: requests}
-			cleaner.swapBodyDeps(t, nil, nil, nil, nil)
+			cleaner.swapBodyDeps(t, env.blobs, env.temp, cleanupRequestLocker{Locker: env.locker, requests: requests}, nil)
 			ctx, cancel := context.WithTimeout(env.ctx, 10*time.Second)
 			defer cancel()
 			done := make(chan error, 1)
@@ -136,8 +135,7 @@ func TestCleanupWaitsForUniqueBlobDelivery(t *testing.T) {
 	expireEntry(t, env, inbox1.ID, result.Msg.ID)
 	requests := make(chan string, 1)
 	cleaner := uc
-	cleaner.blobLocker = cleanupRequestLocker{Locker: env.locker, requests: requests}
-	cleaner.swapBodyDeps(t, nil, nil, nil, nil)
+	cleaner.swapBodyDeps(t, env.blobs, env.temp, cleanupRequestLocker{Locker: env.locker, requests: requests}, nil)
 	ctx, cancel := context.WithTimeout(env.ctx, 10*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
@@ -198,14 +196,13 @@ func (r *cleanupRollbackRepos) Tx(ctx context.Context, opts *repos.TxOptions, fn
 }
 
 func TestCleanupClaimRollbackLeavesRecoverableTombstone(t *testing.T) {
-	uc, blobs, _, acct, container := initDedupTestUsecaseRepos(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, container, _ := initDedupTestUsecaseRepos(t, dedup.DefaultConfig(true))
 	ctx := context.Background()
 	msg := prepareDanglingMessage(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("x", 20000)))
 	id := externalPart(t, msg).ExternalBlobID
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.blobLocker = l
 	uc.repos = &cleanupRollbackRepos{Container: container}
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
+	uc.swapBodyDeps(t, blobs, temp, l, nil)
 	require.ErrorIs(t, uc.CleanDanglingMessages(ctx), errCleanupClaimRollback)
 	require.Equal(t, []string{id}, l.acquired)
 	require.Equal(t, l.acquired, l.released)
@@ -214,19 +211,18 @@ func TestCleanupClaimRollbackLeavesRecoverableTombstone(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{id}, orphans)
 	uc.repos = container
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
+	uc.swapBodyDeps(t, blobs, temp, l, nil)
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
 	_, err = blobs.Open(ctx, id)
 	require.ErrorIs(t, err, blob.ErrNotFound)
 }
 
 func TestCleanupLockFailureLeavesRecoverableTombstone(t *testing.T) {
-	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	ctx := context.Background()
 	msg := prepareDanglingMessage(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("x", 20000)))
 	id := externalPart(t, msg).ExternalBlobID
-	uc.blobLocker = &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 1}
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
+	uc.swapBodyDeps(t, blobs, temp, &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 1}, nil)
 	require.ErrorIs(t, uc.CleanDanglingMessages(ctx), context.DeadlineExceeded)
 	require.NotEmpty(t, readExternalBlob(t, blobs, id))
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
@@ -491,7 +487,7 @@ func TestCleanDeletedPurgesExactlyInspectedUIDs(t *testing.T) {
 
 	var calls [][]uint32
 	uc.repos = purgeUIDProbe{Container: env.container, calls: &calls}
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
+	uc.swapBodyDeps(t, env.blobs, env.temp, env.locker, nil)
 
 	require.NoError(t, uc.CleanDeleted(env.ctx, acct.ID, inbox.ID))
 
@@ -553,7 +549,7 @@ func TestCleanDanglingMessagesOnlyDeletesUnreferenced(t *testing.T) {
 		Container: env.container,
 		entry:     folder.NewEntry(inbox.ID, adopted.ID, uids[0], adopted.ModSeq, time.Now()),
 	}
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
+	uc.swapBodyDeps(t, env.blobs, env.temp, env.locker, nil)
 
 	require.NoError(t, uc.CleanDanglingMessages(env.ctx))
 

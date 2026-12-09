@@ -55,24 +55,14 @@ func (uc *Usecase) rebuildBodyServices(blobs blob.Store, temp blob.Store, locks 
 }
 
 // swapBodyDeps replaces the dependencies of every body service and rebuilds
-// them. A nil blobs or temp keeps the current store; a nil locks keeps the
-// current locker. The deduplication service is rebuilt from uc.cfg after
-// dedupOverride is applied, exactly as New does. The Usecase fields the
-// services are built from are refreshed as well.
+// them over the given values. Every dependency is explicit: the use case holds
+// none of them, so a caller that wants the current store or locker passes it
+// itself. The deduplication service is rebuilt from uc.cfg after dedupOverride
+// is applied, exactly as New does.
 //
 // Call it after replacing uc.repos: the rebuilt services capture it now.
-func (uc *Usecase) swapBodyDeps(t *testing.T, blobs, temp blob.Store, locks locker.Locker, dedupOverride func(dedup.Service) dedup.Service) {
+func (uc *Usecase) swapBodyDeps(t *testing.T, blobs blob.Store, temp blob.Store, locks locker.Locker, dedupOverride func(dedup.Service) dedup.Service) {
 	t.Helper()
-
-	if blobs == nil {
-		blobs = uc.blobStore
-	}
-	if temp == nil {
-		temp = uc.tempStore
-	}
-	if locks == nil {
-		locks = uc.blobLocker
-	}
 
 	svc, err := dedup.New(uc.cfg.Deduplicate, blobs, temp)
 	require.NoError(t, err)
@@ -80,9 +70,6 @@ func (uc *Usecase) swapBodyDeps(t *testing.T, blobs, temp blob.Store, locks lock
 		svc = dedupOverride(svc)
 	}
 	require.NoError(t, uc.rebuildBodyServices(blobs, temp, locks, svc))
-	uc.blobStore = blobs
-	uc.tempStore = temp
-	uc.blobLocker = locks
 }
 
 // initMessageTestUsecaseWithConfig builds a use case over a fresh in-memory
@@ -185,9 +172,9 @@ func (l *failingReleaseLocker) Lock(ctx context.Context, name string) (func() er
 func TestMessage_ReleaseFailureAfterCommit(t *testing.T) {
 	for _, path := range []string{"folder", "direct repository"} {
 		t.Run(path, func(t *testing.T) {
-			uc, _, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+			uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 			locks := &failingReleaseLocker{inner: lockmemory.New()}
-			uc.swapBodyDeps(t, nil, nil, locks, nil)
+			uc.swapBodyDeps(t, blobs, temp, locks, nil)
 			core, logs := observer.New(zap.ErrorLevel)
 			ctx := contextlib.WithLogger(context.Background(), zap.New(core))
 			raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000))
@@ -217,9 +204,9 @@ func TestMessage_ReleaseFailureAfterCommit(t *testing.T) {
 }
 
 func TestMessage_ReleaseFailureDuringAbort(t *testing.T) {
-	uc, _, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
+	uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	locks := &failingReleaseLocker{inner: lockmemory.New()}
-	uc.swapBodyDeps(t, nil, nil, locks, nil)
+	uc.swapBodyDeps(t, blobs, temp, locks, nil)
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000))
 	prepared, err := uc.PrepareMessage(ctx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))

@@ -317,7 +317,7 @@ func TestDedup_FilteringOffDeduplicatesInlinePart(t *testing.T) {
 // is above the inline threshold is deduplicated with MinSize zero, and keeps its
 // generated name with the default threshold.
 func TestDedup_MinSizeZeroAdmitsSmallExternalPart(t *testing.T) {
-	// Above defaultInlineMaxPartSize (8 KiB), below DefaultMinSize (16 KiB).
+	// Above the 8 KiB inline threshold, below DefaultMinSize (16 KiB).
 	body := strings.Repeat("s", 9000)
 
 	t.Run("min size zero", func(t *testing.T) {
