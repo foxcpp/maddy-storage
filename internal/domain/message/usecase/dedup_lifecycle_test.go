@@ -154,60 +154,6 @@ func multipartAttachments(bodies ...string) string {
 	return b.String()
 }
 
-func TestDedup_MultipartLocksAcquireSortedBeforePublish(t *testing.T) {
-	uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
-	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.swapBodyDeps(t, blobs, temp, l, nil)
-	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000), strings.Repeat("c", 20000))
-	_, err := createTestMessageRaw(t, uc, acct, raw)
-	require.NoError(t, err)
-	require.Len(t, l.acquired, 3)
-	require.Equal(t, dedupStoreNames(blobs), l.acquired)
-	for _, published := range l.publishedOnLock {
-		require.Empty(t, published, "publication must wait until all locks are held")
-	}
-	require.Equal(t, []string{l.acquired[2], l.acquired[1], l.acquired[0]}, l.released)
-	require.Empty(t, storeNames(temp))
-}
-
-func TestDedup_DuplicateMultipartNameAcquiresOneLock(t *testing.T) {
-	uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
-	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.swapBodyDeps(t, blobs, temp, l, nil)
-	body := strings.Repeat("x", 20000)
-	_, err := createTestMessageRaw(t, uc, acct, multipartAttachments(body, body))
-	require.NoError(t, err)
-	require.Len(t, l.acquired, 1)
-	require.Equal(t, dedupStoreNames(blobs), l.acquired)
-	require.Equal(t, l.acquired, l.released)
-}
-
-func TestDedup_PreparedReleaseIsIdempotent(t *testing.T) {
-	uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
-	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.swapBodyDeps(t, blobs, temp, l, nil)
-	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
-	raw := attachmentMessageRaw("a.txt", strings.Repeat("a", 20000))
-	prepared, err := uc.PrepareMessage(ctx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
-	require.NoError(t, err)
-	require.NoError(t, uc.RemoveDanglingParts(ctx, prepared))
-	require.NoError(t, prepared.Close())
-	require.Len(t, l.released, 1)
-}
-
-func TestDedup_LockTimeoutDiscardsStagesAndReleasesReverse(t *testing.T) {
-	uc, blobs, temp, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
-	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 3}
-	uc.swapBodyDeps(t, blobs, temp, l, nil)
-	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000), strings.Repeat("c", 20000))
-	_, err := createTestMessageRaw(t, uc, acct, raw)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.Len(t, l.acquired, 2)
-	require.Equal(t, []string{l.acquired[1], l.acquired[0]}, l.released)
-	require.Empty(t, storeNames(blobs))
-	require.Empty(t, storeNames(temp))
-}
-
 var errPublishTest = errors.New("test publication failure")
 
 type failingPublishService struct {
@@ -254,40 +200,6 @@ func TestDedup_PublishFailureCleansPublishedAndStagedParts(t *testing.T) {
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
 	require.NoError(t, err)
 	require.Equal(t, published, orphans)
-}
-
-func TestDedup_StagingPreservesNestedPartMetadata(t *testing.T) {
-	body := strings.Repeat("line\r\n", 4000)
-	for _, tc := range []struct{ name, raw string }{
-		{"rfc822", paddedRFC822MessageRaw(20000, "x.bin", body)},
-		{"multipart", paddedMultipartRootRaw(20000, "x.bin", body)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			env := newDedupEnv(t)
-			acct := env.newAccount("metadata")
-			cfg := dedup.DefaultConfig(true)
-			cfg.AttachmentsOnly = false
-			staged := env.usecase(cfg)
-			plain := env.usecase(dedup.Config{})
-			want, err := createTestMessageRaw(t, plain, acct, tc.raw)
-			require.NoError(t, err)
-			got, err := createTestMessageRaw(t, staged, acct, tc.raw)
-			require.NoError(t, err)
-			require.Len(t, got.Parts, len(want.Parts))
-			external := 0
-			for i, part := range got.Parts {
-				require.Equal(t, want.Parts[i].Path, part.Path)
-				require.Equal(t, want.Parts[i].Content, part.Content)
-				if part.ExternalBlobID != "" {
-					external++
-					require.True(t, part.Deduped)
-					require.True(t, part.Created)
-					require.True(t, strings.HasPrefix(part.ExternalBlobID, dedup.NamePrefix))
-				}
-			}
-			require.Equal(t, 2, external)
-		})
-	}
 }
 
 // dedupStoreNames returns the sorted names of the objects under the dedup prefix.
@@ -419,29 +331,6 @@ func TestDedup_IdenticalAttachmentsShareOneBlob(t *testing.T) {
 		"deduplicated names live under the dedup prefix")
 	require.Equal(t, []string{firstPart.ExternalBlobID}, dedupStoreNames(blobs),
 		"the second store must not publish a second copy")
-}
-
-func TestDedup_NonAttachmentIsNotDeduplicated(t *testing.T) {
-	uc, blobs, _, acct, _ := initDedupTestUsecase(t, dedup.DefaultConfig(true))
-
-	body := strings.Repeat("b", 20000)
-	raw := "From: a@example.com\r\n" +
-		"To: b@example.com\r\n" +
-		"Subject: t\r\n" +
-		"MIME-Version: 1.0\r\n" +
-		"Content-Type: text/plain\r\n" +
-		"Content-Transfer-Encoding: binary\r\n" +
-		"\r\n" +
-		body + "\r\n"
-
-	msg, err := createTestMessageRaw(t, uc, acct, raw)
-	require.NoError(t, err)
-
-	part := externalPart(t, msg)
-	require.NotContains(t, part.ExternalBlobID, "/",
-		"a part the configuration rejects keeps a generated name")
-	require.Contains(t, part.ExternalBlobID, acct.ID.String())
-	require.Empty(t, dedupStoreNames(blobs))
 }
 
 func TestDedup_FailedWriteAfterPublicationLeavesTombstone(t *testing.T) {

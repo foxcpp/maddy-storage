@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
@@ -129,34 +128,4 @@ func TestPrependPartInlineCompressed(t *testing.T) {
 	require.Empty(t, reloadedPart.ExternalBlobID)
 	require.NotEqual(t, fx.Parts["1"].Full, readStoredPart(t, blobs, reloadedPart),
 		"the reloaded part is still compressed")
-}
-
-func TestPrependPartInlineNoContent(t *testing.T) {
-	uc, _, _ := initMessageTestUsecaseWithConfig(t, Config{})
-
-	msg := &message.NewMsg{
-		ID: uuid.NewV7(),
-		Parts: []message.NewPart{{
-			ID:         uuid.NewV7(),
-			Path:       message.EmptyPath(),
-			Content:    nil,
-			InlineBlob: []byte("body"),
-		}},
-	}
-
-	err := uc.PrependPartInline(context.Background(), msg, message.EmptyPath(), []byte("x"))
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "no content data")
-	require.Nil(t, msg.Parts[0].Content, "the part must be left untouched")
-	require.Equal(t, []byte("body"), msg.Parts[0].InlineBlob)
-}
-
-func TestPrependPartInlineMissingPath(t *testing.T) {
-	fx := compressionFixtureWith(t, nil)
-	uc, _, acct := initMessageTestUsecaseWithConfig(t, Config{})
-	prepared := prepareForPrepend(t, uc, acct, fx.Raw)
-
-	err := uc.PrependPartInline(context.Background(), prepared.Message, message.Path{9, 9}, []byte("x"))
-	require.Error(t, err, "a missing path is a programming error and must not be ignored")
-	require.Contains(t, err.Error(), "9.9")
 }

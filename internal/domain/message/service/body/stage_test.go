@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,7 @@ func dedupNames(store *storememory.Store) []string {
 			names = append(names, name)
 		}
 	}
+	sort.Strings(names)
 	return names
 }
 
@@ -121,6 +123,7 @@ func storeNames(store *storememory.Store) []string {
 	for name := range store.Blobs {
 		names = append(names, name)
 	}
+	sort.Strings(names)
 	return names
 }
 

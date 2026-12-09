@@ -4,10 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"io"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -27,13 +24,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
-	"github.com/foxcpp/maddy-storage/internal/repository/postgres/jetdb/table"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
-	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
-	sqlitetable "github.com/foxcpp/maddy-storage/internal/repository/sqlite/jetdb/table"
-	ps "github.com/go-jet/jet/v2/postgres"
-	j "github.com/go-jet/jet/v2/sqlite"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -163,15 +154,6 @@ func newUsecaseWithBlobStore(t *testing.T, env *compressEnv, cfg Config, store b
 	return uc
 }
 
-// algName renders an Algorithm for a subtest name; the empty AlgorithmNone has
-// no printable form.
-func algName(a compress.Algorithm) string {
-	if a == compress.AlgorithmNone {
-		return "none"
-	}
-	return string(a)
-}
-
 // fetchPartFull renders a part the way a client reads it back, header and body.
 func fetchPartFull(t *testing.T, uc Usecase, msg *message.Msg, path message.Path) string {
 	t.Helper()
@@ -205,25 +187,6 @@ func readStoredPart(t *testing.T, blobs *storememory.Store, part *message.Part) 
 	}
 
 	return result
-}
-
-// setPartCompressInfo rewrites one message_parts.compress_info row directly,
-// which lets a test simulate data written by a different configuration.
-func setPartCompressInfo(t *testing.T, ctx context.Context, db sqlcommon.DB, partID uuid.UUID, info string) {
-	t.Helper()
-
-	if backendIsPostgres() {
-		_, err := db.Exec(ctx, table.MessageParts.UPDATE().
-			SET(table.MessageParts.Compression.SET(ps.Bytea([]byte(info)))).
-			WHERE(table.MessageParts.ID.EQ(postgres.UUID(partID))))
-		require.NoError(t, err)
-		return
-	}
-
-	_, err := db.Exec(ctx, sqlitetable.MessageParts.UPDATE().
-		SET(sqlitetable.MessageParts.Compression.SET(j.Blob([]byte(info)))).
-		WHERE(sqlitetable.MessageParts.ID.EQ(sqlite.ULID(partID))))
-	require.NoError(t, err)
 }
 
 // storeCompressionFixture stores fx into INBOX through uc and reloads it.
@@ -453,87 +416,6 @@ func TestCompressionIncompressibleGrowsStorage(t *testing.T) {
 	require.Equal(t, fx.Parts["2"].Full, fetchPartFull(t, uc, reloaded, message.Path{2}))
 }
 
-// TestDecompressionIgnoresCurrentConfig is the spec's "decompression depends only
-// on the stored Info": a use case with compression disabled must still decode
-// what another use case wrote compressed.
-func TestDecompressionIgnoresCurrentConfig(t *testing.T) {
-	fx := compressionFixtureWith(t, compressionRandomBytes(t, 64<<10))
-
-	env := newCompressEnv(t)
-	zstdUC := env.usecase(Config{Compress: compress.Config{Algorithm: compress.AlgorithmZstd}})
-	acct := env.newAccount("decompress_config")
-
-	stored := storeCompressionFixture(t, zstdUC, acct.ID, fx)
-	part := thePart(t, stored, message.Path{2})
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Compression,
-		"precondition: the part was stored compressed")
-
-	// The stored bytes must differ from the plaintext, or the assertion below
-	// would pass for a use case that never decoded anything.
-	require.NotEqual(t, fx.Parts["2"].Full, readStoredPart(t, env.blobs, part),
-		"precondition: the stored octets are compressed, not plaintext")
-	require.Empty(t, part.Inline, "the attachment is stored externally")
-
-	disabledUC := env.usecase(Config{})
-	disabled := reloadMessage(t, disabledUC, stored.ID)
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd},
-		thePart(t, disabled, message.Path{2}).Compression,
-		"the stored Info must survive a configuration change")
-	require.Equal(t, fx.Parts["2"].Full, fetchPartFull(t, disabledUC, disabled, message.Path{2}),
-		"a disabled codec must still decode what it reads")
-}
-
-// TestDecompressionFailureIsAnError pins that a part whose stored Info does not
-// describe its bytes fails the read instead of returning garbage or the raw
-// stored octets.
-func TestDecompressionFailureIsAnError(t *testing.T) {
-	fx := compressionFixtureWith(t, compressionRandomBytes(t, 64<<10))
-
-	env := newCompressEnv(t)
-	uc := env.usecase(Config{Compress: compress.Config{Algorithm: compress.AlgorithmZstd}})
-	acct := env.newAccount("decompress_failure")
-
-	stored := storeCompressionFixture(t, uc, acct.ID, fx)
-	part := thePart(t, stored, message.Path{2})
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Compression)
-
-	// Claim the bytes are LZW while they are zstd frames. The decoder is chosen
-	// by the stored Info alone, so the read must fail.
-	setPartCompressInfo(t, env.ctx, env.db, part.ID, `{"algorithm":"lzw"}`)
-
-	corrupted := reloadMessage(t, uc, stored.ID)
-	body, err := tryWritePartBody(uc, corrupted, message.Path{2})
-	require.Error(t, err, "a decompression failure must be a read error")
-	require.Empty(t, body, "no bytes may be returned alongside the error")
-	require.NotEqual(t, fx.Parts["2"].Body, body,
-		"a failed decode must not fall back to the raw stored octets")
-}
-
-// TestDecompressionWithDisabledCodecStillWorks is what makes "switch the daemon
-// off" safe for existing mail: LZW-stored parts must read through a use case
-// built with compression disabled.
-func TestDecompressionWithDisabledCodecStillWorks(t *testing.T) {
-	fx := compressionFixtureWith(t, compressionRandomBytes(t, 64<<10))
-
-	env := newCompressEnv(t)
-	lzwUC := env.usecase(Config{Compress: compress.Config{Algorithm: compress.AlgorithmLZW}})
-	acct := env.newAccount("decompress_lzw_off")
-
-	stored := storeCompressionFixture(t, lzwUC, acct.ID, fx)
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmLZW},
-		thePart(t, stored, message.Path{2}).Compression)
-
-	disabledUC := env.usecase(Config{})
-	disabled := reloadMessage(t, disabledUC, stored.ID)
-
-	for _, p := range disabled.Parts {
-		want, ok := fx.Parts[p.Path.String()]
-		require.True(t, ok, "unexpected part path %v", p.Path)
-		require.Equal(t, want.Full, fetchPartFull(t, disabledUC, disabled, p.Path),
-			"part %v must decode with compression disabled", p.Path)
-	}
-}
-
 // partsByPath indexes a message's parts by their path string. Copy assigns new
 // part IDs, so a copied message must be compared to its source by Path.
 func partsByPath(msg *message.Msg) map[string]message.Part {
@@ -717,179 +599,4 @@ func TestCancelledCompressionLeavesNothing(t *testing.T) {
 	// And no blob escaped: a cancelled external write must abort, not publish.
 	require.Equal(t, blobsBefore, env.blobs.Len(), "a cancelled write must leave no blob behind")
 	require.Equal(t, tempBefore, env.temp.Len(), "a cancelled write must leave no temp blob behind")
-}
-
-// closeTrackingStore remembers every reader handed out by Open so a test can
-// assert the read path releases it. storememory.Open returns an io.NopCloser,
-// so nothing is released by Close there; a real store backs it with a
-// descriptor, and the regression this guards against leaks exactly that.
-type closeTrackingStore struct {
-	*storememory.Store
-
-	mu      sync.Mutex
-	readers []*closeTrackingReader
-}
-
-func (s *closeTrackingStore) Open(ctx context.Context, path string) (io.ReadCloser, error) {
-	r, err := s.Store.Open(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-
-	tr := &closeTrackingReader{ReadCloser: r}
-
-	s.mu.Lock()
-	s.readers = append(s.readers, tr)
-	s.mu.Unlock()
-
-	return tr, nil
-}
-
-func (s *closeTrackingStore) opened() []*closeTrackingReader {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return slices.Clone(s.readers)
-}
-
-type closeTrackingReader struct {
-	io.ReadCloser
-
-	mu     sync.Mutex
-	closed int
-}
-
-func (r *closeTrackingReader) Close() error {
-	r.mu.Lock()
-	r.closed++
-	r.mu.Unlock()
-
-	return r.ReadCloser.Close()
-}
-
-func (r *closeTrackingReader) closeCount() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return r.closed
-}
-
-// TestOpenPartClosesExternalBlob pins the read path's only resource release:
-// fetching an externally stored part must close the reader the blob store
-// handed out, on the success path and on the decode-failure path alike.
-// Dropping either Close leaks one descriptor per FETCH on the production-hot
-// path, and every other assertion in this file still passes.
-func TestOpenPartClosesExternalBlob(t *testing.T) {
-	for _, alg := range []compress.Algorithm{compress.AlgorithmNone, compress.AlgorithmZstd, compress.AlgorithmLZW} {
-		t.Run(algName(alg), func(t *testing.T) {
-			env := newCompressEnv(t)
-			store := &closeTrackingStore{Store: env.blobs}
-			uc := newUsecaseWithBlobStore(t, env, Config{
-				Compress: compress.Config{Algorithm: alg},
-			}, store)
-			acct := env.newAccount("openpart_close_" + algName(alg))
-
-			// Larger than the inline threshold so the part is stored externally.
-			raw := "From: a@b\r\nSubject: s\r\n\r\n" + strings.Repeat("body line for close test\r\n", 1000)
-			msg, err := createTestMessageRaw(t, uc, acct, raw)
-			require.NoError(t, err)
-
-			reloaded := reloadMessage(t, uc, msg.ID)
-			part := reloaded.Parts[0]
-			require.NotEmpty(t, part.ExternalBlobID, "the part must be external for this test to mean anything")
-
-			rc, err := uc.renderer.Open(env.ctx, &part)
-			require.NoError(t, err)
-			_, err = io.Copy(io.Discard, rc)
-			require.NoError(t, err)
-			require.NoError(t, rc.Close())
-
-			opened := store.opened()
-			require.NotEmpty(t, opened, "the fetch must open the external blob")
-			for i, r := range opened {
-				require.Equal(t, 1, r.closeCount(), "open #%d of the external blob was not closed exactly once", i)
-			}
-		})
-	}
-}
-
-// TestOpenPartClosesBlobOnDecodeFailure covers the error arm: a part whose
-// stored bytes are not what its Info claims must fail the read AND still
-// release the blob reader.
-func TestOpenPartClosesBlobOnDecodeFailure(t *testing.T) {
-	env := newCompressEnv(t)
-	store := &closeTrackingStore{Store: env.blobs}
-	uc := newUsecaseWithBlobStore(t, env, Config{
-		Compress: compress.Config{Algorithm: compress.AlgorithmZstd},
-	}, store)
-	acct := env.newAccount("openpart_close_fail")
-
-	raw := "From: a@b\r\nSubject: s\r\n\r\n" + strings.Repeat("corrupt me\r\n", 1000)
-	msg, err := createTestMessageRaw(t, uc, acct, raw)
-	require.NoError(t, err)
-
-	reloaded := reloadMessage(t, uc, msg.ID)
-	part := reloaded.Parts[0]
-	require.NotEmpty(t, part.ExternalBlobID)
-
-	// Corrupt the stored frame so decoding fails after the blob is opened.
-	frame := []byte(readExternalBlob(t, env.blobs, part.ExternalBlobID))
-	require.Greater(t, len(frame), 8)
-	frame[4] ^= 0xFF
-	frame[5] ^= 0xFF
-	env.blobs.Blobs[part.ExternalBlobID].Reset()
-	_, _ = env.blobs.Blobs[part.ExternalBlobID].Write(frame)
-
-	rc, err := uc.renderer.Open(env.ctx, &part)
-	if err != nil {
-		require.Nil(t, rc)
-	} else {
-		// The decoder may only fail once it is read.
-		_, readErr := io.Copy(io.Discard, rc)
-		require.Error(t, readErr, "corrupt data must not read as plaintext")
-		require.NoError(t, rc.Close())
-	}
-
-	opened := store.opened()
-	require.NotEmpty(t, opened, "the fetch must have opened the external blob")
-	for i, r := range opened {
-		require.Equal(t, 1, r.closeCount(),
-			"open #%d of the external blob was not closed on the failure path", i)
-	}
-}
-
-// TestOpenPartClosesBlobOnUnknownAlgorithm covers the arm that a corrupted
-// frame does not reach: codec.Read fails up front only for an algorithm this
-// build does not know, which is what a newer daemon's data looks like to an
-// older one. The blob reader must be released before returning.
-func TestOpenPartClosesBlobOnUnknownAlgorithm(t *testing.T) {
-	env := newCompressEnv(t)
-	store := &closeTrackingStore{Store: env.blobs}
-	uc := newUsecaseWithBlobStore(t, env, Config{
-		Compress: compress.Config{Algorithm: compress.AlgorithmZstd},
-	}, store)
-	acct := env.newAccount("openpart_unknown_alg")
-
-	raw := "From: a@b\r\nSubject: s\r\n\r\n" + strings.Repeat("body\r\n", 2000)
-	msg, err := createTestMessageRaw(t, uc, acct, raw)
-	require.NoError(t, err)
-
-	reloaded := reloadMessage(t, uc, msg.ID)
-	part := reloaded.Parts[0]
-	require.NotEmpty(t, part.ExternalBlobID)
-
-	// Claim an algorithm no build knows, as a future release might.
-	part.Compression = compress.Info{Algorithm: "brotli"}
-
-	rc, err := uc.renderer.Open(env.ctx, &part)
-	require.Error(t, err, "an unknown algorithm must fail the read up front")
-	require.Nil(t, rc)
-	require.Contains(t, err.Error(), "brotli")
-
-	opened := store.opened()
-	require.NotEmpty(t, opened, "the fetch must have opened the external blob")
-	for i, r := range opened {
-		require.Equal(t, 1, r.closeCount(),
-			"open #%d of the external blob was not closed on the unknown-algorithm path", i)
-	}
 }

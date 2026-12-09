@@ -312,58 +312,6 @@ func TestDedup_FilteringOffDeduplicatesInlinePart(t *testing.T) {
 // admits any external part" at use-case level: a part external only because it
 // is above the inline threshold is deduplicated with MinSize zero, and keeps its
 // generated name with the default threshold.
-func TestDedup_MinSizeZeroAdmitsSmallExternalPart(t *testing.T) {
-	// Above the 8 KiB inline threshold, below DefaultMinSize (16 KiB).
-	body := strings.Repeat("s", 9000)
-
-	t.Run("min size zero", func(t *testing.T) {
-		env := newDedupEnv(t)
-		cfg := dedup.DefaultConfig(true)
-		cfg.MinSize = 0
-		uc := env.usecase(cfg)
-
-		msg := createTestMessageWithAttachment(t, uc, env.newAccount("min_zero"), "small.bin", body)
-		part := externalPart(t, msg)
-
-		require.True(t, strings.HasPrefix(part.ExternalBlobID, dedup.NamePrefix),
-			"MinSize zero must admit even this small external part")
-		require.Equal(t, []string{part.ExternalBlobID}, dedupStoreNames(env.blobs))
-	})
-
-	t.Run("default min size", func(t *testing.T) {
-		env := newDedupEnv(t)
-		uc := env.usecase(dedup.DefaultConfig(true))
-
-		msg := createTestMessageWithAttachment(t, uc, env.newAccount("min_default"), "small.bin", body)
-		part := externalPart(t, msg)
-
-		require.NotContains(t, part.ExternalBlobID, "/",
-			"below the default minimum size the name stays private")
-		require.Empty(t, dedupStoreNames(env.blobs))
-		require.Contains(t, readExternalBlob(t, env.blobs, part.ExternalBlobID), body)
-	})
-}
-
-// TestDedup_SmallPartStaysInline backs "Small part stays inline": a part below
-// the inline threshold is never external, so deduplication must publish nothing
-// for it even with MinSize zero.
-func TestDedup_SmallPartStaysInline(t *testing.T) {
-	env := newDedupEnv(t)
-	cfg := dedup.DefaultConfig(true)
-	cfg.MinSize = 0
-	uc := env.usecase(cfg)
-
-	body := strings.Repeat("t", 100)
-	msg := createTestMessageWithAttachment(t, uc, env.newAccount("inline"), "tiny.bin", body)
-
-	for _, p := range msg.Parts {
-		require.Empty(t, p.ExternalBlobID,
-			"no part of this message is large enough to be stored externally")
-	}
-	require.Zero(t, env.blobs.Len(), "deduplication must not publish a blob for an inline part")
-	require.Empty(t, dedupStoreNames(env.blobs))
-}
-
 // TestDedup_SameAttachmentInTwoAccounts backs "Same attachment in two
 // accounts": one blob serves both accounts, and releasing one account's message
 // leaves the other account's part readable. This is what the reference counter

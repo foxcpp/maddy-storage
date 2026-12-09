@@ -26,6 +26,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
+	"github.com/foxcpp/maddy-storage/internal/pkg/testutils"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
@@ -297,7 +298,7 @@ func TestMessage_CreateMessage(t *testing.T) {
 	}{
 		{
 			Name: "no ct plain text",
-			Text: testMessageNoCT,
+			Text: testutils.MessageNoCT,
 			Data: &message.Msg{
 				ReceivedAt: now,
 				Meta:       metadata.New(),
@@ -309,7 +310,7 @@ func TestMessage_CreateMessage(t *testing.T) {
 						Path: message.EmptyPath(),
 						Content: &message.ContentPartData{
 							Type:         "text/plain",
-							HeaderSize:   uint32(len(strings.ReplaceAll(testMessageNoCT, "\n", "\r\n")) - 10),
+							HeaderSize:   uint32(len(strings.ReplaceAll(testutils.MessageNoCT, "\n", "\r\n")) - 10),
 							HeaderLines:  4,
 							ContentSize:  10,
 							ContentLines: 1,
@@ -326,12 +327,12 @@ func TestMessage_CreateMessage(t *testing.T) {
 				},
 			},
 			PartBlobs: map[string]string{
-				"": testMessageNoCT,
+				"": testutils.MessageNoCT,
 			},
 		},
 		{
 			Name: "text plain envelope",
-			Text: testMessageEnvelope,
+			Text: testutils.MessageEnvelope,
 			Data: &message.Msg{
 				ReceivedAt: now,
 				Meta:       metadata.New(),
@@ -343,7 +344,7 @@ func TestMessage_CreateMessage(t *testing.T) {
 						Path: message.EmptyPath(),
 						Content: &message.ContentPartData{
 							Type:         "text/plain",
-							HeaderSize:   uint32(len(strings.ReplaceAll(testMessageEnvelope, "\n", "\r\n")) - 6),
+							HeaderSize:   uint32(len(strings.ReplaceAll(testutils.MessageEnvelope, "\n", "\r\n")) - 6),
 							HeaderLines:  11,
 							ContentSize:  6,
 							ContentLines: 1,
@@ -364,12 +365,12 @@ func TestMessage_CreateMessage(t *testing.T) {
 				},
 			},
 			PartBlobs: map[string]string{
-				"": testMessageEnvelope,
+				"": testutils.MessageEnvelope,
 			},
 		},
 		{
 			Name: "text plain malformed envelope",
-			Text: testMessageMalformedEnvelope,
+			Text: testutils.MessageMalformedEnvelope,
 			Data: &message.Msg{
 				ReceivedAt: now,
 				Meta:       metadata.New(),
@@ -381,7 +382,7 @@ func TestMessage_CreateMessage(t *testing.T) {
 						Path: message.EmptyPath(),
 						Content: &message.ContentPartData{
 							Type:         "text/plain",
-							HeaderSize:   uint32(len(strings.ReplaceAll(testMessageMalformedEnvelope, "\n", "\r\n")) - 6),
+							HeaderSize:   uint32(len(strings.ReplaceAll(testutils.MessageMalformedEnvelope, "\n", "\r\n")) - 6),
 							HeaderLines:  5,
 							ContentSize:  6,
 							ContentLines: 1,
@@ -396,12 +397,12 @@ func TestMessage_CreateMessage(t *testing.T) {
 				},
 			},
 			PartBlobs: map[string]string{
-				"": testMessageMalformedEnvelope,
+				"": testutils.MessageMalformedEnvelope,
 			},
 		},
 		{
 			Name: "multipart mixed",
-			Text: testMessageMultipart,
+			Text: testutils.MessageMultipart,
 			Data: &message.Msg{
 				ReceivedAt: now,
 				Meta:       metadata.New(),
@@ -463,7 +464,7 @@ hello
 		},
 		{
 			Name: "multipart rfc822",
-			Text: testMessageMultipartRFC822NoPrologueEpilogue,
+			Text: testutils.MessageMultipartRFC822NoPrologueEpilogue,
 			Data: &message.Msg{
 				ReceivedAt: now,
 				Meta:       metadata.New(),
@@ -600,7 +601,7 @@ Hello another world
 		},
 		{
 			Name: "rfc822",
-			Text: testMessageRFC822,
+			Text: testutils.MessageRFC822,
 			Data: &message.Msg{
 				ReceivedAt: now,
 				Meta:       metadata.New(),
@@ -662,7 +663,7 @@ Hello world
 		},
 		{
 			Name: "double rfc822",
-			Text: testMessageRFC822Double,
+			Text: testutils.MessageRFC822Double,
 			Data: &message.Msg{
 				ReceivedAt: now,
 				Meta:       metadata.New(),
@@ -746,7 +747,7 @@ Hello world
 		},
 		{
 			Name: "rfc822 in mime in rfc822",
-			Text: testMessageMultipartRFC822Digest,
+			Text: testutils.MessageMultipartRFC822Digest,
 			Data: &message.Msg{
 				ReceivedAt: now,
 				Meta:       metadata.New(),
@@ -967,35 +968,35 @@ func TestMessage_CreateMessage_Lossless(t *testing.T) {
 	}{
 		{
 			Name: "no ct plain text",
-			Text: testMessageNoCT,
+			Text: testutils.MessageNoCT,
 		},
 		{
 			Name: "text plain envelope",
-			Text: testMessageEnvelope,
+			Text: testutils.MessageEnvelope,
 		},
 		{
 			Name: "text plain malformed envelope",
-			Text: testMessageMalformedEnvelope,
+			Text: testutils.MessageMalformedEnvelope,
 		},
 		{
 			Name: "multipart mixed",
-			Text: testMessageMultipart,
+			Text: testutils.MessageMultipart,
 		},
 		{
 			Name: "multipart rfc822",
-			Text: testMessageMultipartRFC822NoPrologueEpilogue,
+			Text: testutils.MessageMultipartRFC822NoPrologueEpilogue,
 		},
 		{
 			Name: "rfc822",
-			Text: testMessageRFC822,
+			Text: testutils.MessageRFC822,
 		},
 		{
 			Name: "double rfc822",
-			Text: testMessageRFC822Double,
+			Text: testutils.MessageRFC822Double,
 		},
 		{
 			Name: "rfc822 in mime in rfc822",
-			Text: testMessageMultipartRFC822Digest,
+			Text: testutils.MessageMultipartRFC822Digest,
 		},
 	}
 	for _, c := range cases {

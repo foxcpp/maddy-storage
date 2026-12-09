@@ -1,19 +1,24 @@
-package messageusecase
+package body
 
 import (
 	"bytes"
 	"context"
 	"strings"
 	"testing"
-	"time"
+	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
+	"github.com/foxcpp/maddy-storage/internal/pkg/testutils"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
 
-func TestUsecase_WritePart(t *testing.T) {
+// TestRendererWritePart pins the exact bytes WritePart emits for every
+// specifier against a part tree, and that PartSize agrees with the length of the
+// rendered output.
+func TestRendererWritePart(t *testing.T) {
 	type subcase struct {
 		Name   string
 		Path   message.Path
@@ -28,7 +33,7 @@ func TestUsecase_WritePart(t *testing.T) {
 	}{
 		{
 			Name: "no ct plain text",
-			Text: testMessageNoCT,
+			Text: testutils.MessageNoCT,
 			Subcases: []subcase{
 				{
 					Name: "empty path - header body",
@@ -36,7 +41,7 @@ func TestUsecase_WritePart(t *testing.T) {
 					Opts: WriteOptions{
 						Specifier: PartHeader | PartBody,
 					},
-					Result: testMessageNoCT,
+					Result: testutils.MessageNoCT,
 				},
 				{
 					Name: "empty path - body only",
@@ -114,7 +119,7 @@ Subject: s4444
 		},
 		{
 			Name: "multipart",
-			Text: testMessageMultipart,
+			Text: testutils.MessageMultipart,
 			Subcases: []subcase{
 				{
 					Name: "all",
@@ -122,7 +127,7 @@ Subject: s4444
 					Opts: WriteOptions{
 						Specifier: PartHeader | PartBody,
 					},
-					Result: testMessageMultipart,
+					Result: testutils.MessageMultipart,
 				},
 				{
 					Name: "all - header body",
@@ -164,7 +169,7 @@ Subject: s4444
 		},
 		{
 			Name: "multipart rfc822",
-			Text: testMessageMultipartRFC822,
+			Text: testutils.MessageMultipartRFC822,
 			Subcases: []subcase{
 				{
 					Name: "all",
@@ -313,7 +318,7 @@ Hello another world
 		},
 		{
 			Name: "rfc822 in mime in rfc822",
-			Text: testMessageMultipartRFC822Digest,
+			Text: testutils.MessageMultipartRFC822Digest,
 			Subcases: []subcase{
 				{
 					Name: "all",
@@ -321,7 +326,7 @@ Hello another world
 					Opts: WriteOptions{
 						Specifier: PartMIME | PartHeader | PartBody,
 					},
-					Result: testMessageMultipartRFC822Digest,
+					Result: testutils.MessageMultipartRFC822Digest,
 				},
 				{
 					Name: "mime",
@@ -541,37 +546,33 @@ Subject: m2
 		},
 	}
 
-	uc, _, acct := initMessageTestUsecase(t)
-	now := time.Now().In(time.UTC)
+	stager, _, _ := newTestStager(t, Config{}, compress.Config{}, nil)
+	renderer := NewRenderer(nil, nil)
 
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
 			crlfText := strings.ReplaceAll(c.Text, "\n", "\r\n")
-			storedMsg, err := uc.bufferStoreMessage(ctx, acct.ID, 0, now, []string{"$testFlag"}, int64(len(crlfText)), strings.NewReader(crlfText))
-			if err != nil {
-				t.Fatal(err)
-			}
+			prepared, err := stager.rawMessage(ctx, uuid.NewV7(), int64(len(crlfText)), strings.NewReader(crlfText))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = prepared.Close() })
+
+			storedMsg, err := message.New(prepared.Message, nil)
+			require.NoError(t, err)
 
 			for _, subcase := range c.Subcases {
 				t.Run(subcase.Name, func(t *testing.T) {
 					crlfResult := strings.ReplaceAll(subcase.Result, "\n", "\r\n")
 
-					expectedSize, err := uc.PartSize(ctx, storedMsg, subcase.Path, subcase.Opts)
-					if err != nil {
-						t.Fatal(err)
-					}
+					expectedSize, err := renderer.PartSize(ctx, storedMsg, subcase.Path, subcase.Opts)
+					require.NoError(t, err)
 
 					var out bytes.Buffer
-					err = uc.WritePart(ctx, storedMsg, subcase.Path, &out, subcase.Opts)
-					if err != nil {
-						t.Fatal(err)
-					}
+					err = renderer.WritePart(ctx, storedMsg, subcase.Path, &out, subcase.Opts)
+					require.NoError(t, err)
 
 					require.Equal(t, crlfResult, out.String())
-
-					t.Logf("Part dump:\n%v", out.String())
 					require.Equal(t, int(expectedSize), out.Len(),
 						"PartSize value does not match the actual returned part size")
 				})
