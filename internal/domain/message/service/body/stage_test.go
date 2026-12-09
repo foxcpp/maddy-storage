@@ -216,7 +216,7 @@ func TestStagerSkipsEmptyBody(t *testing.T) {
 	require.NotEqual(t, []byte("hello"), encoded)
 
 	// The store path keeps a body that is not empty compressed too: storePartBlob
-	// takes the short-read branch and encodes it inline, so the positive control
+	// takes the end-of-input branch and encodes it inline, so the positive control
 	// above is not the only place a non-empty body reaches the codec.
 	content := bytes.Repeat([]byte("hello "), 128)
 	inlineBlob, err := partStager.storePartBlob(ctx, acctID, uuid.NewV7(), uuid.NewV7(),

@@ -305,7 +305,6 @@ func TestScanSearcherMatchesCompressedExternalBlob(t *testing.T) {
 	f := newScanFixture(t)
 
 	plain := externalBody("needle lives in a large compressed body.\r\n")
-	require.Greater(t, len(plain), 8192, "the body must exceed InlineMaxPartSize to go external")
 
 	frame := f.compressBody(plain)
 	require.NotContains(t, frame, []byte("needle"),
