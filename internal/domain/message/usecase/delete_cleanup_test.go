@@ -70,6 +70,7 @@ func TestCleanupWriterFirstPreservesBlob(t *testing.T) {
 			requests := make(chan string, 1)
 			cleaner := uc
 			cleaner.blobLocker = cleanupRequestLocker{Locker: env.locker, requests: requests}
+			cleaner.swapBodyDeps(t, nil, nil, nil, nil)
 			ctx, cancel := context.WithTimeout(env.ctx, 10*time.Second)
 			defer cancel()
 			done := make(chan error, 1)
@@ -136,6 +137,7 @@ func TestCleanupWaitsForUniqueBlobDelivery(t *testing.T) {
 	requests := make(chan string, 1)
 	cleaner := uc
 	cleaner.blobLocker = cleanupRequestLocker{Locker: env.locker, requests: requests}
+	cleaner.swapBodyDeps(t, nil, nil, nil, nil)
 	ctx, cancel := context.WithTimeout(env.ctx, 10*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
@@ -224,6 +226,7 @@ func TestCleanupLockFailureLeavesRecoverableTombstone(t *testing.T) {
 	msg := prepareDanglingMessage(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("x", 20000)))
 	id := externalPart(t, msg).ExternalBlobID
 	uc.blobLocker = &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 1}
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 	require.ErrorIs(t, uc.CleanDanglingMessages(ctx), context.DeadlineExceeded)
 	require.NotEmpty(t, readExternalBlob(t, blobs, id))
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)

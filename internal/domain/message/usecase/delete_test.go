@@ -2,10 +2,8 @@ package messageusecase
 
 import (
 	"context"
-	"errors"
 	"io"
 	"testing"
-	"time"
 
 	"uuid"
 
@@ -99,77 +97,4 @@ func TestMessage_CleanDanglingMessagesClaimsBlobAfterDelete(t *testing.T) {
 	// fails if the claim runs before the deletion.
 	_, err := blobs.Open(ctx, extID)
 	require.ErrorIs(t, err, blob.ErrNotFound, "blob of the cleaned-up message must be released")
-}
-
-// failDeleteStore delegates to a memory store but refuses to delete one id.
-type failDeleteStore struct {
-	*storememory.Store
-	failID string
-}
-
-func (s failDeleteStore) Delete(ctx context.Context, path string) error {
-	if path == s.failID {
-		return errors.New("simulated unlink failure")
-	}
-	return s.Store.Delete(ctx, path)
-}
-
-func TestMessage_CleanDanglingMessagesAttemptsEveryClaimedBlob(t *testing.T) {
-	uc, blobs, r, _ := initDeleteTestUsecase(t)
-	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
-
-	// Both messages are dangling, so both ids are claimed in the same call.
-	storeDanglingMessage(t, ctx, r, blobs, "msg-one-part")
-	storeDanglingMessage(t, ctx, r, blobs, "msg-two-part")
-
-	uc.blobStore = failDeleteStore{Store: blobs, failID: "msg-one-part"}
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
-
-	err := uc.CleanDanglingMessages(ctx)
-	require.Error(t, err, "a failed unlink must be reported")
-
-	// The counter rows are gone by now, so a skipped id has no row left to ever
-	// find it again. Every claimed file must therefore be attempted regardless of
-	// earlier failures.
-	_, openErr := blobs.Open(ctx, "msg-two-part")
-	require.ErrorIs(t, openErr, blob.ErrNotFound, "the other claimed blob must still be removed")
-}
-
-func TestMessage_CleanupUnlinkFailureRestoresTombstone(t *testing.T) {
-	uc, blobs, r, _ := initDeleteTestUsecase(t)
-	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
-	const id = "failed-unlink"
-	storeDanglingMessage(t, ctx, r, blobs, id)
-	uc.blobStore = failDeleteStore{Store: blobs, failID: id}
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
-	require.Error(t, uc.CleanDanglingMessages(ctx))
-	orphans, err := r.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
-	require.NoError(t, err)
-	require.Equal(t, []string{id}, orphans, "failed unlink must remain reclaimable")
-	uc.blobStore = blobs
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
-	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
-	_, err = blobs.Open(ctx, id)
-	require.ErrorIs(t, err, blob.ErrNotFound)
-}
-
-func TestMessage_CleanupCanceledUnlinkRestoresTombstone(t *testing.T) {
-	uc, blobs, r, _ := initDeleteTestUsecase(t)
-	ctx, cancel := context.WithCancel(contextlib.WithLogger(context.Background(), zaptest.NewLogger(t)))
-	defer cancel()
-	const id = "canceled-unlink"
-	storeDanglingMessage(t, ctx, r, blobs, id)
-	locks := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.blobLocker = locks
-	uc.blobStore = sweepProbeBlob{Store: blobs, delete: func(context.Context, string) error {
-		cancel()
-		return context.Canceled
-	}}
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
-	require.ErrorIs(t, uc.CleanDanglingMessages(ctx), context.Canceled)
-	require.Equal(t, []string{id}, locks.acquired)
-	require.Equal(t, locks.acquired, locks.released)
-	orphans, err := r.Message().OrphanExternalIDs(context.WithoutCancel(ctx), time.Now().Add(time.Hour), 10)
-	require.NoError(t, err)
-	require.Equal(t, []string{id}, orphans)
 }

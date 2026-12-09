@@ -20,6 +20,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	"github.com/foxcpp/maddy-storage/internal/domain/message/service/body"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
@@ -621,15 +622,19 @@ func TestDedup_SweepLeavesBlobWhenClaimRollsBack(t *testing.T) {
 }
 
 type sweepProbeRepos struct {
-	repos.Container
-	claim func(context.Context, message.Repo, []string, time.Time) ([]string, error)
+	container repos.Container
+	claim     func(context.Context, message.Repo, []string, time.Time) ([]string, error)
 }
 
+func (r sweepProbeRepos) Message() message.Repo { return r.container.Message() }
+
 func (r sweepProbeRepos) Tx(ctx context.Context, opts *repos.TxOptions, f func(context.Context, repos.Repos) error) error {
-	return r.Container.Tx(ctx, opts, func(ctx context.Context, tx repos.Repos) error {
+	return r.container.Tx(ctx, opts, func(ctx context.Context, tx repos.Repos) error {
 		return f(ctx, sweepProbeTx{Repos: tx, claim: r.claim})
 	})
 }
+
+var _ body.OrphanRepo = sweepProbeRepos{}
 
 type sweepProbeTx struct {
 	repos.Repos
@@ -662,17 +667,16 @@ func TestDedup_SweepLocksCandidateThroughUnlink(t *testing.T) {
 	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("a", 20000)))
 	id := dedupStoreNames(blobs)[0]
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.blobLocker = l
 	claimHeld, deleteHeld := false, false
-	uc.repos = sweepProbeRepos{Container: container, claim: func(ctx context.Context, r message.Repo, ids []string, cutoff time.Time) ([]string, error) {
+	probeRepos := sweepProbeRepos{container: container, claim: func(ctx context.Context, r message.Repo, ids []string, cutoff time.Time) ([]string, error) {
 		claimHeld = len(ids) == 1 && ids[0] == id && len(l.acquired) == 1 && l.acquired[0] == id && len(l.released) == 0
 		return r.ClaimExpiredOrphanExternalIDs(ctx, ids, cutoff)
 	}}
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
-	uc.blobStore = sweepProbeBlob{Store: blobs, delete: func(ctx context.Context, name string) error {
+	probeBlobs := sweepProbeBlob{Store: blobs, delete: func(ctx context.Context, name string) error {
 		deleteHeld = name == id && len(l.acquired) == 1 && l.acquired[0] == id && len(l.released) == 0
 		return blobs.Delete(ctx, name)
 	}}
+	uc.gc = body.NewBlobGC(probeBlobs, l, probeRepos)
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
 	require.True(t, claimHeld, "claim must hold the full-name lock")
 	require.True(t, deleteHeld, "unlink must hold the full-name lock")
@@ -687,11 +691,10 @@ func TestDedup_SweepSkipsUnclaimedCandidate(t *testing.T) {
 	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("a", 20000)))
 	id := dedupStoreNames(blobs)[0]
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.blobLocker = l
-	uc.repos = sweepProbeRepos{Container: container, claim: func(_ context.Context, _ message.Repo, _ []string, _ time.Time) ([]string, error) {
+	probeRepos := sweepProbeRepos{container: container, claim: func(_ context.Context, _ message.Repo, _ []string, _ time.Time) ([]string, error) {
 		return nil, nil
 	}}
-	uc.swapBodyDeps(t, nil, nil, nil, nil)
+	uc.gc = body.NewBlobGC(blobs, l, probeRepos)
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
 	require.NotEmpty(t, readExternalBlob(t, blobs, id))
 	require.Equal(t, []string{id}, l.acquired)
@@ -716,11 +719,11 @@ func TestDedup_SweepRechecksCandidateAfterAdoption(t *testing.T) {
 	id := dedupStoreNames(blobs)[0]
 	writer := uc
 	adopted := false
-	uc.blobLocker = beforeSweepLock{Locker: writer.blobLocker, before: func() {
+	uc.swapBodyDeps(t, nil, nil, beforeSweepLock{Locker: writer.blobLocker, before: func() {
 		msg := createTestMessageWithAttachment(t, writer, acct, "a.txt", body)
 		require.Equal(t, id, externalPart(t, msg).ExternalBlobID)
 		adopted = true
-	}}
+	}}, nil)
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
 	require.True(t, adopted, "candidate must be enumerated before adoption")
 	require.NotEmpty(t, readExternalBlob(t, blobs, id), "a committed reference must prevent unlink")
@@ -740,7 +743,7 @@ func TestDedup_SweepPreservesRefreshedTombstone(t *testing.T) {
 
 	writer := uc
 	transitioned := false
-	uc.blobLocker = beforeSweepLock{Locker: writer.blobLocker, before: func() {
+	uc.swapBodyDeps(t, nil, nil, beforeSweepLock{Locker: writer.blobLocker, before: func() {
 		msg := prepareDanglingMessage(t, writer, acct, raw)
 		require.Equal(t, id, externalPart(t, msg).ExternalBlobID)
 		deleted, err := container.Message().DeleteUnreferencedByIDs(ctx, msg.ID)
@@ -753,7 +756,7 @@ func TestDedup_SweepPreservesRefreshedTombstone(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []string{id}, fresh, "refreshed tombstone must exist")
 		transitioned = true
-	}}
+	}}, nil)
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, time.Hour))
 	require.True(t, transitioned, "the expired candidate must have been selected")
 	require.NotEmpty(t, readExternalBlob(t, blobs, id), "a refreshed tombstone must not be unlinked")
@@ -817,10 +820,9 @@ func TestDedup_SweepReturnsUnlinkCancellation(t *testing.T) {
 			failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("a", 20000)))
 			id := dedupStoreNames(blobs)[0]
 			l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-			uc.blobLocker = l
-			uc.blobStore = sweepProbeBlob{Store: blobs, delete: func(context.Context, string) error {
+			uc.swapBodyDeps(t, sweepProbeBlob{Store: blobs, delete: func(context.Context, string) error {
 				return fmt.Errorf("interrupted unlink: %w", tc.err)
-			}}
+			}}, nil, l, nil)
 			require.ErrorIs(t, uc.ReclaimOrphanBlobs(ctx, 0), tc.err)
 			require.Equal(t, []string{id}, l.acquired)
 			require.Equal(t, l.acquired, l.released)
@@ -837,7 +839,7 @@ func TestDedup_SweepLockFailurePreservesTombstone(t *testing.T) {
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("a", 20000)))
 	id := dedupStoreNames(blobs)[0]
-	uc.blobLocker = &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 1}
+	uc.swapBodyDeps(t, nil, nil, &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 1}, nil)
 	require.ErrorIs(t, uc.ReclaimOrphanBlobs(ctx, 0), context.DeadlineExceeded)
 	require.NotEmpty(t, readExternalBlob(t, blobs, id))
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
@@ -859,8 +861,7 @@ func TestDedup_SweepReleasesLockOnUnlinkErrors(t *testing.T) {
 			failAfterPublication(t, uc, acct, attachmentMessageRaw("a.txt", strings.Repeat("a", 20000)))
 			id := dedupStoreNames(blobs)[0]
 			l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-			uc.blobLocker = l
-			uc.blobStore = sweepProbeBlob{Store: blobs, delete: func(context.Context, string) error { return tc.err }}
+			uc.swapBodyDeps(t, sweepProbeBlob{Store: blobs, delete: func(context.Context, string) error { return tc.err }}, nil, l, nil)
 			require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
 			require.Equal(t, []string{id}, l.acquired)
 			require.Equal(t, l.acquired, l.released)

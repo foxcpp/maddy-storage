@@ -85,8 +85,9 @@ type Usecase struct {
 	repos    repoProvider
 	searcher searcher.Searcher
 
-	// blobStore, tempStore and blobLocker are still read by the reclamation path
-	// in delete.go and are the dependencies New builds the body services from.
+	// blobStore, tempStore and blobLocker are the dependencies New builds the
+	// body services from. No production code reads them directly anymore; the
+	// test helpers that rewire the services do.
 	blobStore  blob.Store
 	tempStore  blob.Store
 	blobLocker locker.Locker

@@ -2,14 +2,10 @@ package messageusecase
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"runtime/trace"
-	"slices"
 	"time"
 	"uuid"
 
-	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
@@ -19,88 +15,11 @@ import (
 	"go.uber.org/zap"
 )
 
-// reclaimBatchSize bounds one sweep so it cannot hold the write lock for long.
-const reclaimBatchSize = 1000
-
 // ReclaimOrphanBlobs removes deduplicated blobs published by writes that never
-// produced a part row. Each candidate is locked through its conditional claim
-// and unlink, serializing reclamation against writers publishing references.
-//
-// gracePeriod is how long a tombstone must have existed before it is eligible; it
-// matches the retention CleanDeleted already uses. With second-resolution
-// tombstones, positive grace periods may be extended by up to one second.
-// Cancellation during unlink is returned, although the preceding committed
-// claim cannot be rolled back and the file may remain without a tombstone.
+// produced a part row. gracePeriod is how long a tombstone must have existed
+// before it is eligible; it matches the retention CleanDeleted already uses.
 func (uc *Usecase) ReclaimOrphanBlobs(ctx context.Context, gracePeriod time.Duration) error {
-	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.ReclaimOrphanBlobs").End()
-
-	log := contextlib.Logger(ctx)
-
-	cutoff := time.Now().Add(-gracePeriod)
-	if gracePeriod == 0 {
-		// With no grace, include the current second despite its unknown fraction.
-		cutoff = cutoff.Add(time.Second)
-	}
-	externalIDs, err := uc.repos.Message().OrphanExternalIDs(ctx, cutoff, reclaimBatchSize)
-	if err != nil {
-		return fmt.Errorf("fetch orphan blobs: %w", err)
-	}
-
-	claimed, removed := 0, 0
-	for _, id := range externalIDs {
-		wasClaimed, wasRemoved, err := uc.reclaimOrphanBlob(ctx, id, cutoff)
-		if err != nil {
-			return err
-		}
-		if wasClaimed {
-			claimed++
-		}
-		if wasRemoved {
-			removed++
-		}
-	}
-	if claimed > 0 {
-		log.Info("reclaimed orphan blobs", zap.Int("claimed", claimed), zap.Int("removed", removed))
-	}
-	return nil
-}
-
-func (uc *Usecase) reclaimOrphanBlob(ctx context.Context, externalID string, cutoff time.Time) (claimed, removed bool, err error) {
-	release, err := uc.blobLocker.Lock(ctx, externalID)
-	if err != nil {
-		return false, false, fmt.Errorf("lock blob %s: %w", externalID, err)
-	}
-	defer func() { err = errors.Join(err, release()) }()
-
-	var ids []string
-	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
-		var err error
-		ids, err = repos.Message().ClaimExpiredOrphanExternalIDs(ctx, []string{externalID}, cutoff)
-		if err != nil {
-			return fmt.Errorf("claim orphan blobs: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
-		return false, false, err
-	}
-
-	if slices.Contains(ids, externalID) {
-		claimed = true
-	}
-	if !claimed {
-		return false, false, nil
-	}
-
-	err = uc.blobStore.Delete(ctx, externalID)
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return true, false, fmt.Errorf("delete orphan blob %s: %w", externalID, err)
-	}
-	if err != nil && !blob.IsNotFound(err) {
-		contextlib.Logger(ctx).Error("failed to delete orphan blob", zap.String("external_id", externalID), zap.Error(err))
-		return true, false, nil
-	}
-	return true, true, nil
+	return uc.gc.ReclaimOrphanBlobs(ctx, gracePeriod)
 }
 
 type DeletedMsg struct {
@@ -284,7 +203,7 @@ func (uc *Usecase) deleteMessagesWithBlobs(ctx context.Context, msgIDs []uuid.UU
 	}
 
 	// Only the blobs of messages this pass really deleted may go away.
-	if err := uc.deleteBlobs(ctx, externalIDs); err != nil {
+	if err := uc.gc.DeleteUnreferencedBlobs(ctx, externalIDs); err != nil {
 		return deleted, totalSize, externalSize, err
 	}
 	return deleted, totalSize, externalSize, nil
@@ -329,59 +248,6 @@ func deleteUnreferencedMessages(ctx context.Context, repos repos.Repos, msgIDs [
 		}
 	}
 	return deleted, externalIDs, totalSize, externalSize, nil
-}
-
-// deleteBlobs claims and unlinks each distinct name in turn under its lock,
-// continuing past individual failures.
-func (uc *Usecase) deleteBlobs(ctx context.Context, externalIDs []string) error {
-	var deleteErrs error
-	seen := make(map[string]struct{}, len(externalIDs))
-	for _, id := range externalIDs {
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		deleteErrs = errors.Join(deleteErrs, uc.claimAndDeleteBlob(ctx, id))
-	}
-
-	return deleteErrs
-}
-
-func (uc *Usecase) claimAndDeleteBlob(ctx context.Context, id string) (err error) {
-	release, err := uc.blobLocker.Lock(ctx, id)
-	if err != nil {
-		return fmt.Errorf("lock blob %s: %w", id, err)
-	}
-	defer func() { err = errors.Join(err, release()) }()
-
-	var claimed []string
-	err = uc.repos.Tx(ctx, nil, func(ctx context.Context, repos repos.Repos) error {
-		var claimErr error
-		claimed, claimErr = repos.Message().ClaimUnreferencedExternalIDs(ctx, []string{id})
-		if claimErr != nil {
-			return fmt.Errorf("claim external blob %s: %w", id, claimErr)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	for _, name := range claimed {
-		if name == id {
-			if err := uc.blobStore.Delete(ctx, id); err != nil && !blob.IsNotFound(err) {
-				deleteErr := fmt.Errorf("delete blob %s: %w", id, err)
-				if registerErr := uc.repos.Message().RegisterOrphanBlob(context.WithoutCancel(ctx), id); registerErr != nil {
-					return errors.Join(deleteErr, fmt.Errorf("restore orphan blob %s: %w", id, registerErr))
-				}
-				return deleteErr
-			}
-			break
-		}
-	}
-	return nil
 }
 
 // CleanDanglingMessages removes messages that no folder entry references and
@@ -494,7 +360,7 @@ func (uc *Usecase) CleanDeleted(ctx context.Context, accountID, folderID uuid.UU
 	}
 
 	// Only the blobs of messages this sweep really deleted may go away.
-	if err := uc.deleteBlobs(ctx, externalIDs); err != nil {
+	if err := uc.gc.DeleteUnreferencedBlobs(ctx, externalIDs); err != nil {
 		return err
 	}
 

@@ -58,7 +58,7 @@ func (uc *Usecase) rebuildBodyServices(blobs blob.Store, temp blob.Store, locks 
 // them. A nil blobs or temp keeps the current store; a nil locks keeps the
 // current locker. The deduplication service is rebuilt from uc.cfg after
 // dedupOverride is applied, exactly as New does. The Usecase fields the
-// reclamation path still reads are refreshed as well.
+// services are built from are refreshed as well.
 //
 // Call it after replacing uc.repos: the rebuilt services capture it now.
 func (uc *Usecase) swapBodyDeps(t *testing.T, blobs, temp blob.Store, locks locker.Locker, dedupOverride func(dedup.Service) dedup.Service) {
