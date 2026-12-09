@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
@@ -59,25 +58,4 @@ func (uc *Usecase) PrependPartInline(ctx context.Context, msg *message.NewMsg, p
 	part.Content.HeaderLines += int64(bytes.Count(preamble, []byte("\n")))
 
 	return nil
-}
-
-// readPartStored returns the exact stored bytes of a part: its inline half, its
-// external blob, or both when one encoded frame spans them.
-func (uc *Usecase) readPartStored(ctx context.Context, part *message.NewPart) ([]byte, error) {
-	if part.ExternalID == "" {
-		return part.InlineBlob, nil
-	}
-
-	r, err := uc.blobStore.Open(ctx, part.ExternalID)
-	if err != nil {
-		return nil, storeerrors.InternalError{Reason: fmt.Errorf("open blob %s: %w", part.ExternalID, err)}
-	}
-	defer r.Close()
-
-	external, err := io.ReadAll(r)
-	if err != nil {
-		return nil, fmt.Errorf("read blob %s: %w", part.ExternalID, err)
-	}
-
-	return append(append([]byte(nil), part.InlineBlob...), external...), nil
 }

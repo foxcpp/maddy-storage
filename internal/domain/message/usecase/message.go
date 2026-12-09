@@ -6,7 +6,6 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
-	"github.com/foxcpp/maddy-storage/internal/domain/changelog"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
@@ -57,7 +56,6 @@ type repoProvider interface {
 	Folder() folder.Repo
 	IMAPFolder() folder.IMAPRepo
 	Message() message.Repo
-	ChangeLog() changelog.Repo
 	Quota() quota.Repo
 	repos.HasTx
 }
