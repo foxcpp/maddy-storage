@@ -140,15 +140,38 @@ func TestBlobGCDeletesOnlyAfterClaim(t *testing.T) {
 		"a blob without a claim row must be left in the store")
 }
 
-// TestBlobGCReclaimSkipsLiveBlob pins that a referenced blob is never claimed,
-// however little grace the sweep is given.
+// orphanFeedRepo forces OrphanExternalIDs to return a fixed candidate list, so a
+// test can drive the claim path for a blob the query would not select.
+type orphanFeedRepo struct {
+	repos.Container
+	ids []string
+}
+
+func (r orphanFeedRepo) Message() message.Repo {
+	return orphanFeedMessageRepo{r.Container.Message(), r.ids}
+}
+
+// orphanFeedMessageRepo forwards message.Repo, replacing the orphan selection.
+type orphanFeedMessageRepo struct {
+	message.Repo
+	ids []string
+}
+
+func (r orphanFeedMessageRepo) OrphanExternalIDs(context.Context, time.Time, int) ([]string, error) {
+	return r.ids, nil
+}
+
+// TestBlobGCReclaimSkipsLiveBlob pins the claim guard: the sweep is handed a
+// candidate that still has a live reference, and the conditional claim refuses
+// it, so the file survives.
 func TestBlobGCReclaimSkipsLiveBlob(t *testing.T) {
 	env := newGCEnv(t)
 	const id = "live-blob"
 	writeStoreBlob(t, env.blobs, id, "content")
 	env.storeMessageWithBlob(t, id)
 
-	gc := NewBlobGC(env.blobs, lockmemory.New(), env.container)
+	gc := NewBlobGC(env.blobs, lockmemory.New(),
+		orphanFeedRepo{Container: env.container, ids: []string{id}})
 	require.NoError(t, gc.ReclaimOrphanBlobs(env.ctx, 0))
 
 	require.NotEmpty(t, readStoreBlob(t, env.blobs, id),

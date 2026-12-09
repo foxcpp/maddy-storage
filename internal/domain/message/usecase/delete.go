@@ -18,6 +18,8 @@ import (
 // ReclaimOrphanBlobs removes deduplicated blobs published by writes that never
 // produced a part row. gracePeriod is how long a tombstone must have existed
 // before it is eligible; it matches the retention CleanDeleted already uses.
+//
+// See body.BlobGC.ReclaimOrphanBlobs for the full contract.
 func (uc *Usecase) ReclaimOrphanBlobs(ctx context.Context, gracePeriod time.Duration) error {
 	return uc.gc.ReclaimOrphanBlobs(ctx, gracePeriod)
 }

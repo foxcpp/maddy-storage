@@ -350,6 +350,9 @@ func TestMoveConcurrentWithExpiredCleanup(t *testing.T) {
 	expireEntry(t, env, source.ID, orig.ID)
 	gate := &gatedCopyRepos{Container: env.container, entered: make(chan struct{}), resume: make(chan struct{})}
 	cleaner := uc
+	// Covers CleanDeleted's purge Tx only: the gc.DeleteUnreferencedBlobs claim
+	// Tx reads gc.repos, which New bound to the original container, so it stays
+	// ungated. No assertion here depends on it.
 	cleaner.repos = gate
 	ctx, cancel := context.WithTimeout(env.ctx, 10*time.Second)
 	var once sync.Once
