@@ -10,6 +10,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
+	"github.com/foxcpp/maddy-storage/internal/domain/message/service/flags"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
@@ -69,6 +70,7 @@ type Usecase struct {
 	blobLocker locker.Locker
 	dedup      dedup.Service
 	codec      *compress.Codec
+	flagOps    *flags.Flags
 }
 
 func New(
@@ -98,6 +100,7 @@ func New(
 		blobLocker: blobLocker,
 		dedup:      dedupStore,
 		codec:      codec,
+		flagOps:    flags.New(repos),
 	}
 	if uc.cfg.InlineMaxPartSize == 0 {
 		uc.cfg.InlineMaxPartSize = defaultInlineMaxPartSize
