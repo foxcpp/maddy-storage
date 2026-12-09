@@ -274,69 +274,9 @@ func TestDedup_HeaderOnlyContainerKeepsGeneratedName(t *testing.T) {
 	}
 }
 
-// TestDedup_CanDeduplicate pins all four branches of partEligible directly. Only
-// the "attachment, enabled, AttachmentsOnly" path is otherwise exercised
-// end-to-end, so the disabled branch, the filtering-off branch and the
-// case-insensitive comparison have no other coverage.
-func TestDedup_CanDeduplicate(t *testing.T) {
-	uc := newDedupEnv(t).usecase(dedup.Config{})
-
-	disposition := func(v string) *message.Disposition {
-		return &message.Disposition{Value: v}
-	}
-
-	cases := []struct {
-		name string
-		cfg  dedup.Config
-		data *message.ContentPartData
-		want bool
-	}{
-		{
-			name: "disabled rejects an attachment",
-			cfg:  dedup.Config{},
-			data: &message.ContentPartData{Disposition: disposition("attachment")},
-			want: false,
-		},
-		{
-			name: "filtering off admits a part without disposition",
-			cfg:  dedup.Config{Enabled: true},
-			data: &message.ContentPartData{},
-			want: true,
-		},
-		{
-			name: "filtering off admits an inline part",
-			cfg:  dedup.Config{Enabled: true},
-			data: &message.ContentPartData{Disposition: disposition("inline")},
-			want: true,
-		},
-		{
-			name: "uppercase attachment matches case-insensitively",
-			cfg:  dedup.Config{Enabled: true, AttachmentsOnly: true},
-			data: &message.ContentPartData{Disposition: disposition("ATTACHMENT")},
-			want: true,
-		},
-		{
-			name: "inline is rejected when only attachments count",
-			cfg:  dedup.Config{Enabled: true, AttachmentsOnly: true},
-			data: &message.ContentPartData{Disposition: disposition("inline")},
-			want: false,
-		},
-		{
-			name: "no disposition is rejected when only attachments count",
-			cfg:  dedup.Config{Enabled: true, AttachmentsOnly: true},
-			data: &message.ContentPartData{},
-			want: false,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			candidate := uc
-			candidate.cfg.Deduplicate = tc.cfg
-			require.Equal(t, tc.want, candidate.canDeduplicate(tc.data))
-		})
-	}
-}
+// TestDedup_CanDeduplicate moved to service/body together with the predicate:
+// canDeduplicate is now an unexported (*Stager) method, and the four branches
+// are pinned there by TestStagerCanDeduplicate.
 
 // TestDedup_FilteringOffDeduplicatesInlinePart backs "Every external part
 // qualifies when filtering is off" end to end: it proves the predicate's true

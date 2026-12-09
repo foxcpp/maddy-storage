@@ -49,6 +49,17 @@ type Config struct {
 	DefaultQuotas quota.EffectiveQuota
 }
 
+// bodyConfig projects the part-staging limits into the body service. It is
+// idempotent because New already applied the defaults to the receiver.
+func (c Config) bodyConfig() body.Config {
+	return body.Config{
+		InlineMaxPartSize:   c.InlineMaxPartSize,
+		MemoryBufferMaxSize: c.MemoryBufferMaxSize,
+		MaxPartNesting:      c.MaxPartNesting,
+		Deduplicate:         c.Deduplicate,
+	}
+}
+
 var (
 	ErrQuotaExceeded   = quota.ErrQuotaExceeded
 	ErrMessageTooLarge = quota.ErrMessageTooLarge
@@ -62,17 +73,28 @@ type repoProvider interface {
 	repos.HasTx
 }
 
+// The use case's repository container is a superset of what the services need,
+// so the same value wires all of them.
+var (
+	_ flags.Repos     = repoProvider(nil)
+	_ body.OrphanRepo = repoProvider(nil)
+)
+
 type Usecase struct {
-	cfg        Config
-	repos      repoProvider
-	searcher   searcher.Searcher
+	cfg      Config
+	repos    repoProvider
+	searcher searcher.Searcher
+
+	// blobStore, tempStore and blobLocker are still read by the reclamation path
+	// in delete.go and are the dependencies New builds the body services from.
 	blobStore  blob.Store
 	tempStore  blob.Store
 	blobLocker locker.Locker
-	dedup      dedup.Service
-	codec      *compress.Codec
-	flagOps    *flags.Flags
-	renderer   *body.Renderer
+
+	flagOps  *flags.Flags
+	renderer *body.Renderer
+	stager   *body.Stager
+	gc       *body.BlobGC
 }
 
 func New(
@@ -100,10 +122,6 @@ func New(
 		blobStore:  blobStore,
 		tempStore:  tempStore,
 		blobLocker: blobLocker,
-		dedup:      dedupStore,
-		codec:      codec,
-		flagOps:    flags.New(repos),
-		renderer:   body.NewRenderer(blobStore, codec),
 	}
 	if uc.cfg.InlineMaxPartSize == 0 {
 		uc.cfg.InlineMaxPartSize = defaultInlineMaxPartSize
@@ -117,6 +135,11 @@ func New(
 	if uc.cfg.DeletedEntryRetention == 0 {
 		uc.cfg.DeletedEntryRetention = defaultDeletedEntryRetention
 	}
+
+	uc.flagOps = flags.New(repos)
+	uc.renderer = body.NewRenderer(blobStore, codec)
+	uc.gc = body.NewBlobGC(blobStore, blobLocker, repos)
+	uc.stager = body.NewStager(uc.cfg.bodyConfig(), blobStore, tempStore, blobLocker, codec, dedupStore, uc.gc)
 	return uc, nil
 }
 

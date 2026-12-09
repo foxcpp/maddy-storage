@@ -1,7 +1,6 @@
 package messageusecase
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -12,60 +11,31 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
-	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"go.uber.org/zap"
 )
 
+// sizedReader reports a known length to the stager, which picks the memory or
+// temp-store buffer from it. strings.Reader exposes Len anyway; this keeps the
+// helper's explicit size authoritative for any reader.
+type sizedReader struct {
+	io.Reader
+	n int64
+}
+
+func (r sizedReader) Len() int { return int(r.n) }
+
 // bufferStoreMessage stores raw bytes as a message tree; test-only, superseded by PrepareMessage*.
 func (uc *Usecase) bufferStoreMessage(ctx context.Context, accountID uuid.UUID, modSeq folder.ModSeq, date time.Time, flags []string, size int64, mime io.Reader) (*message.Msg, error) {
-	msgID := uuid.NewV7()
-	log := contextlib.Logger(ctx).With(zap.Stringer("message_id", msgID))
-	ctx = contextlib.WithLogger(ctx, log)
-
-	buff, err := uc.tempBuffer(ctx, accountID, size, mime)
-	if err != nil {
-		return nil, fmt.Errorf("buffer msg: %w", err)
-	}
-	defer func(buff Buffer) {
-		err := buff.Close()
-		if err != nil {
-			log.Error("failed to delete temporary buffer", zap.Error(err))
-		}
-	}(buff)
-
-	r, err := buff.Open(ctx)
-	if err != nil {
-		return nil, storeerrors.InternalError{Reason: fmt.Errorf("open msg buffer: %w", err)}
-	}
-	defer r.Close()
-
-	bufR := bufio.NewReader(r)
-	stager := &partStager{Usecase: uc}
-	parts, err := stager.storeParts(ctx, accountID, msgID, bufR)
-	if err != nil {
-		if discardErr := stager.discard(); discardErr != nil {
-			return nil, errors.Join(err, discardErr)
-		}
-		stager = &partStager{Usecase: uc}
-		log.Error("failed to store as message tree, will try storing as raw", zap.Error(err))
-		part, err := stager.storeRawPart(ctx, accountID, msgID, buff)
-		if err != nil {
-			return nil, errors.Join(fmt.Errorf("store raw part: %w", err), stager.discard())
-		}
-		parts = []message.NewPart{*part}
-	}
-
-	prepared, err := stager.finalize(ctx, &message.NewMsg{
-		ID:      msgID,
-		ModSeq:  modSeq,
-		Date:    date,
-		Flags:   flags,
-		Content: &message.ContentData{},
-		Parts:   parts,
-	})
+	prepared, err := uc.stager.RawMessage(ctx, accountID, sizedReader{Reader: mime, n: size})
 	if err != nil {
 		return nil, err
 	}
+	prepared.Message.ModSeq = modSeq
+	prepared.Message.Date = date
+	prepared.Message.Flags = flags
+
+	log := contextlib.Logger(ctx).With(zap.Stringer("message_id", prepared.Message.ID))
+
 	msg, err := message.New(prepared.Message, contextlib.GetAdditionalMeta(ctx))
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("create message object: %w", err), uc.RemoveDanglingParts(ctx, prepared))
@@ -76,7 +46,8 @@ func (uc *Usecase) bufferStoreMessage(ctx context.Context, accountID uuid.UUID, 
 	}
 
 	if err := prepared.Close(); err != nil {
-		log.Error("failed to release blob locks after commit", zap.Stringer("account_id", accountID), zap.Error(err))
+		log.Error("failed to release blob locks after commit",
+			zap.Stringer("account_id", accountID), zap.Error(err))
 	}
 	return msg, nil
 }

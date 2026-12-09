@@ -1,4 +1,4 @@
-package messageusecase
+package body
 
 import (
 	"bufio"
@@ -19,30 +19,30 @@ import (
 	"go.uber.org/zap"
 )
 
-func (uc *partStager) storePartsTree(
+func (p *partStager) storePartsTree(
 	ctx context.Context,
 	accountID, msgID uuid.UUID,
 	path message.Path, header textproto.Header, reader *bufio.Reader,
 	orderOffset int, isMIMEPart, isInDigest bool,
 ) (parts []message.NewPart, err error) {
-	if len(path) > uc.cfg.MaxPartNesting {
+	if len(path) > p.cfg.MaxPartNesting {
 		return nil, ErrTooManyNestedParts
 	}
 
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.storePartsTree").End()
 
 	if isInDigest || mimeutils.HasNestedRFC822(header) {
-		return uc.storeRFC822(ctx, accountID, msgID, path, header, reader, orderOffset, isMIMEPart, isInDigest)
+		return p.storeRFC822(ctx, accountID, msgID, path, header, reader, orderOffset, isMIMEPart, isInDigest)
 	}
 
 	if mimeutils.IsMultipart(header) {
-		return uc.storeMultipart(ctx, accountID, msgID, path, header, reader, orderOffset, isMIMEPart)
+		return p.storeMultipart(ctx, accountID, msgID, path, header, reader, orderOffset, isMIMEPart)
 	}
 
-	return uc.storeLeafPart(ctx, accountID, msgID, path, header, reader, orderOffset, isMIMEPart)
+	return p.storeLeafPart(ctx, accountID, msgID, path, header, reader, orderOffset, isMIMEPart)
 }
 
-func (uc *partStager) storeLeafPart(
+func (p *partStager) storeLeafPart(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
@@ -56,9 +56,9 @@ func (uc *partStager) storeLeafPart(
 	partData := &message.ContentPartData{
 		IsMIMEPart: isMIMEpart,
 	}
-	uc.fillPartDataFromHeader(ctx, header, partData, false)
+	p.fillPartDataFromHeader(ctx, header, partData, false)
 	if !isMIMEpart {
-		uc.fillEnvelopeFromHeader(ctx, header, partData)
+		p.fillEnvelopeFromHeader(ctx, header, partData)
 	}
 
 	var headerBlob bytes.Buffer
@@ -73,9 +73,9 @@ func (uc *partStager) storeLeafPart(
 		zap.Int("header_size", headerBlob.Len()),
 		zap.Int("fields_count", header.Len()))
 
-	blob, err := uc.storePartBlob(ctx, accountID, msgID, partID,
+	blob, err := p.storePartBlob(ctx, accountID, msgID, partID,
 		io.MultiReader(bytes.NewReader(headerBlob.Bytes()), reader),
-		true, uc.canDeduplicate(partData))
+		true, p.canDeduplicate(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store leaf part %v blob: %w", path, err)
 	}
@@ -116,7 +116,7 @@ func (uc *partStager) storeLeafPart(
 	}}, nil
 }
 
-func (uc *partStager) storeMultipart(
+func (p *partStager) storeMultipart(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
@@ -131,9 +131,9 @@ func (uc *partStager) storeMultipart(
 	partData := &message.ContentPartData{
 		IsMIMEPart: isMIMEPart,
 	}
-	uc.fillPartDataFromHeader(ctx, header, partData, false)
+	p.fillPartDataFromHeader(ctx, header, partData, false)
 	if !isMIMEPart {
-		uc.fillEnvelopeFromHeader(ctx, header, partData)
+		p.fillEnvelopeFromHeader(ctx, header, partData)
 	}
 
 	var headerBlob bytes.Buffer
@@ -154,8 +154,8 @@ func (uc *partStager) storeMultipart(
 	}
 
 	// TODO: Save multipart preamble.
-	blob, err := uc.storePartBlob(ctx, accountID, msgID, partID,
-		bytes.NewReader(headerBlob.Bytes()), true, uc.canDeduplicate(partData))
+	blob, err := p.storePartBlob(ctx, accountID, msgID, partID,
+		bytes.NewReader(headerBlob.Bytes()), true, p.canDeduplicate(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store multipart root part %vblob: %w", path, err)
 	}
@@ -172,7 +172,7 @@ func (uc *partStager) storeMultipart(
 		Created:     blob.Created,
 	}}
 
-	partsCount, subparts, err := uc.storeMultipartSubparts(
+	partsCount, subparts, err := p.storeMultipartSubparts(
 		originalCtx,
 		accountID, msgID, path,
 		reader, boundary, orderOffset,
@@ -200,7 +200,7 @@ func (uc *partStager) storeMultipart(
 	return parts, nil
 }
 
-func (uc *partStager) storeMultipartSubparts(
+func (p *partStager) storeMultipartSubparts(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID, path message.Path,
 	reader *bufio.Reader, boundary string, orderOffset int,
@@ -216,7 +216,7 @@ func (uc *partStager) storeMultipartSubparts(
 			partPath = partPath.NextSibling()
 		}
 
-		childPart, err := uc.storePartsTree(ctx, accountID, msgID,
+		childPart, err := p.storePartsTree(ctx, accountID, msgID,
 			partPath, part.Header,
 			bufio.NewReader(part), orderOffset+1+len(parts),
 			true, isDigest,
@@ -231,7 +231,7 @@ func (uc *partStager) storeMultipartSubparts(
 	return partsCount, parts, nil
 }
 
-func (uc *partStager) storeRFC822InMIME(
+func (p *partStager) storeRFC822InMIME(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
@@ -247,7 +247,7 @@ func (uc *partStager) storeRFC822InMIME(
 	partData := &message.ContentPartData{
 		IsMIMEPart: true,
 	}
-	uc.fillPartDataFromHeader(ctx, mimeHeader, partData, isInDigest)
+	p.fillPartDataFromHeader(ctx, mimeHeader, partData, isInDigest)
 
 	// MIME header.
 	var mimeHeaderBlob bytes.Buffer
@@ -273,8 +273,8 @@ func (uc *partStager) storeRFC822InMIME(
 
 	// Nested message data.
 	nestedData := &message.ContentPartData{}
-	uc.fillPartDataFromHeader(ctx, nestedHeader, nestedData, false)
-	uc.fillEnvelopeFromHeader(ctx, nestedHeader, nestedData)
+	p.fillPartDataFromHeader(ctx, nestedHeader, nestedData, false)
+	p.fillEnvelopeFromHeader(ctx, nestedHeader, nestedData)
 
 	if err := textproto.WriteHeader(&nestedHeaderBlob, nestedHeader); err != nil {
 		return nil, MessageFormatError{
@@ -299,12 +299,12 @@ func (uc *partStager) storeRFC822InMIME(
 		addMultipartEnd = true
 	}
 
-	blob, err := uc.storePartBlob(ctx, accountID, msgID, partID,
+	blob, err := p.storePartBlob(ctx, accountID, msgID, partID,
 		io.MultiReader(
 			bytes.NewReader(mimeHeaderBlob.Bytes()),
 			bytes.NewReader(nestedHeaderBlob.Bytes()),
 			body,
-		), true, uc.canDeduplicate(partData))
+		), true, p.canDeduplicate(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store part header %v blob: %w", path, err)
 	}
@@ -352,7 +352,7 @@ func (uc *partStager) storeRFC822InMIME(
 			partsCount int
 			subparts   []message.NewPart
 		)
-		partsCount, subparts, err = uc.storeMultipartSubparts(
+		partsCount, subparts, err = p.storeMultipartSubparts(
 			originalCtx,
 			accountID, msgID, path,
 			reader, boundary, orderOffset,
@@ -371,7 +371,7 @@ func (uc *partStager) storeRFC822InMIME(
 		partData.MultipartLines++
 	} else if mimeutils.HasNestedRFC822(nestedHeader) {
 		var rfc822Part []message.NewPart
-		rfc822Part, err = uc.storePartsTree(originalCtx, accountID, msgID,
+		rfc822Part, err = p.storePartsTree(originalCtx, accountID, msgID,
 			path.FirstChild(), nestedHeader,
 			reader, orderOffset+1, false,
 			false)
@@ -384,7 +384,7 @@ func (uc *partStager) storeRFC822InMIME(
 	return parts, nil
 }
 
-func (uc *partStager) storeRFC822(
+func (p *partStager) storeRFC822(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
@@ -392,7 +392,7 @@ func (uc *partStager) storeRFC822(
 	orderOffset int, isMIMEPart, isInDigest bool,
 ) ([]message.NewPart, error) {
 	if isMIMEPart {
-		return uc.storeRFC822InMIME(
+		return p.storeRFC822InMIME(
 			ctx,
 			accountID, msgID,
 			path,
@@ -409,8 +409,8 @@ func (uc *partStager) storeRFC822(
 	partData := &message.ContentPartData{
 		IsMIMEPart: isMIMEPart,
 	}
-	uc.fillPartDataFromHeader(ctx, header, partData, false)
-	uc.fillEnvelopeFromHeader(ctx, header, partData)
+	p.fillPartDataFromHeader(ctx, header, partData, false)
+	p.fillEnvelopeFromHeader(ctx, header, partData)
 
 	// Outer RFC822 header.
 	var headerBlob bytes.Buffer
@@ -433,8 +433,8 @@ func (uc *partStager) storeRFC822(
 		}
 	}
 
-	blob, err := uc.storePartBlob(ctx, accountID, msgID, partID,
-		bytes.NewReader(headerBlob.Bytes()), false, uc.canDeduplicate(partData))
+	blob, err := p.storePartBlob(ctx, accountID, msgID, partID,
+		bytes.NewReader(headerBlob.Bytes()), false, p.canDeduplicate(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store part header %v blob: %w", path, err)
 	}
@@ -453,7 +453,7 @@ func (uc *partStager) storeRFC822(
 	}}
 
 	// Inner message. CT: whatever.
-	rfc822Part, err := uc.storePartsTree(originalCtx, accountID, msgID,
+	rfc822Part, err := p.storePartsTree(originalCtx, accountID, msgID,
 		path.FirstChild(), nestedHeader,
 		reader, orderOffset+1, false,
 		false)
@@ -471,7 +471,7 @@ func (uc *partStager) storeRFC822(
 	return parts, nil
 }
 
-func (uc *Usecase) fillEnvelopeFromHeader(ctx context.Context, header textproto.Header, data *message.ContentPartData) {
+func (s *Stager) fillEnvelopeFromHeader(ctx context.Context, header textproto.Header, data *message.ContentPartData) {
 	log := contextlib.Logger(ctx)
 	parsedHeader := gomail.Header{Header: gomessage.Header{Header: header}}
 
@@ -536,7 +536,7 @@ func (uc *Usecase) fillEnvelopeFromHeader(ctx context.Context, header textproto.
 	data.Envelope = envelope
 }
 
-func (uc *Usecase) fillPartDataFromHeader(
+func (s *Stager) fillPartDataFromHeader(
 	ctx context.Context, header textproto.Header, data *message.ContentPartData,
 	defaultToRFC822 bool,
 ) {
@@ -593,11 +593,11 @@ func (uc *Usecase) fillPartDataFromHeader(
 // canDeduplicate reports whether the deduplication configuration admits the part at
 // all. Only the disposition is decided here; the size threshold belongs to the
 // dedup service, which only knows the final size after the copy.
-func (uc *Usecase) canDeduplicate(data *message.ContentPartData) bool {
-	if !uc.cfg.Deduplicate.Enabled {
+func (s *Stager) canDeduplicate(data *message.ContentPartData) bool {
+	if !s.cfg.Deduplicate.Enabled {
 		return false
 	}
-	if !uc.cfg.Deduplicate.AttachmentsOnly {
+	if !s.cfg.Deduplicate.AttachmentsOnly {
 		return true
 	}
 	return data.Disposition != nil && strings.EqualFold(data.Disposition.Value, "attachment")

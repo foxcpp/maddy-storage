@@ -123,6 +123,7 @@ func TestMessage_CleanDanglingMessagesAttemptsEveryClaimedBlob(t *testing.T) {
 	storeDanglingMessage(t, ctx, r, blobs, "msg-two-part")
 
 	uc.blobStore = failDeleteStore{Store: blobs, failID: "msg-one-part"}
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 
 	err := uc.CleanDanglingMessages(ctx)
 	require.Error(t, err, "a failed unlink must be reported")
@@ -140,11 +141,13 @@ func TestMessage_CleanupUnlinkFailureRestoresTombstone(t *testing.T) {
 	const id = "failed-unlink"
 	storeDanglingMessage(t, ctx, r, blobs, id)
 	uc.blobStore = failDeleteStore{Store: blobs, failID: id}
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 	require.Error(t, uc.CleanDanglingMessages(ctx))
 	orphans, err := r.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{id}, orphans, "failed unlink must remain reclaimable")
 	uc.blobStore = blobs
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
 	_, err = blobs.Open(ctx, id)
 	require.ErrorIs(t, err, blob.ErrNotFound)
@@ -162,6 +165,7 @@ func TestMessage_CleanupCanceledUnlinkRestoresTombstone(t *testing.T) {
 		cancel()
 		return context.Canceled
 	}}
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 	require.ErrorIs(t, uc.CleanDanglingMessages(ctx), context.Canceled)
 	require.Equal(t, []string{id}, locks.acquired)
 	require.Equal(t, locks.acquired, locks.released)

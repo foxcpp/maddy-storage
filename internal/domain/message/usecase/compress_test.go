@@ -357,76 +357,9 @@ func TestCompressionRecordsInfo(t *testing.T) {
 		"with compression disabled the attachment must record none")
 }
 
-// TestCompressionSkipsEmptyBody pins both emptiness guards: the early io.EOF
-// return in storePartBlob and encodeInline's own guard, so a future refactor
-// that drops either fails loudly.
-//
-// A zero-length stored body is not reachable through the MIME tree storer: even
-// a part with no fields stores its "\r\n" header terminator, and the root part
-// of a header-only message stores its header. The raw fallback is the only
-// caller that can hand storePartBlob an empty reader (a zero-byte message whose
-// header read fails), so the guard is asserted there and through encodeInline.
-func TestCompressionSkipsEmptyBody(t *testing.T) {
-	uc, blobStore, acct := initMessageTestUsecaseWithConfig(t, Config{
-		Compress: compress.Config{Algorithm: compress.AlgorithmZstd},
-	})
-	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
-
-	// The raw fallback with an empty body must not hand anything to the codec.
-	stager := &partStager{Usecase: &uc}
-	part, err := stager.storeRawPart(ctx, acct.ID, uuid.NewV7(), memoryBuffer{})
-	require.NoError(t, err)
-	require.Equal(t, compress.Info{}, part.Compression, "an empty body must record no algorithm")
-	require.NotNil(t, part.InlineBlob, "an empty body is stored as a non-nil empty slice")
-	require.Empty(t, part.InlineBlob)
-
-	// encodeInline's contract directly: an empty input is never compressed, and
-	// a non-empty one is, so the guard is a real branch.
-	encoded, info, err := stager.encodeInline(nil)
-	require.NoError(t, err)
-	require.Empty(t, encoded)
-	require.Equal(t, compress.Info{}, info)
-
-	encoded, info, err = stager.encodeInline([]byte("hello"))
-	require.NoError(t, err)
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, info)
-	require.NotEqual(t, []byte("hello"), encoded)
-
-	// storeExternalBlob is unreachable from production with an empty reader:
-	// storePartBlob intercepts io.EOF and short reads and keeps those bodies
-	// inline, so the external branch always sees at least InlineMaxPartSize
-	// bytes. The test drives the helper directly to pin what it does anyway.
-	//
-	// The streaming codec still emits a frame for an empty body (13 bytes for
-	// zstd), so the record must name the algorithm those bytes were written
-	// with. Claiming Info{} would serve the frame itself as content.
-	empty, err := stager.storeExternalBlob(ctx, acct.ID, uuid.NewV7(), uuid.NewV7(),
-		bytes.NewReader(nil), false, false)
-	require.NoError(t, err)
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, empty.Info,
-		"the bytes stored for an empty body are a frame, so Info must name the codec")
-	require.Zero(t, empty.Size)
-
-	// Round-trip the stored octets: the frame must decode back to an empty body
-	// through the same path a reader uses, which fails if Info does not describe
-	// what was written.
-	require.Len(t, stager.pending, 1)
-	_, err = stager.pending[0].stage.Publish(ctx)
-	require.NoError(t, err)
-	stored := readExternalBlob(t, blobStore, empty.ExternalID)
-	require.NotEmpty(t, stored, "the codec writes a frame even for an empty body")
-	decoded, err := uc.codec.ReadBytes(empty.Info, []byte(stored))
-	require.NoError(t, err)
-	require.Empty(t, decoded, "the stored frame must decode back to the empty body")
-
-	// A part that does have a body — even one that is just a header terminator —
-	// is compressed, so the guard above is not skipping everything.
-	fx := compressionFixtureWith(t, nil)
-	msg := storeCompressionFixture(t, uc, acct.ID, fx)
-	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd},
-		thePart(t, msg, message.Path{2}).Compression)
-	require.Equal(t, fx.Parts["2"].Full, fetchPartFull(t, uc, msg, message.Path{2}))
-}
+// TestCompressionSkipsEmptyBody moved to service/body together with the staging
+// path: storePartBlob and encodeInline are unexported (*partStager) methods now
+// and the same empty-body guards are pinned there.
 
 // TestCompressionRootRFC822IsRecorded covers the top-level message/rfc822
 // literal in storeRFC822's !isMIMEPart branch. Every other fixture puts

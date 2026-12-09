@@ -1,10 +1,7 @@
 package messageusecase
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"runtime/trace"
@@ -12,75 +9,13 @@ import (
 	"uuid"
 
 	"github.com/emersion/go-message/textproto"
-	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/quota"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
-	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 	"go.uber.org/zap"
 )
-
-var ErrTooManyNestedParts = errors.New("message: too deeply nested multipart")
-
-type memReader struct{ *bytes.Reader }
-
-func (memReader) Close() error { return nil }
-
-type Buffer interface {
-	Open(ctx context.Context) (io.ReadCloser, error)
-	ReadBytes(ctx context.Context) ([]byte, error)
-	Len() int
-	Close() error
-}
-
-type memoryBuffer struct {
-	buf bytes.Buffer
-	len int
-}
-
-func (b memoryBuffer) Open(ctx context.Context) (io.ReadCloser, error) {
-	return memReader{Reader: bytes.NewReader(b.buf.Bytes())}, nil
-}
-
-func (b memoryBuffer) ReadBytes(ctx context.Context) ([]byte, error) {
-	return b.buf.Bytes(), nil
-}
-
-func (b memoryBuffer) Len() int {
-	return b.len
-}
-
-func (b memoryBuffer) Close() error {
-	return nil
-}
-
-type storeBuffer struct {
-	len      int
-	store    blob.Store
-	storeKey string
-}
-
-func (b storeBuffer) Open(ctx context.Context) (io.ReadCloser, error) {
-	return b.store.Open(ctx, b.storeKey)
-}
-
-func (b storeBuffer) ReadBytes(ctx context.Context) ([]byte, error) {
-	r, err := b.store.Open(ctx, b.storeKey)
-	if err != nil {
-		return nil, err
-	}
-	return io.ReadAll(r)
-}
-
-func (b storeBuffer) Len() int {
-	return b.len
-}
-
-func (b storeBuffer) Close() error {
-	return b.store.Delete(context.Background(), b.storeKey)
-}
 
 func (uc *Usecase) CreateMessage(
 	ctx context.Context,
@@ -128,25 +63,7 @@ func (uc *Usecase) PrepareMessage(
 	date time.Time, flags []string,
 	size int64, mime io.Reader,
 ) (*PreparedMessage, error) {
-	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.PrepareMessage").End()
-
-	buff, err := uc.tempBuffer(ctx, accountID, size, mime)
-	if err != nil {
-		return nil, fmt.Errorf("buffer msg: %w", err)
-	}
-	defer func(buff Buffer) {
-		err := buff.Close()
-		if err != nil {
-			contextlib.Logger(ctx).Error("failed to delete temporary buffer", zap.Error(err))
-		}
-	}(buff)
-
-	return uc.PrepareMessageBuffered(
-		ctx,
-		accountID,
-		date, flags,
-		buff,
-	)
+	return uc.stager.PrepareMessage(ctx, accountID, date, flags, size, mime)
 }
 
 func (uc *Usecase) PrepareMessageBodyBuffered(
@@ -155,37 +72,7 @@ func (uc *Usecase) PrepareMessageBodyBuffered(
 	date time.Time, flags []string,
 	header textproto.Header, buffer Buffer,
 ) (*PreparedMessage, error) {
-	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.PrepareMessageBodyBuffered").End()
-
-	msgID := uuid.NewV7()
-	log := contextlib.Logger(ctx).With(zap.Stringer("message_id", msgID))
-	ctx = contextlib.WithLogger(ctx, log)
-
-	r, err := buffer.Open(ctx)
-	if err != nil {
-		return nil, storeerrors.InternalError{Reason: fmt.Errorf("open msg buffer: %w", err)}
-	}
-	defer r.Close()
-
-	stager := &partStager{Usecase: uc}
-	parts, err := stager.storePartsWithParsedHeader(ctx, accountID, msgID, header, bufio.NewReader(r))
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("PrepareMessage: %w", err), stager.discard())
-	}
-
-	contextlib.Logger(ctx).Info("stored message parts",
-		zap.Stringer("msg_id", msgID),
-		zap.Int("parts_count", len(parts)),
-		zap.Int("size", buffer.Len()),
-	)
-
-	return stager.finalize(ctx, &message.NewMsg{
-		ID:      msgID,
-		Date:    date,
-		Flags:   flags,
-		Content: &message.ContentData{},
-		Parts:   parts,
-	})
+	return uc.stager.PrepareMessageBodyBuffered(ctx, accountID, date, flags, header, buffer)
 }
 
 func (uc *Usecase) PrepareMessageBuffered(
@@ -194,58 +81,11 @@ func (uc *Usecase) PrepareMessageBuffered(
 	date time.Time, flags []string,
 	buffer Buffer,
 ) (*PreparedMessage, error) {
-	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.PrepareMessageBuffered").End()
-
-	msgID := uuid.NewV7()
-	log := contextlib.Logger(ctx).With(zap.Stringer("message_id", msgID))
-	ctx = contextlib.WithLogger(ctx, log)
-
-	r, err := buffer.Open(ctx)
-	if err != nil {
-		return nil, storeerrors.InternalError{Reason: fmt.Errorf("open msg buffer: %w", err)}
-	}
-	defer r.Close()
-
-	stager := &partStager{Usecase: uc}
-	parts, err := stager.storeParts(ctx, accountID, msgID, bufio.NewReader(r))
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("PrepareMessage: %w", err), stager.discard())
-	}
-
-	contextlib.Logger(ctx).Info("stored message parts",
-		zap.Stringer("msg_id", msgID),
-		zap.Int("parts_count", len(parts)),
-		zap.Int("size", buffer.Len()),
-	)
-
-	return stager.finalize(ctx, &message.NewMsg{
-		ID:      msgID,
-		Date:    date,
-		Flags:   flags,
-		Content: &message.ContentData{},
-		Parts:   parts,
-	})
+	return uc.stager.PrepareMessageBuffered(ctx, accountID, date, flags, buffer)
 }
 
 func (uc *Usecase) RemoveDanglingParts(ctx context.Context, prepared *PreparedMessage) (err error) {
-	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.RemoveDanglingParts").End()
-	defer func() { err = errors.Join(err, prepared.Close()) }()
-	ctx = context.WithoutCancel(ctx)
-
-	log := contextlib.Logger(ctx)
-
-	for _, p := range prepared.Message.Parts {
-		log.Debug("deleting nested part",
-			zap.Stringer("nested_part_id", p.ID),
-			zap.Stringer("nested_part_path", p.Path))
-
-		if derr := uc.deleteNewPart(ctx, &p); derr != nil {
-			log.Error("failed to delete new part", zap.Error(derr))
-			err = errors.Join(err, derr)
-		}
-	}
-
-	return err
+	return uc.stager.RemoveDanglingParts(ctx, prepared)
 }
 
 func (uc *Usecase) AddMessageToFolder(
@@ -334,89 +174,4 @@ func (uc *Usecase) AddMessageToFolder(
 	}
 
 	return data, nil
-}
-
-func (uc *partStager) storeRawPart(
-	ctx context.Context, accountID uuid.UUID,
-	msgID uuid.UUID, tempBuf Buffer,
-) (part *message.NewPart, err error) {
-	rc, err := tempBuf.Open(ctx)
-	if err != nil {
-		return nil, storeerrors.InternalError{Reason: fmt.Errorf("open tempbuf: %v", err)}
-	}
-	defer rc.Close()
-
-	// The raw fallback stores a message that failed MIME tree parsing as one
-	// opaque blob. It has no part data to judge a disposition from, so it is
-	// never offered to deduplication: eligible=false keeps the generated name
-	// private, and cleanup can delete it outright, exactly as before the feature
-	// existed. A failed write is cleaned up by the service itself, which owns the
-	// writer.
-	blob, err := uc.storePartBlob(ctx, accountID, msgID, msgID, rc, false, false)
-	if err != nil {
-		return nil, storeerrors.InternalError{Reason: fmt.Errorf("store raw part: %v", err)}
-	}
-
-	return &message.NewPart{
-		ID:          msgID,
-		Path:        message.Path{1},
-		Content:     &message.ContentPartData{ContentSize: uint32(blob.Size)},
-		InlineBlob:  blob.Inline,
-		ExternalID:  blob.ExternalID,
-		Compression: blob.Info,
-		Deduped:     blob.Deduped,
-		Created:     blob.Created,
-	}, nil
-}
-
-func (uc *partStager) storePartsWithParsedHeader(
-	ctx context.Context, accountID uuid.UUID,
-	msgID uuid.UUID, header textproto.Header, bodyReader *bufio.Reader,
-) ([]message.NewPart, error) {
-	log := contextlib.Logger(ctx)
-	log.Debug("reusing root message header", zap.Int("fields_count", header.Len()))
-
-	parts, err := uc.storePartsTree(ctx, accountID, msgID, message.EmptyPath(),
-		header, bodyReader, 0, false, false)
-	if err != nil {
-		return nil, fmt.Errorf("store parts tree: %w", err)
-	}
-
-	log.Debug("mime parts saved", zap.Int("parts_count", len(parts)))
-
-	return parts, nil
-}
-
-func (uc *partStager) storeParts(ctx context.Context, accountID uuid.UUID, msgID uuid.UUID, reader *bufio.Reader) ([]message.NewPart, error) {
-	log := contextlib.Logger(ctx)
-
-	header, err := textproto.ReadHeader(reader)
-	if err != nil {
-		// TODO: Make it possible to distinguish malformed header errors (upstream issue)
-		return nil, fmt.Errorf("read header: %w", err)
-	}
-
-	log.Debug("read root message header", zap.Int("fields_count", header.Len()))
-
-	parts, err := uc.storePartsTree(ctx, accountID, msgID, message.EmptyPath(),
-		header, reader, 0, false, false)
-	if err != nil {
-		return nil, fmt.Errorf("store parts tree: %w", err)
-	}
-
-	log.Debug("mime parts saved", zap.Int("parts_count", len(parts)))
-
-	return parts, nil
-}
-
-type MessageFormatError struct {
-	Reason error
-}
-
-func (e MessageFormatError) Error() string {
-	return e.Reason.Error()
-}
-
-func (e MessageFormatError) Unwrap() error {
-	return e.Reason
 }

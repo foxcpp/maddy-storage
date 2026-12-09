@@ -14,11 +14,16 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
+	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
+	"github.com/foxcpp/maddy-storage/internal/domain/message/service/body"
+	"github.com/foxcpp/maddy-storage/internal/domain/message/service/flags"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
+	"github.com/foxcpp/maddy-storage/internal/pkg/compress"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
 	"github.com/stretchr/testify/require"
@@ -31,6 +36,53 @@ func initMessageTestUsecase(t *testing.T) (Usecase, *storememory.Store, *account
 	t.Helper()
 
 	return initMessageTestUsecaseWithConfig(t, Config{})
+}
+
+// rebuildBodyServices rebuilds the read and write services over the given
+// dependencies, exactly as New does. Tests call it after swapping one of them:
+// the services snapshot their dependencies at construction, so a probe assigned
+// to a Usecase field alone would be bypassed by the very call under test.
+func (uc *Usecase) rebuildBodyServices(blobs blob.Store, temp blob.Store, locks locker.Locker, dedupSvc dedup.Service) error {
+	codec, err := compress.New(uc.cfg.Compress)
+	if err != nil {
+		return err
+	}
+	uc.renderer = body.NewRenderer(blobs, codec)
+	uc.gc = body.NewBlobGC(blobs, locks, uc.repos)
+	uc.stager = body.NewStager(uc.cfg.bodyConfig(), blobs, temp, locks, codec, dedupSvc, uc.gc)
+	uc.flagOps = flags.New(uc.repos)
+	return nil
+}
+
+// swapBodyDeps replaces the dependencies of every body service and rebuilds
+// them. A nil blobs or temp keeps the current store; a nil locks keeps the
+// current locker. The deduplication service is rebuilt from uc.cfg after
+// dedupOverride is applied, exactly as New does. The Usecase fields the
+// reclamation path still reads are refreshed as well.
+//
+// Call it after replacing uc.repos: the rebuilt services capture it now.
+func (uc *Usecase) swapBodyDeps(t *testing.T, blobs, temp blob.Store, locks locker.Locker, dedupOverride func(dedup.Service) dedup.Service) {
+	t.Helper()
+
+	if blobs == nil {
+		blobs = uc.blobStore
+	}
+	if temp == nil {
+		temp = uc.tempStore
+	}
+	if locks == nil {
+		locks = uc.blobLocker
+	}
+
+	svc, err := dedup.New(uc.cfg.Deduplicate, blobs, temp)
+	require.NoError(t, err)
+	if dedupOverride != nil {
+		svc = dedupOverride(svc)
+	}
+	require.NoError(t, uc.rebuildBodyServices(blobs, temp, locks, svc))
+	uc.blobStore = blobs
+	uc.tempStore = temp
+	uc.blobLocker = locks
 }
 
 // initMessageTestUsecaseWithConfig builds a use case over a fresh in-memory
@@ -135,7 +187,7 @@ func TestMessage_ReleaseFailureAfterCommit(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			uc, _, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 			locks := &failingReleaseLocker{inner: lockmemory.New()}
-			uc.blobLocker = locks
+			uc.swapBodyDeps(t, nil, nil, locks, nil)
 			core, logs := observer.New(zap.ErrorLevel)
 			ctx := contextlib.WithLogger(context.Background(), zap.New(core))
 			raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000))
@@ -167,7 +219,7 @@ func TestMessage_ReleaseFailureAfterCommit(t *testing.T) {
 func TestMessage_ReleaseFailureDuringAbort(t *testing.T) {
 	uc, _, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	locks := &failingReleaseLocker{inner: lockmemory.New()}
-	uc.blobLocker = locks
+	uc.swapBodyDeps(t, nil, nil, locks, nil)
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000))
 	prepared, err := uc.PrepareMessage(ctx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
@@ -190,34 +242,9 @@ func TestMessage_DisabledDeduplicationUsesGeneratedNames(t *testing.T) {
 	require.NotZero(t, blobs.Len())
 }
 
-// TestMessage_ExternalPartAccountingCountLinesFalse pins what the counter reports
-// when the caller does not ask for lines. storeRFC822 is the one countLines=false
-// call site, and its blob is always a header ending in LF, so no message-level
-// assertion can distinguish correct accounting from a counter that records
-// LastByte (or lines) anyway. Assert the contract directly instead.
-func TestMessage_ExternalPartAccountingCountLinesFalse(t *testing.T) {
-	uc, _, acct := initMessageTestUsecase(t)
-	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
-
-	const lines = 200
-	body := strings.Repeat(strings.Repeat("a", 99)+"\r\n", lines)
-
-	msgID := uuid.NewV7()
-	stager := &partStager{Usecase: &uc}
-	blob, err := stager.storePartBlob(ctx, acct.ID, msgID, uuid.NewV7(),
-		strings.NewReader(body), false, false)
-	require.NoError(t, err)
-	require.NotEmpty(t, blob.ExternalID, "the body must be big enough to be external")
-
-	// Size is always counted: every caller needs it.
-	require.Equal(t, len(body), blob.Size)
-	// Neither lines nor the last byte are requested, so neither is reported. The
-	// produced blob still ends in LF; an implementation that records LastByte
-	// anyway contradicts storedBlob's documented invariant.
-	require.Zero(t, blob.Lines)
-	require.Zero(t, blob.LastByte)
-	require.NoError(t, stager.discard())
-}
+// TestMessage_ExternalPartAccountingCountLinesFalse moved to service/body with the
+// stager: storePartBlob is now an unexported (*partStager) method and the counter
+// contract is pinned there.
 
 // TestMessage_ExternalPartAccounting pins the size and line accounting of a part
 // that actually goes to the blob store. Every fixture in TestMessage_CreateMessage

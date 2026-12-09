@@ -203,6 +203,7 @@ func TestCleanupClaimRollbackLeavesRecoverableTombstone(t *testing.T) {
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
 	uc.blobLocker = l
 	uc.repos = &cleanupRollbackRepos{Container: container}
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 	require.ErrorIs(t, uc.CleanDanglingMessages(ctx), errCleanupClaimRollback)
 	require.Equal(t, []string{id}, l.acquired)
 	require.Equal(t, l.acquired, l.released)
@@ -211,6 +212,7 @@ func TestCleanupClaimRollbackLeavesRecoverableTombstone(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{id}, orphans)
 	uc.repos = container
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
 	_, err = blobs.Open(ctx, id)
 	require.ErrorIs(t, err, blob.ErrNotFound)
@@ -486,6 +488,7 @@ func TestCleanDeletedPurgesExactlyInspectedUIDs(t *testing.T) {
 
 	var calls [][]uint32
 	uc.repos = purgeUIDProbe{Container: env.container, calls: &calls}
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 
 	require.NoError(t, uc.CleanDeleted(env.ctx, acct.ID, inbox.ID))
 
@@ -547,6 +550,7 @@ func TestCleanDanglingMessagesOnlyDeletesUnreferenced(t *testing.T) {
 		Container: env.container,
 		entry:     folder.NewEntry(inbox.ID, adopted.ID, uids[0], adopted.ModSeq, time.Now()),
 	}
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 
 	require.NoError(t, uc.CleanDanglingMessages(env.ctx))
 

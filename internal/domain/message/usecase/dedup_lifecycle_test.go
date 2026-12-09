@@ -154,7 +154,7 @@ func multipartAttachments(bodies ...string) string {
 func TestDedup_MultipartLocksAcquireSortedBeforePublish(t *testing.T) {
 	uc, blobs, temp, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.blobLocker = l
+	uc.swapBodyDeps(t, nil, nil, l, nil)
 	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000), strings.Repeat("c", 20000))
 	_, err := createTestMessageRaw(t, uc, acct, raw)
 	require.NoError(t, err)
@@ -170,7 +170,7 @@ func TestDedup_MultipartLocksAcquireSortedBeforePublish(t *testing.T) {
 func TestDedup_DuplicateMultipartNameAcquiresOneLock(t *testing.T) {
 	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.blobLocker = l
+	uc.swapBodyDeps(t, nil, nil, l, nil)
 	body := strings.Repeat("x", 20000)
 	_, err := createTestMessageRaw(t, uc, acct, multipartAttachments(body, body))
 	require.NoError(t, err)
@@ -182,7 +182,7 @@ func TestDedup_DuplicateMultipartNameAcquiresOneLock(t *testing.T) {
 func TestDedup_PreparedReleaseIsIdempotent(t *testing.T) {
 	uc, blobs, _, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.blobLocker = l
+	uc.swapBodyDeps(t, nil, nil, l, nil)
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 	raw := attachmentMessageRaw("a.txt", strings.Repeat("a", 20000))
 	prepared, err := uc.PrepareMessage(ctx, acct.ID, time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
@@ -195,7 +195,7 @@ func TestDedup_PreparedReleaseIsIdempotent(t *testing.T) {
 func TestDedup_LockTimeoutDiscardsStagesAndReleasesReverse(t *testing.T) {
 	uc, blobs, temp, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs, failAt: 3}
-	uc.blobLocker = l
+	uc.swapBodyDeps(t, nil, nil, l, nil)
 	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000), strings.Repeat("c", 20000))
 	_, err := createTestMessageRaw(t, uc, acct, raw)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -236,8 +236,9 @@ func (s failingPublishStage) Publish(ctx context.Context) (bool, error) {
 func TestDedup_PublishFailureCleansPublishedAndStagedParts(t *testing.T) {
 	uc, blobs, temp, acct := initDedupTestUsecase(t, dedup.DefaultConfig(true))
 	l := &recordingBlobLocker{inner: lockmemory.New(), blobs: blobs}
-	uc.blobLocker = l
-	uc.dedup = &failingPublishService{Service: uc.dedup}
+	uc.swapBodyDeps(t, nil, nil, l, func(svc dedup.Service) dedup.Service {
+		return &failingPublishService{Service: svc}
+	})
 	raw := multipartAttachments(strings.Repeat("a", 20000), strings.Repeat("b", 20000))
 	_, err := createTestMessageRaw(t, uc, acct, raw)
 	require.ErrorIs(t, err, errPublishTest)
@@ -372,30 +373,6 @@ func deepMultipartContent(depth int) string {
 // multipart itself.
 func deepSiblingContent(depth int) string {
 	return "Content-Type: multipart/mixed; boundary=lvl0\r\n\r\n" + deepMultipartContent(depth)
-}
-
-// attachmentWithDeepSiblingRaw builds a message whose first sibling is a large
-// attachment and whose second sibling nests so deeply that storing it fails.
-func attachmentWithDeepSiblingRaw(body string) string {
-	return "From: a@example.com\r\n" +
-		"To: b@example.com\r\n" +
-		"Subject: t\r\n" +
-		"MIME-Version: 1.0\r\n" +
-		"Content-Type: multipart/mixed; boundary=xyz\r\n" +
-		"\r\n" +
-		"--xyz\r\n" +
-		"Content-Type: text/plain\r\n" +
-		"\r\n" +
-		"hello\r\n" +
-		"--xyz\r\n" +
-		"Content-Type: application/octet-stream\r\n" +
-		"Content-Disposition: attachment; filename=\"a.txt\"\r\n" +
-		"Content-Transfer-Encoding: binary\r\n" +
-		"\r\n" +
-		body + "\r\n" +
-		"--xyz\r\n" +
-		deepSiblingContent(11) +
-		"--xyz--\r\n"
 }
 
 // prepareDanglingMessage buffers and stores a message without a folder entry, so
@@ -623,6 +600,7 @@ func TestDedup_SweepLeavesBlobWhenClaimRollsBack(t *testing.T) {
 
 	// Perform the claim, then fail the callback so the transaction rolls back.
 	uc.repos = rollbackAfterClaim{Container: container}
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 
 	err := uc.ReclaimOrphanBlobs(ctx, 0)
 	require.Error(t, err, "the aborted transaction must be reported")
@@ -633,6 +611,7 @@ func TestDedup_SweepLeavesBlobWhenClaimRollsBack(t *testing.T) {
 
 	// Read the row through the unwrapped container.
 	uc.repos = container
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 	orphans, err := uc.repos.Message().OrphanExternalIDs(ctx, time.Now().Add(time.Hour), 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{tombstoned}, orphans,
@@ -689,6 +668,7 @@ func TestDedup_SweepLocksCandidateThroughUnlink(t *testing.T) {
 		claimHeld = len(ids) == 1 && ids[0] == id && len(l.acquired) == 1 && l.acquired[0] == id && len(l.released) == 0
 		return r.ClaimExpiredOrphanExternalIDs(ctx, ids, cutoff)
 	}}
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 	uc.blobStore = sweepProbeBlob{Store: blobs, delete: func(ctx context.Context, name string) error {
 		deleteHeld = name == id && len(l.acquired) == 1 && l.acquired[0] == id && len(l.released) == 0
 		return blobs.Delete(ctx, name)
@@ -711,6 +691,7 @@ func TestDedup_SweepSkipsUnclaimedCandidate(t *testing.T) {
 	uc.repos = sweepProbeRepos{Container: container, claim: func(_ context.Context, _ message.Repo, _ []string, _ time.Time) ([]string, error) {
 		return nil, nil
 	}}
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 0))
 	require.NotEmpty(t, readExternalBlob(t, blobs, id))
 	require.Equal(t, []string{id}, l.acquired)
@@ -815,6 +796,7 @@ func TestDedup_SweepPositiveSubsecondGrace(t *testing.T) {
 			setPendingSince(t, ctx, db, id, stamp)
 		}
 	}}
+	uc.swapBodyDeps(t, nil, nil, nil, nil)
 	require.NoError(t, uc.ReclaimOrphanBlobs(ctx, 200*time.Millisecond))
 	_, err := blobs.Open(ctx, ids[0])
 	require.ErrorIs(t, err, blob.ErrNotFound, "the older tombstone must be reclaimed")

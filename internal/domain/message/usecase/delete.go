@@ -19,27 +19,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// releaseBlob disposes of a blob written by an operation that is now failing or
-// being rolled back. A generated name is private to the write, so deleting it
-// outright is safe. A deduplicated name may belong to somebody else: only the
-// writer that published it may release it, and only as a tombstone, because a
-// concurrent writer may already have adopted it.
-func (uc *Usecase) releaseBlob(ctx context.Context, id string, deduped, created bool) error {
-	if id == "" {
-		return nil
-	}
-	if !deduped {
-		return uc.blobStore.Delete(ctx, id)
-	}
-	if !created {
-		return nil
-	}
-	if err := uc.repos.Message().RegisterOrphanBlob(ctx, id); err != nil {
-		return fmt.Errorf("register orphan blob %s: %w", id, err)
-	}
-	return nil
-}
-
 // reclaimBatchSize bounds one sweep so it cannot hold the write lock for long.
 const reclaimBatchSize = 1000
 
@@ -122,10 +101,6 @@ func (uc *Usecase) reclaimOrphanBlob(ctx context.Context, externalID string, cut
 		return true, false, nil
 	}
 	return true, true, nil
-}
-
-func (uc *Usecase) deleteNewPart(ctx context.Context, p *message.NewPart) error {
-	return uc.releaseBlob(ctx, p.ExternalID, p.Deduped, p.Created)
 }
 
 type DeletedMsg struct {

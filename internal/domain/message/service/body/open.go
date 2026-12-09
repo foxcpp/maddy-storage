@@ -1,8 +1,8 @@
 // Package body renders stored message parts back to their MIME form and opens
-// their stored bytes.
+// their stored bytes, and stages new messages into the blob store.
 //
-// It is scoped to a single folder entry's message: the renderer never resolves
-// a folder path or a message ID, it only turns already-loaded parts into bytes.
+// It is scoped to one message: the renderer never resolves a folder path or a
+// message ID, it only works on the parts and buffers handed to it.
 package body
 
 import (
