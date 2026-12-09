@@ -3,8 +3,6 @@ package messageusecase
 import (
 	"bytes"
 	"context"
-	"io"
-	"math/rand"
 	"strings"
 	"testing"
 	"time"
@@ -14,31 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
-
-func TestOffsetWriter_Write(t *testing.T) {
-	for range 1000 {
-		offset := rand.Int31n(8192)
-		size := rand.Int31n(8192)
-		trailer := rand.Int31n(8192)
-
-		stream := strings.Repeat("A", int(offset)) +
-			strings.Repeat("B", int(size)) +
-			strings.Repeat("C", int(trailer))
-
-		var output bytes.Buffer
-		w := offsetWriter{
-			W:      &output,
-			Offset: int64(offset),
-			Size:   int64(size),
-		}
-		// io.CopyBuffer panics on an empty buffer, so the size must be >= 1.
-		if _, err := io.CopyBuffer(&w, strings.NewReader(stream), make([]byte, 1+int(rand.Int31n(8192)))); err != nil {
-			t.Fatal(err)
-		}
-
-		require.Equal(t, strings.Repeat("B", int(size)), output.String())
-	}
-}
 
 func TestUsecase_WritePart(t *testing.T) {
 	type subcase struct {

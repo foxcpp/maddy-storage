@@ -869,7 +869,7 @@ func TestOpenPartClosesExternalBlob(t *testing.T) {
 			part := reloaded.Parts[0]
 			require.NotEmpty(t, part.ExternalBlobID, "the part must be external for this test to mean anything")
 
-			rc, err := uc.openPart(env.ctx, &part)
+			rc, err := uc.renderer.Open(env.ctx, &part)
 			require.NoError(t, err)
 			_, err = io.Copy(io.Discard, rc)
 			require.NoError(t, err)
@@ -911,7 +911,7 @@ func TestOpenPartClosesBlobOnDecodeFailure(t *testing.T) {
 	env.blobs.Blobs[part.ExternalBlobID].Reset()
 	_, _ = env.blobs.Blobs[part.ExternalBlobID].Write(frame)
 
-	rc, err := uc.openPart(env.ctx, &part)
+	rc, err := uc.renderer.Open(env.ctx, &part)
 	if err != nil {
 		require.Nil(t, rc)
 	} else {
@@ -952,7 +952,7 @@ func TestOpenPartClosesBlobOnUnknownAlgorithm(t *testing.T) {
 	// Claim an algorithm no build knows, as a future release might.
 	part.Compression = compress.Info{Algorithm: "brotli"}
 
-	rc, err := uc.openPart(env.ctx, &part)
+	rc, err := uc.renderer.Open(env.ctx, &part)
 	require.Error(t, err, "an unknown algorithm must fail the read up front")
 	require.Nil(t, rc)
 	require.Contains(t, err.Error(), "brotli")
