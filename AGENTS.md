@@ -2,129 +2,152 @@
 
 ## Project Overview
 
-SQL-backed IMAP mail storage for [go-imap v2](https://github.com/emersion/go-imap) and Maddy Mail Server. Go 1.23+, SQLite (via GORM), with goose migrations.
+SQL-backed IMAP mail storage for [go-imap v2](https://github.com/emersion/go-imap) and Maddy Mail Server. **Go 1.27** (`go.mod` pins `go 1.27.0`). SQLite and PostgreSQL backends, both using **go-jet** over `database/sql` plus goose migrations — there is no ORM.
+
+Root package `maddystorage` (`components.go`, `config.go`, `container.go`, `new.go`) is the embeddable library: `New(Components, Config) (*Container, error)` wires usecases, searcher and locker; `Container.IMAP/Delivery/Manager/CLI` expose the adapters. `cmd/imapd` is a standalone server (stdlib `flag`); `cmd/imapctl` is the management CLI (urfave/cli).
 
 ## Architecture
 
-Clean/hexagonal architecture with strict layering — **never** import up:
+Strict layering. **Never import up**, and `internal/` must not import `pkg/`:
 
 ```
-cmd/              → Entrypoints (imapd server, imapctl CLI)
-pkg/imap2/        → IMAP protocol adapter (go-imap v2 imapserver handlers)
-pkg/cli/          → CLI adapter (urfave/cli commands)
-internal/domain/  → Business logic (entities, repos, usecases)
-internal/repository/ → Shared DB infrastructure (GORM, migrations)
+cmd/                 → entrypoints: imapd (server), imapctl (CLI)
+pkg/imap2/           → IMAP protocol adapter (go-imap v2 imapserver handlers)
+pkg/delivery/        → delivery adapter (adds messages to folders)
+pkg/managed/         → account/folder management API for embedding in maddy
+pkg/cli/             → urfave/cli command tree (db, account, folder, quotas; `messages` is an empty placeholder)
+internal/domain/     → entities, repo interfaces, usecases
+internal/repository/ → SQL infra: committed go-jet bindings (jetdb/), migrations, tx helpers
+internal/pkg/        → storeerrors, compress, repos (DI containers), repos/test (fixtures)
 ```
 
 ### Domain Modules (`internal/domain/`)
 
-Each domain has the same structure: **entity** (`foo.go`), **repo interface** (`repo.go`), **repository/** implementations, **usecase/** orchestration.
+Uniform shape per domain: **entity** (`foo.go`), **repo interface** (`repo.go`), `repository/` implementations, `usecase/` orchestration.
 
-- **account** — User accounts (ULID IDs). Creating an account auto-creates INBOX.
-- **folder** — Mailbox folders with tree hierarchy via `ParentID`/`Path`. Contains `Entry` (message↔folder link with IMAP UID). Has `IMAPRepo` for UID/ModSeq counters and `Watcher` for polling changes.
-- **message** — Messages with recursive MIME `Part` tree. Parts stored inline (≤8KB) or in external `blob.Store`.
-- **changelog** — Append-only event log for account/folder/message changes.
-- **blob** — `Store` interface for binary part storage (`fs` and `memory` implementations).
-- **metadata** — Simple `map[string]string` key-value bag used across entities.
+- **account** — accounts; creating one auto-creates INBOX.
+- **folder** — mailbox tree via `ParentID`/`Path`, `Entry` (message↔folder link carrying IMAP UID + ModSeq), `IMAPRepo` for UID/ModSeq counters, `Watcher` for polling changes, `recent/` per-folder `\Recent` tracking.
+- **message** — recursive MIME `Part` tree; parts inline (≤8 KiB, `defaultInlineMaxPartSize`) or in a `blob.Store`; `searcher/` (`metaonly` SQL metadata + `scan` body-scanning composite).
+- **changelog** — append-only event log.
+- **quota** — limits/usages; enforcement sits inside the message write transaction.
+- **blob** — `Store` interface (`store/fs`, `store/memory`, `StubStore`) and content-hash `dedup`.
+- **locker** — `Locker` interface (`flock` filesystem, `memory`).
+- **metadata** — `map[string]string` bag shared by entities.
 
-### Key Design Decisions
+Repository implementations split into `repository/core` (dialect-neutral conversion, DTOs, shared model usage), `repository/sqlite` and `repository/postgres` (statements only).
 
-- **UUIDv7 everywhere** (`uuid`) for all entity IDs — time-sortable, no DB sequences.
-- **ModSeq** (`folder.ModSeq` = `uint64`) for IMAP CONDSTORE — tracks change ordering per-account.
-- **Folder entries** (`folder.Entry`) are the join between folders and messages, carrying IMAP UID and ModSeq. Messages can exist in multiple folders.
-- **Error types** in `internal/pkg/storeerrors/` — use `NotExistsError`, `AlreadyExistsError`, `LogicError`, `ValidationError`. The IMAP layer (`pkg/imap2/error.go`) maps these to IMAP response codes via `errors.As`.
-- **Repository interfaces** live in the domain package (e.g. `folder.Repo`), implementations in `repository/` subdirs. `sqlcommon` packages hold shared SQL logic; `sqlite` packages hold SQLite-specific bits.
-- **Transactions**: Repos expose `Tx(ctx, readOnly, func(Repo) error)` — always use the `Repo` passed into the callback.
+**Two non-obvious rules:**
+
+- Repository packages must not import each other — not even the SQLite and PostgreSQL siblings. Duplicate the shared statement; see the note in `internal/domain/message/repository/postgres/doc.go`.
+- Usecases must not reference each other, even indirectly — cross-domain work lives in one usecase given the repos it needs. This holds for production code; `usecase/*_test.go` files do compose sibling usecases to build a realistic stack, so grep results there are expected.
+
+The PostgreSQL repositories import the **SQLite** generated model package `internal/repository/sqlite/jetdb/model`; PostgreSQL generates only `jetdb/table` (`-skip-model`). The model must stay type-compatible across dialects — `TestModelShape` (untagged, in `internal/repository/postgres`) guards it. Don't "fix" that import.
+
+## Key Design Decisions
+
+- **UUIDv7 everywhere** via the **Go standard library `uuid`** package (bare import `"uuid"`, `uuid.NewV7()`), not `github.com/google/uuid`. All entity IDs are time-sortable `uuid.UUID`.
+- **ModSeq** (`folder.ModSeq` = `uint64`) orders changes per account for CONDSTORE.
+- **Folder entries** join folders to messages with IMAP UID and ModSeq; one message can live in several folders.
+- **Errors** in `internal/pkg/storeerrors/` (`LogicError`, `InternalError`, `AlreadyExistsError`, `NotExistsError`, `ValidationError`) are mapped to IMAP response codes by `pkg/imap2/error.go` with `errors.As`. Quota sentinels (`ErrQuotaExceeded`, `ErrMessageTooLarge`) are matched with `errors.Is`.
+- **Transactions**: cross-repository work goes through `repos.Container.Tx(ctx, *TxOptions{ReadOnly, Isolation}, func(ctx, Repos) error)` — usecases call it with `nil` opts for read-write. Only `folder.Repo` additionally exposes its own `Tx(ctx, readOnly bool, func(r Repo) error)`. Always use the repo passed into the callback — nested transactions are unsupported and the callback-scoped repos must not be retained.
+- Deduplication and compression are **off by default** (`Config.Deduplicate` disabled, `Compress.Algorithm` empty). `imapd` enables them with `-deduplicate` / `-compress none|zstd|lzw`. Dedup defaults: blake2b, 16 KiB minimum, attachments only.
 
 ## Build & Test
 
+`Makefile` is the executable source of truth:
+
 ```sh
-# Build
-go build ./cmd/imapd
-go build ./cmd/imapctl
-
-# Unit tests
-go test ./...
-
-# Integration IMAP tests (uses in-memory SQLite by default)
-go test ./tests/imap2/...
-# The same suite against PostgreSQL (untagged; selected at run time)
-go test ./tests/imap2/... -test.db=postgres
-
-# imaptest scripted tests (requires external imaptest binary)
-go test -tags imaptest ./tests/imap2/ -test.imaptest=/path/to/imaptest
+make imapd imapctl        # build binaries into bin/ (gitignored)
+make unittest             # go test -count=1 ./...
+make unittest-pg          # TEST_DB=postgres go test -count=1 ./...   (starts a container)
+make imaptest             # go test -tags imaptest ./tests/imap2
+make imaptest-pg          # TEST_DB=postgres go test -tags imaptest -count=1 ./tests/imap2
+make test-compression     # imaptest suite with -test.compress=zstd
+make test-deduplication   # imaptest suite with -test.deduplication
+make test-full            # unittest imaptest unittest-pg imaptest-pg test-compression test-deduplication
+make lint                 # golangci-lint run ./...   (config v2, goimports formatter)
+make generate-jetdb       # regenerate committed go-jet bindings (needs docker for postgres)
 ```
 
-CGo vs non-CGo SQLite: both `mattn/go-sqlite3` (CGo) and `modernc.org/sqlite` (pure Go) are supported via build tags — see `implementation_cgo.go`/`implementation_modernc.go`.
-
-It is possible to have SQLite file available for direct access if
-`-test.sqlite-file`. Beginning of the log will contain a line like `temporary
-directory: /tmp/TestConcurrentInvisibleAppendDeleteSeqnum3526411936/001` where
-you can find and inspect test.db SQLite3 file. Note that the file exists only
-while the test is running so you need to pause execution using debugger or
-`time.Sleep` at the right point.
-
-## Test server startup
-
-It is possible to start a minimal IMAP server for manual testing. You need to
-have a temporary directory to store messages and DB sqlite file.
+Focused runs:
 
 ```sh
-# Initialize DB in /tmp/sqlite.db.
-go run ./cmd/imapctl --sqlite /tmp/sqlite.db db migrations-up
-
-# Create account foxcpp@maddy.test
-go run ./cmd/imapctl --sqlite /tmp/sqlite.db account create foxcpp@maddy.test
-
-# Start IMAP server on 127.0.0.1:1143.
-go run ./cmd/imapd -listen 127.0.0.1:1143 -blobfs /tmp/msgs -sqlite /tmp/imapsql2.db
+go test ./internal/domain/message/usecase/ -run TestAddMessage -v
+go test ./tests/imap2/ -run TestAppendFetchWithCompression -count=1 -v
+go test ./tests/imap2/ -run TestAppendFetchWithCompression -count=1 -test.db=postgres
+go test -short ./...                                                # skips container-backed tests
 ```
 
-Then you can connect to 127.0.0.1:1143 using any tool or IMAP client and run
-commands manually to verify behavior.
+Tests are untagged and pick a backend at **run time**. `go test -tags postgres ./...` only adds the dedicated `internal/repository/postgres` test suite; it does *not* select a backend. That suite has its own fixture and a differently named flag, `-test.pg-dsn` (not `-test.postgres-dsn`).
 
-### PostgreSQL backend
+### Test flags
 
-`imapd` and `imapctl` accept exactly one backend: either a SQLite path
-(`-sqlite` / `--sqlite`) or a PostgreSQL DSN (`-postgres` / `--postgres`).
-Supplying both, or neither, is a fatal error naming both flags.
+Declared in `internal/pkg/repos/test/testrepos.go`, `pgfixture`, `tests/imap2/utils/server.go`:
+
+| Flag | Env | Meaning |
+|---|---|---|
+| `-test.db=sqlite\|postgres` | `TEST_DB` | backend for shared fixtures (default sqlite) |
+| `-test.sqlite-file` | — | use a file instead of in-memory SQLite; the log prints the temp dir |
+| `-test.postgres-dsn` | `TEST_PG_DSN` | reuse an existing server instead of testcontainers |
+| `-test.compress=none\|zstd\|lzw` | — | compress parts stored by the test server |
+| `-test.deduplication` | — | force dedup on in every test server |
+| `-test.imap-log` | — | log IMAP commands |
+| `-test.imaptest`, `-test.imaptest-dir`, `-test.imaptest-rawlog` | — | scripted imaptest runs |
+
+**Gotcha:** these flags only exist in test binaries that link `internal/pkg/repos/test` (or `pgfixture`). Passing e.g. `-test.db` to `./pkg/imap2/` fails with `flag provided but not defined`, which is exactly why the `TEST_DB` env var exists — use it with `./...`.
+
+### Backends and build tags
+
+SQLite driver is chosen by build tag in `internal/repository/sqlite/implementation_*.go`:
+
+| Tags | Driver |
+|---|---|
+| *(none, CGo on)* | `mattn/go-sqlite3` (default) |
+| `-tags modernc` | `modernc.org/sqlite` (pure Go) |
+| `-tags turso` | `turso.tech/database/tursogo` (experimental; `cfg` params like cache/mmap are ignored) |
+| `-tags no_sqlite` | stub that fails on open |
+
+`CGO_ENABLED=0` alone does **not** build: `implementation_modernc.go` and `implementation_stub.go` both activate and redeclare `impl`/`open`. Pair it with `-tags modernc` (what CI does: `go test -tags modernc ./...`).
+
+`internal/repository/postgres/deps.go` is a `//go:build postgres` file whose only job is to hold blank `pgx`/`testcontainers` imports so `go mod tidy` keeps them as direct requirements.
+
+### imaptest
+
+Requires an external `imaptest` binary (dovecot/imaptest releases); the test skips if it is neither passed nor on `PATH`. Scripted cases live in `tests/imap2/imaptest/tests/` (baseline), `tests-condstore/` (CONDSTORE/Dovecot-derived), and `broken-tests/` (not run). Test files are forced to CRLF by `.gitattributes` — keep that if editing them. Known parser limitations are listed in `tests/imap2/README.md`.
+
+## go-jet code generation
+
+Generated bindings are **committed**, not built: `internal/repository/sqlite/jetdb/{model,table}` and `internal/repository/postgres/jetdb/table`. They are marked `DO NOT EDIT`. Regenerate with `make generate-jetdb` (or `-sqlite` / `-postgres`) after changing a migration; the PostgreSQL target spawns its own `postgres:16-alpine` container on port 55436.
+
+## Running a server manually
 
 ```sh
-docker run -d --rm --name pgman -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=maddy \
-  -p 55437:5432 postgres:16-alpine
+# SQLite
+go run ./cmd/imapctl --sqlite /tmp/mail.db db migrations-up
+go run ./cmd/imapctl --sqlite /tmp/mail.db account create foxcpp@maddy.test
+mkdir -p /tmp/msgs                      # blob dir must already exist (os.OpenRoot)
+go run ./cmd/imapd -listen 127.0.0.1:1143 -sqlite /tmp/mail.db -blobfs /tmp/msgs
+
+# PostgreSQL
+docker run -d --rm --name pgman -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=maddy -p 55437:5432 postgres:16-alpine
 DSN="host=127.0.0.1 port=55437 user=postgres password=pw dbname=maddy sslmode=disable"
-
-# Apply migrations (goose records them in goose_db_version).
 go run ./cmd/imapctl --postgres "$DSN" db migrations-up
-
-# Create account foxcpp@maddy.test
-go run ./cmd/imapctl --postgres "$DSN" account create foxcpp@maddy.test
-
-# Start IMAP server on 127.0.0.1:1144.
-go run ./cmd/imapd -listen 127.0.0.1:1144 -blobfs /tmp/msgs2 -postgres "$DSN"
+go run ./cmd/imapd -listen 127.0.0.1:1144 -postgres "$DSN" -blobfs /tmp/msgs
 ```
 
-The test suites are untagged and select the backend at run time with
-`-test.db=sqlite` (the default) or `-test.db=postgres`. The PostgreSQL fixture
-starts a testcontainers `postgres:16-alpine` server and clones a migrated
-template database per test; pass `-test.pg-dsn` to use an existing server
-instead:
+`imapd` uses stdlib `flag`, so options are single-dash. Exactly one of `-sqlite`/`-postgres` is required; both or neither is fatal. `imapd` also takes `-lockdir`, `-pprof` (serves `/debug/pprof` and `/debug/fgprof`), `-debug`. `imapctl` without `--blobfs` uses a stub blob store, which is fine for account/folder/quota commands.
 
-```sh
-go test ./tests/imap2/ -count=1 -test.db=sqlite
-go test ./tests/imap2/ -count=1 -test.db=postgres
-go test ./tests/imap2/ -count=1 -test.db=postgres -test.pg-dsn="$DSN"
-```
+Deployment and multi-process safety of the blob store (lock directory, dedup, retention, orphan sweeping) are documented in `docs/blob-store-locking.md` — read it before touching blob/cleanup code.
 
 ## Conventions
 
-- **Constructor pattern**: `NewFoo(args) (*Foo, error)` validates and returns entity with generated ULID and timestamps.
-- **Usecase structs** aggregate repo interfaces + config and are the only layer that orchestrates cross-domain logic (e.g. `messageusecase.Usecase` uses `folder.Repo`, `folder.IMAPRepo`, `message.Repo`, `blob.Store`, `changelog.Repo`).
-- **IMAP adapter** (`pkg/imap2/`): `Backend` holds usecases; `session` holds per-connection state (`selectedMbox`). Error translation is centralized in `asIMAPError()`.
-- **Test servers** (`tests/imap2/utils/server.go`): `TestServer(t)` wires all repos with in-memory SQLite + memory blob store for integration tests.
-- **Searcher** has two strategies: `metaonly` (SQL-based metadata search) and `scan` (reads blob content). `scan.New()` composes both.
-- **Migrations**: SQL files in `internal/repository/sqlite/migrations/`, auto-applied via goose on DB open.
-- **Folder paths** use `/` separator (`folder.PathSeparator`). INBOX is always uppercased (use `folder.FolderINBOX` constant)
+- **Constructors** are `NewFoo(args) (*Foo, error)`: validate, generate UUIDv7, set timestamps.
+- **Test fixtures**: `testrepos.New(t)` for a DB + repo container; `utils.TestServer(t, opts...)` (in `tests/imap2/utils/server.go`) for a full in-memory IMAP server (memory blob stores, a `flock` locker rooted in `t.TempDir()`) with options `Dedup`, `Compress`, `BlobStoreWrap`, `LockerWrap`, `WithQuotas`. Suites that must run on both dialects use the `fixtureDialect` interface instead of duplicating tests.
+- **Migrations**: goose, embedded via `//go:embed migrations/*.sql` in `internal/repository/{sqlite,postgres}/migrations/`. Applied by `imapctl db migrations-up` or `Cfg.MigrateOnOpen`.
+- **Searcher**: `scan.New` composes `metaonly` (SQL) with content scanning; a caller-supplied `Components.Searcher` must decode compressed bodies itself or SEARCH BODY/HEADER silently misses matches.
+- **Folder paths** use `/` (`folder.PathSeparator`); INBOX is always uppercased (`folder.FolderINBOX`); roles in `folder.Role` (`Trash` etc.).
+- `go-imap/v2` is replaced with the `foxcpp/go-imap` fork in `go.mod`; protocol-level fixes may belong there, not here.
+- Project-local skills `.opencode/skills/{imaptest-benchmarking,fgprof-walltime-profiling}` cover performance measurement.
 
 <!-- REPOWISE_AGENTS:START — Do not edit below this line. Auto-generated by Repowise. -->
 ## Codebase Intelligence for maddy-storage (Repowise)
