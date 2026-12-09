@@ -6,48 +6,40 @@ import (
 )
 
 // UpdatedMessage is a message whose flags changed, carrying its UID, seqnum and
-// the modseq of the change; an alias re-exported so adapters keep compiling
-// against messageusecase while the implementation lives in flags.
+// the modseq of the change.
 type UpdatedMessage = flags.UpdatedMessage
 
 // FlagChangeResult reports the outcome of a flag change, splitting updated from
-// rejected messages; an alias re-exported so adapters keep compiling against
-// messageusecase while the implementation lives in flags.
+// rejected messages.
 //
 // Rejected lists messages the UNCHANGEDSINCE guard kept out, with both the UID
 // and the seqnum populated: a sequence STORE reports seqnums in MODIFIED, a UID
 // STORE reports UIDs (RFC 7162 §3.1.3).
 type FlagChangeResult = flags.FlagChangeResult
 
-// PartSpecifier selects the MIME sections a render writes; an alias re-exported
-// so adapters keep compiling against messageusecase while the implementation
-// lives in body.
+// PartSpecifier selects the MIME sections a render writes.
 type PartSpecifier = body.PartSpecifier
 
 // WriteOptions controls one render: CTE decoding, the sections to write, header
-// field selection and the offset/size range; an alias re-exported so adapters
-// keep compiling against messageusecase while the implementation lives in body.
+// field selection and the offset/size range.
 type WriteOptions = body.WriteOptions
 
 // Buffer holds the raw octets of a message being staged and may be opened more
-// than once; an alias re-exported so adapters keep compiling against
-// messageusecase while the implementation lives in body.
+// than once.
 type Buffer = body.Buffer
 
 // PreparedMessage holds a staged message and its blob locks until commit or
-// abort; an alias re-exported so adapters keep compiling against messageusecase
-// while the implementation lives in body.
+// abort.
 type PreparedMessage = body.PreparedMessage
 
-// MessageFormatError and ErrTooManyNestedParts stay exported here so a caller
-// that matched them against the write path keeps compiling; the staging code
-// that returns them lives in body.
+// MessageFormatError is returned when a message cannot be parsed into parts.
 type MessageFormatError = body.MessageFormatError
 
+// ErrTooManyNestedParts is returned when a message nests multiparts deeper than
+// the configured limit.
 var ErrTooManyNestedParts = body.ErrTooManyNestedParts
 
-// PartSpecifier values re-exported so adapters keep compiling against
-// messageusecase while the implementation lives in body.
+// PartSpecifier values.
 const (
 	PartMIME    = body.PartMIME
 	PartHeader  = body.PartHeader

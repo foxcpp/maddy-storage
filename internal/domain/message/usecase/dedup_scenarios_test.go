@@ -274,10 +274,6 @@ func TestDedup_HeaderOnlyContainerKeepsGeneratedName(t *testing.T) {
 	}
 }
 
-// TestDedup_CanDeduplicate moved to service/body together with the predicate:
-// canDeduplicate is now an unexported (*Stager) method, and the four branches
-// are pinned there by TestStagerCanDeduplicate.
-
 // TestDedup_FilteringOffDeduplicatesInlinePart backs "Every external part
 // qualifies when filtering is off" end to end: it proves the predicate's true
 // branch is reachable from the store path, which a bare unit assertion cannot.

@@ -231,10 +231,6 @@ func TestMessage_DisabledDeduplicationUsesGeneratedNames(t *testing.T) {
 	require.NotZero(t, blobs.Len())
 }
 
-// TestMessage_ExternalPartAccountingCountLinesFalse moved to service/body with the
-// stager: storePartBlob is now an unexported (*partStager) method and the counter
-// contract is pinned there.
-
 // TestMessage_ExternalPartAccounting pins the size and line accounting of a part
 // that actually goes to the blob store. Every fixture in TestMessage_CreateMessage
 // is small enough to stay inline, so without this the counting on the external path

@@ -183,7 +183,7 @@ func partAtPath(t *testing.T, msg *message.NewMsg, path message.Path) *message.N
 
 // TestStagerSkipsEmptyBody pins both emptiness guards: the early io.EOF return in
 // storePartBlob and encodeInline's own guard, so a future refactor that drops
-// either fails loudly. Moved here from usecase with the staging path.
+// either fails loudly.
 //
 // A zero-length stored body is not reachable through the MIME tree storer: even
 // a part with no fields stores its "\r\n" header terminator, and the root part
@@ -268,10 +268,6 @@ func readStoreBlob(t *testing.T, store *storememory.Store, id string) string {
 	return string(data)
 }
 
-// TestStagerCanDeduplicate pins all four branches of canDeduplicate directly.
-// Only the "attachment, enabled, AttachmentsOnly" path is otherwise exercised
-// end-to-end, so the disabled branch, the filtering-off branch and the
-// case-insensitive comparison have no other coverage.
 func TestStagerCanDeduplicate(t *testing.T) {
 	disposition := func(v string) *message.Disposition {
 		return &message.Disposition{Value: v}
@@ -343,9 +339,6 @@ func mustCodec(t *testing.T) *compress.Codec {
 // call site, and its blob is always a header ending in LF, so no message-level
 // assertion can distinguish correct accounting from a counter that records
 // LastByte (or lines) anyway. Assert the contract directly instead.
-//
-// Moved here from usecase with the stager: storePartBlob is an unexported
-// (*partStager) method now.
 func TestMessage_ExternalPartAccountingCountLinesFalse(t *testing.T) {
 	stager, _, _ := newTestStager(t, Config{}, compress.Config{}, nil)
 	ctx := context.Background()

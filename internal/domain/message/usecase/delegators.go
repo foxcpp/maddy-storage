@@ -11,9 +11,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 )
 
-// This file holds the use case methods that no longer do any work of their own:
-// each one is a one-line delegation to the body or flags service that owns the
-// logic. They stay on *Usecase so the facade keeps its previous surface.
+// The use case methods that delegate to the body and flags services.
 
 // PrepareMessage saves parts without saving the message or initializing ModSeq.
 // The caller must release the guard after committing the message, or call

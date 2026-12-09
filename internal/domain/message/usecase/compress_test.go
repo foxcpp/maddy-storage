@@ -357,10 +357,6 @@ func TestCompressionRecordsInfo(t *testing.T) {
 		"with compression disabled the attachment must record none")
 }
 
-// TestCompressionSkipsEmptyBody moved to service/body together with the staging
-// path: storePartBlob and encodeInline are unexported (*partStager) methods now
-// and the same empty-body guards are pinned there.
-
 // TestCompressionRootRFC822IsRecorded covers the top-level message/rfc822
 // literal in storeRFC822's !isMIMEPart branch. Every other fixture puts
 // message/rfc822 inside a multipart, which routes to storeRFC822InMIME instead;
