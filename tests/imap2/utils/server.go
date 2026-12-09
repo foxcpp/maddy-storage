@@ -44,7 +44,7 @@ import (
 
 var (
 	flagIMAPLog = flag.Bool("test.imap-log", false, "Write IMAP commands to test log")
-	flagDedup   = flag.Bool("test.dedup-enabled", false,
+	flagDedup   = flag.Bool("test.deduplication", false,
 		"Force content-addressed deduplication of external parts on for every test server the suite builds")
 	flagCompress = flag.String("test.compress", compressNone,
 		"Compress newly stored message parts: none, zstd or lzw")
@@ -316,6 +316,8 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	// option below still wins over them.
 	if *flagDedup {
 		s.dedupConfig = dedup.DefaultConfig(true)
+		s.dedupConfig.MinSize = 0
+		s.dedupConfig.AttachmentsOnly = false
 	}
 	if *flagCompress != compressNone {
 		s.compressConfig = compressConfigForFlag(t, *flagCompress)

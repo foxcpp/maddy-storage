@@ -42,13 +42,33 @@ generate-jetdb-postgres: imapctl
 	@rm -rf $(TMPDIR)/maddy-jetdb-postgres
 	docker rm -f jetdb-pg >/dev/null
 
-.PHONY: unittest
+.PHONY: unittest unittest-pg
 unittest:
-	$(GO) test ./...
+	@echo Running unit tests using default DB...
+	$(GO) test -count=1 ./...
+unittest-pg:
+	@echo Rnning unit tests using PostgreSQL...
+	TEST_DB=postgres $(GO) test -count=1 ./...
 
-.PHONY: imaptest
+.PHONY: imaptest imaptest-pg
 imaptest:
-	$(GO) test -tags imaptest ./tests/imap2 
+	@echo Running unit tests using default DB...
+	$(GO) test -tags imaptest ./tests/imap2
+
+imaptest-pg:
+	@echo Running IMAP integrations tests using PostgreSQL....
+	TEST_DB=postgres $(GO) test -tags imaptest -count=1 ./tests/imap2
+
+test-compression:
+	@echo Running IMAP integration tests with body compression enabled...
+	$(GO) test -tags imaptest ./tests/imap2 -count=1 -test.compress=zstd
+
+test-deduplication:
+	@echo Running IMAP integration tests with attachment deduplication...
+	$(GO) test -tags imaptest ./tests/imap2 -count=1 -test.deduplication
+
+.PHONY: test-full
+test-full: unittest imaptest unittest-pg imaptest-pg test-compression test-deduplication;
 
 .PHONY: lint
 lint:

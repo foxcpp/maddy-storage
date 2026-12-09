@@ -63,20 +63,15 @@ func compressionFetchFixture() (raw, textPart, attachment string) {
 
 // TestAppendFetchWithCompression appends a multipart message whose attachment is
 // stored compressed, then requires BODY[], BODY[1], BODY[2] and RFC822.SIZE to
-// describe the plaintext. It also inspects the stored parts, so a run under
-// -test.compress cannot pass by silently storing everything verbatim.
-//
-// It is gated on the flag because run uncompressed it duplicates the pre-existing
-// fetch coverage and would not exercise the decode path this task adds.
+// describe the plaintext. It also inspects the stored parts so it cannot pass
+// by silently storing everything verbatim.
 func TestAppendFetchWithCompression(t *testing.T) {
-	if !utils.CompressForcedByFlag() {
-		t.Skip("compression is off; run with -test.compress=zstd or lzw to exercise the decode path")
-	}
-
 	ctx := t.Context()
 	raw, textPart, attachment := compressionFetchFixture()
 
-	s := utils.TestServer(t)
+	s := utils.TestServer(t,
+		utils.Compress(compress.Config{Algorithm: compress.AlgorithmZstd}),
+	)
 	s.Run()
 	defer s.Close()
 
@@ -147,11 +142,9 @@ func TestAppendFetchWithCompression(t *testing.T) {
 // appears in neither message must return nothing, so a searcher that matches
 // everything cannot pass.
 func TestSearchWithCompression(t *testing.T) {
-	if !utils.CompressForcedByFlag() {
-		t.Skip("compression is off; run with -test.compress=zstd or lzw to exercise the decode path")
-	}
-
-	s := utils.TestServer(t)
+	s := utils.TestServer(t,
+		utils.Compress(compress.Config{Algorithm: compress.AlgorithmZstd}),
+	)
 	s.Run()
 	defer s.Close()
 
