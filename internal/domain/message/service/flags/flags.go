@@ -41,10 +41,17 @@ type Repos interface {
 	repos.HasTx
 }
 
+// Flags applies flag changes to messages and reports the modseq they were
+// recorded at.
 type Flags struct {
 	repos Repos
 }
 
+// New returns a flag service over repos.
+//
+// The service keeps the Repos it is given, so a caller inside a transaction
+// constructs a per-transaction Flags and never retains one across the
+// transaction boundary.
 func New(repos Repos) *Flags {
 	return &Flags{repos: repos}
 }

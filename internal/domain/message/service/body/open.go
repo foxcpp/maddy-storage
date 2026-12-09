@@ -1,8 +1,3 @@
-// Package body renders stored message parts back to their MIME form and opens
-// their stored bytes, and stages new messages into the blob store.
-//
-// It is scoped to one message: the renderer never resolves a folder path or a
-// message ID, it only works on the parts and buffers handed to it.
 package body
 
 import (

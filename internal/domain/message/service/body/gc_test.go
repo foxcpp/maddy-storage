@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -141,23 +142,27 @@ func TestBlobGCDeletesOnlyAfterClaim(t *testing.T) {
 }
 
 // orphanFeedRepo forces OrphanExternalIDs to return a fixed candidate list, so a
-// test can drive the claim path for a blob the query would not select.
+// test can drive the claim path for a blob the query would not select. It counts
+// the calls it served, so a test can assert the sweep really asked it.
 type orphanFeedRepo struct {
 	repos.Container
-	ids []string
+	ids   []string
+	calls int32
 }
 
-func (r orphanFeedRepo) Message() message.Repo {
-	return orphanFeedMessageRepo{r.Container.Message(), r.ids}
+func (r *orphanFeedRepo) Message() message.Repo {
+	return orphanFeedMessageRepo{Repo: r.Container.Message(), ids: r.ids, calls: &r.calls}
 }
 
 // orphanFeedMessageRepo forwards message.Repo, replacing the orphan selection.
 type orphanFeedMessageRepo struct {
 	message.Repo
-	ids []string
+	ids   []string
+	calls *int32
 }
 
 func (r orphanFeedMessageRepo) OrphanExternalIDs(context.Context, time.Time, int) ([]string, error) {
+	atomic.AddInt32(r.calls, 1)
 	return r.ids, nil
 }
 
@@ -170,10 +175,12 @@ func TestBlobGCReclaimSkipsLiveBlob(t *testing.T) {
 	writeStoreBlob(t, env.blobs, id, "content")
 	env.storeMessageWithBlob(t, id)
 
-	gc := NewBlobGC(env.blobs, lockmemory.New(),
-		orphanFeedRepo{Container: env.container, ids: []string{id}})
+	feed := &orphanFeedRepo{Container: env.container, ids: []string{id}}
+	gc := NewBlobGC(env.blobs, lockmemory.New(), feed)
 	require.NoError(t, gc.ReclaimOrphanBlobs(env.ctx, 0))
 
+	require.Equal(t, int32(1), atomic.LoadInt32(&feed.calls),
+		"the sweep must have selected the forced candidate, not the SQL query")
 	require.NotEmpty(t, readStoreBlob(t, env.blobs, id),
 		"a referenced blob must survive the sweep")
 }

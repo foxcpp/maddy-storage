@@ -215,6 +215,18 @@ func TestStagerSkipsEmptyBody(t *testing.T) {
 	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, info)
 	require.NotEqual(t, []byte("hello"), encoded)
 
+	// The store path keeps a body that is not empty compressed too: storePartBlob
+	// takes the short-read branch and encodes it inline, so the positive control
+	// above is not the only place a non-empty body reaches the codec.
+	content := bytes.Repeat([]byte("hello "), 128)
+	inlineBlob, err := partStager.storePartBlob(ctx, acctID, uuid.NewV7(), uuid.NewV7(),
+		bytes.NewReader(content), false, false)
+	require.NoError(t, err)
+	require.NotEqual(t, compress.Info{}, inlineBlob.Info,
+		"a stored body must record the codec that encoded it")
+	require.NotEmpty(t, inlineBlob.Inline)
+	require.NotEqual(t, content, inlineBlob.Inline, "the stored bytes must differ from the input")
+
 	// storeExternalBlob is unreachable from production with an empty reader:
 	// storePartBlob intercepts io.EOF and short reads and keeps those bodies
 	// inline, so the external branch always sees at least InlineMaxPartSize

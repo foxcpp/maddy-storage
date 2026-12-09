@@ -60,7 +60,9 @@ func (uc *Usecase) rebuildBodyServices(blobs blob.Store, temp blob.Store, locks 
 // itself. The deduplication service is rebuilt from uc.cfg after dedupOverride
 // is applied, exactly as New does.
 //
-// Call it after replacing uc.repos: the rebuilt services capture it now.
+// Call it after replacing uc.repos: the rebuilt services capture it now, and
+// the rebuild reaches both the service graph and uc.gc, so a swap after uc.repos
+// was replaced is what makes the probe visible to reclamation too.
 func (uc *Usecase) swapBodyDeps(t *testing.T, blobs blob.Store, temp blob.Store, locks locker.Locker, dedupOverride func(dedup.Service) dedup.Service) {
 	t.Helper()
 

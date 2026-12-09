@@ -158,9 +158,9 @@ func (s *session) applyNewMessageUpdates(ctx context.Context, w *imapserver.Upda
 	// was reported by applyExpungeUpdates above or it belongs to an entry
 	// created after the client's snapshot. Repositories guarantee that by
 	// allocating the modseq in the same transaction as the write it orders
-	// (see messageusecase.DeleteByIDs and flagOp); without that, an append
-	// could commit a higher modseq while an older deletion is still pending,
-	// and this advance would silently discard it.
+	// (see messageusecase.DeleteByIDs and message/service/flags Flags); without
+	// that, an append could commit a higher modseq while an older deletion is
+	// still pending, and this advance would silently discard it.
 	if hasNewMessages && newAt.DeletesAt < newAt.CreatesAt {
 		newAt.DeletesAt = newAt.CreatesAt
 	}

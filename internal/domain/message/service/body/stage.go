@@ -1,8 +1,3 @@
-// Package body renders stored message parts back to their MIME form and opens
-// their stored bytes, and stages new messages into the blob store.
-//
-// It is scoped to one message: the renderer never resolves a folder path or a
-// message ID, it only works on the parts and buffers handed to it.
 package body
 
 import (
@@ -291,6 +286,10 @@ func (s *Stager) PrepareMessageBodyBuffered(
 // cannot be parsed into parts is stored as one opaque raw part. The caller owns
 // the returned PreparedMessage and must Close it after committing, or pass it to
 // RemoveDanglingParts on failure.
+//
+// The size handed to the buffer is rawSize(raw), which is 0 for a reader that
+// cannot report its length, so such a message always takes the in-memory branch
+// regardless of MemoryBufferMaxSize.
 func (s *Stager) RawMessage(ctx context.Context, accountID uuid.UUID, raw io.Reader) (*PreparedMessage, error) {
 	return s.rawMessage(ctx, accountID, rawSize(raw), raw)
 }

@@ -21,6 +21,8 @@ internal/repository/ → SQL infra: committed go-jet bindings (jetdb/), migratio
 internal/pkg/        → storeerrors, compress, repos (DI containers), repos/test (fixtures)
 ```
 
+`service/` holds logic shared by more than one usecase or by adapters that cannot reach a repository directly. A service takes domain types and primitives, never its domain's usecase type, and is addressed by IDs — never by a folder path. It may hold repository interfaces; it must not be imported by them.
+
 ### Domain Modules (`internal/domain/`)
 
 Uniform shape per domain: **entity** (`foo.go`), **repo interface** (`repo.go`), `repository/` implementations, `usecase/` orchestration.
