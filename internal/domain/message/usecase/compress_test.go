@@ -12,7 +12,6 @@ import (
 
 	"github.com/foxcpp/maddy-storage/internal/domain/account"
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
-	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/folder"
@@ -142,16 +141,6 @@ func (e *compressEnv) newAccount(name string) *account.Account {
 	acct, err := e.accounts.Create(e.ctx, name)
 	require.NoError(e.t, err)
 	return acct
-}
-
-// newUsecaseWithBlobStore builds a use case over the env's repositories but a
-// substituted blob store, so a test can observe the readers it hands out.
-func newUsecaseWithBlobStore(t *testing.T, env *compressEnv, cfg Config, store blob.Store) Usecase {
-	t.Helper()
-
-	uc, err := New(cfg, env.container, env.searcher, store, env.temp, env.locker)
-	require.NoError(t, err)
-	return uc
 }
 
 // fetchPartFull renders a part the way a client reads it back, header and body.
