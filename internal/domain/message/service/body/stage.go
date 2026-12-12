@@ -221,9 +221,26 @@ func (s *Stager) PrepareMessageBuffered(
 	defer r.Close()
 
 	stager := &partStager{Stager: s}
+
 	parts, err := stager.storeParts(ctx, accountID, msgID, bufio.NewReader(r))
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("PrepareMessage: %w", err), stager.discard())
+		originalErr := errors.Join(fmt.Errorf("PrepareMessage: %w", err), stager.discard())
+
+		if s.cfg.DisableRawStore {
+			return nil, originalErr
+		}
+
+		log.Error("failed to store parts, trying as raw", zap.Error(originalErr))
+
+		// r is in indeterminate state, need to reopen.
+		r.Close()
+		r, err := buffer.Open(ctx)
+		if err != nil {
+			return nil, storeerrors.InternalError{Reason: err}
+		}
+		defer r.Close()
+
+		return s.rawMessage(ctx, accountID, date, flags, int64(buffer.Len()), r)
 	}
 
 	contextlib.Logger(ctx).Info("stored message parts",
@@ -291,12 +308,19 @@ func (s *Stager) PrepareMessageBodyBuffered(
 // cannot report its length, so such a message always takes the in-memory branch
 // regardless of MemoryBufferMaxSize.
 func (s *Stager) RawMessage(ctx context.Context, accountID uuid.UUID, raw io.Reader) (*PreparedMessage, error) {
-	return s.rawMessage(ctx, accountID, rawSize(raw), raw)
+	return s.rawMessage(ctx, accountID, time.Time{}, nil, rawSize(raw), raw)
 }
 
 // rawMessage is RawMessage with an explicit size, so a caller that knows the
-// length buffering decision does not have to guess it.
-func (s *Stager) rawMessage(ctx context.Context, accountID uuid.UUID, size int64, raw io.Reader) (*PreparedMessage, error) {
+// length buffering decision does not have to guess it. date and flags are the
+// message metadata the caller wants recorded; the raw fallback stores them
+// exactly like a parsed message so a malformed message does not lose them.
+func (s *Stager) rawMessage(
+	ctx context.Context,
+	accountID uuid.UUID,
+	date time.Time, flags []string,
+	size int64, raw io.Reader,
+) (*PreparedMessage, error) {
 	msgID := uuid.NewV7()
 	log := contextlib.Logger(ctx).With(zap.Stringer("message_id", msgID))
 	ctx = contextlib.WithLogger(ctx, log)
@@ -336,6 +360,8 @@ func (s *Stager) rawMessage(ctx context.Context, accountID uuid.UUID, size int64
 
 	return stager.finalize(ctx, &message.NewMsg{
 		ID:      msgID,
+		Date:    date,
+		Flags:   flags,
 		Content: &message.ContentData{},
 		Parts:   parts,
 	})
@@ -416,8 +442,8 @@ func (s *Stager) PrependPartInline(ctx context.Context, msg *message.NewMsg, pat
 }
 
 // rawSize reports how many bytes raw can supply when that is known without
-// consuming it. An unknown size goes to the temp store, which is always
-// correct; guessing wrong here would only change where the buffer lives.
+// consuming it. An unknown size is reported as 0, which keeps the buffer in
+// memory; guessing too high here would only change where the buffer lives.
 func rawSize(raw io.Reader) int64 {
 	if lr, ok := raw.(interface{ Len() int }); ok {
 		return int64(lr.Len())

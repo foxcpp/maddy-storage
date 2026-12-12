@@ -65,7 +65,7 @@ func initDedupTestUsecaseDB(t *testing.T, cfg dedup.Config) (Usecase, *storememo
 	require.NoError(t, err)
 
 	uc, err := New(
-		Config{Deduplicate: cfg},
+		Config{Deduplicate: cfg, DisableRawStore: true},
 		container,
 		newSearcher(db),
 		blobStore, tempStore,

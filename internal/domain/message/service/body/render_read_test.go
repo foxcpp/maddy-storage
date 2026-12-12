@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
@@ -116,7 +117,7 @@ func stageRaw(t *testing.T, stager *Stager, raw string) *message.Msg {
 	t.Helper()
 
 	ctx := context.Background()
-	prepared, err := stager.rawMessage(ctx, uuid.NewV7(), int64(len(raw)), strings.NewReader(raw))
+	prepared, err := stager.rawMessage(ctx, uuid.NewV7(), time.Time{}, nil, int64(len(raw)), strings.NewReader(raw))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = prepared.Close() })
 

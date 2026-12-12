@@ -26,6 +26,9 @@ type Config struct {
 	MemoryBufferMaxSize int64
 	MaxPartNesting      int
 
+	// Do not store messages that fail parsing as raw one-part messages.
+	DisableRawStore bool
+
 	// How long a soft-deleted folder entry keeps its message alive after
 	// EXPUNGE before cleanup may remove the entry and, if
 	// nothing else references it, the message.
@@ -55,6 +58,7 @@ func (c Config) bodyConfig() body.Config {
 		MemoryBufferMaxSize: c.MemoryBufferMaxSize,
 		MaxPartNesting:      c.MaxPartNesting,
 		Deduplicate:         c.Deduplicate,
+		DisableRawStore:     c.DisableRawStore,
 	}
 }
 

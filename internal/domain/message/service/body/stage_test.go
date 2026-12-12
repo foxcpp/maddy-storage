@@ -3,6 +3,7 @@ package body
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"sort"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
@@ -101,7 +103,7 @@ func attachmentWithDeepSiblingRaw(body string) string {
 // publish-time tombstone.
 func TestStagerDiscardReleasesWithoutPublishing(t *testing.T) {
 	releaser := &recordingReleaser{}
-	cfg := Config{Deduplicate: dedup.DefaultConfig(true)}
+	cfg := Config{Deduplicate: dedup.DefaultConfig(true), DisableRawStore: true}
 	stager, blobs, temp := newTestStager(t, cfg, compress.Config{}, releaser)
 	ctx := context.Background()
 	acctID := uuid.NewV7()
@@ -335,6 +337,262 @@ func mustCodec(t *testing.T) *compress.Codec {
 	codec, err := compress.New(compress.Config{})
 	require.NoError(t, err)
 	return codec
+}
+
+// prepareMalformed stages raw through PrepareMessageBuffered, which must fail
+// to walk it as a MIME tree and take the raw fallback.
+func prepareMalformed(
+	t *testing.T, stager *Stager, acctID uuid.UUID,
+	date time.Time, flags []string, raw string,
+) *PreparedMessage {
+	t.Helper()
+
+	prepared, err := stager.PrepareMessageBuffered(context.Background(), acctID, date, flags,
+		memoryBuffer{buf: *bytes.NewBufferString(raw), len: len(raw)})
+	require.NoError(t, err, "a malformed message must still be storable")
+	t.Cleanup(func() { _ = prepared.Close() })
+	return prepared
+}
+
+// TestStagerRawFallbackStoresWholeMessage pins the fallback contract: a message
+// that cannot be walked as a MIME tree is stored as exactly one opaque part
+// carrying the whole input, with no metadata invented and nothing published.
+func TestStagerRawFallbackStoresWholeMessage(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "header line without colon",
+			raw:  "garbage without headers\r\n\r\nbody",
+		},
+		{
+			name: "binary garbage",
+			raw:  "\x00\x01\x02 binary garbage",
+		},
+		{
+			name: "multipart without boundary parameter",
+			raw:  "From: a@example.com\r\nContent-Type: multipart/mixed\r\n\r\nbody",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stager, blobs, temp := newTestStager(t, Config{}, compress.Config{}, nil)
+			prepared := prepareMalformed(t, stager, uuid.NewV7(), time.Time{}, nil, tc.raw)
+
+			require.Len(t, prepared.Message.Parts, 1, "the fallback stores one opaque part")
+			part := prepared.Message.Parts[0]
+			require.Equal(t, message.Path{1}, part.Path)
+			require.Equal(t, prepared.Message.ID, part.ID,
+				"the sole part is identified by the message ID")
+			require.Zero(t, part.Order)
+			require.False(t, part.Content.IsMIMEPart,
+				"the fallback part is a root part, not a MIME child")
+			require.Equal(t, []byte(tc.raw), part.InlineBlob,
+				"the stored octets must be byte-identical to the input")
+			require.Equal(t, uint32(len(tc.raw)), part.Content.ContentSize,
+				"the whole input counts as content, not as a header")
+			require.Zero(t, part.Content.HeaderSize)
+			require.Empty(t, part.ExternalID, "a body below the inline limit stays inline")
+			require.Equal(t, compress.Info{}, part.Compression)
+			require.False(t, part.Deduped)
+			require.False(t, part.Created, "an inline part publishes no blob")
+
+			require.Empty(t, storeNames(blobs), "the fallback must not touch the blob store")
+			require.Empty(t, storeNames(temp))
+
+			// The result must be committable: the same validation a successful
+			// staging result goes through.
+			msg, err := message.New(prepared.Message, nil)
+			require.NoError(t, err)
+			require.Equal(t, uint32(len(tc.raw)), msg.TotalSize)
+		})
+	}
+}
+
+// TestStagerRawFallbackPreservesMetadata pins that the fallback does not lose
+// the caller-supplied internal date and flags, which the parsed path records.
+func TestStagerRawFallbackPreservesMetadata(t *testing.T) {
+	stager, _, _ := newTestStager(t, Config{}, compress.Config{}, nil)
+	acctID := uuid.NewV7()
+	date := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	flags := []string{"\\Seen", "\\Flagged"}
+
+	prepared := prepareMalformed(t, stager, acctID, date, flags, "garbage without headers\r\n\r\nbody")
+	require.True(t, date.Equal(prepared.Message.Date), "internal date must survive the fallback")
+	require.Equal(t, flags, prepared.Message.Flags, "flags must survive the fallback")
+
+	msg, err := message.New(prepared.Message, nil)
+	require.NoError(t, err)
+	require.True(t, date.Equal(msg.ReceivedAt),
+		"the internal date becomes the received date of the stored message")
+	require.Equal(t, flags, msg.Flags)
+}
+
+// TestStagerRawFallbackCompressed pins that the fallback goes through the same
+// codec as a parsed part: the stored octets are compressed, the part names the
+// algorithm, and the message renders back to the exact input.
+func TestStagerRawFallbackCompressed(t *testing.T) {
+	stager, blobs, _ := newTestStager(t, Config{}, compress.Config{Algorithm: compress.AlgorithmZstd}, nil)
+	raw := "garbage without headers\r\n\r\n" + strings.Repeat("compress me ", 100)
+
+	prepared := prepareMalformed(t, stager, uuid.NewV7(), time.Time{}, nil, raw)
+	part := partAtPath(t, prepared.Message, message.Path{1})
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Compression)
+	require.NotEmpty(t, part.InlineBlob)
+	require.NotEqual(t, raw, string(part.InlineBlob), "the stored octets must be compressed")
+	require.Equal(t, uint32(len(raw)), part.Content.ContentSize,
+		"the size describes the plaintext, not the compressed frame")
+
+	decoded, err := stager.codec.ReadBytes(part.Compression, part.InlineBlob)
+	require.NoError(t, err)
+	require.Equal(t, raw, string(decoded), "the stored bytes must decode to the exact input")
+
+	// The reader side must see the stored message exactly as it was written:
+	// a client that APPENDs a malformed message and FETCHes it back gets the
+	// same bytes.
+	stored, err := message.New(prepared.Message, nil)
+	require.NoError(t, err)
+
+	var out strings.Builder
+	renderer := NewRenderer(blobs, stager.codec)
+	require.NoError(t, renderer.WritePart(context.Background(), stored, message.Path{1},
+		&out, WriteOptions{Specifier: PartDefault}))
+	require.Equal(t, raw, out.String())
+}
+
+// TestStagerRawFallbackDiscardsPartialStaging pins that a parse failure after
+// some parts were already staged leaves no trace of them: the result carries
+// only the raw part, and the stores hold only its blob.
+func TestStagerRawFallbackDiscardsPartialStaging(t *testing.T) {
+	releaser := &recordingReleaser{}
+	cfg := Config{Deduplicate: dedup.DefaultConfig(true)}
+	stager, blobs, temp := newTestStager(t, cfg, compress.Config{}, releaser)
+	acctID := uuid.NewV7()
+
+	// The attachment is staged before the deeply nested sibling fails the walk.
+	raw := attachmentWithDeepSiblingRaw(strings.Repeat("a", 20000))
+	prepared := prepareMalformed(t, stager, acctID, time.Time{}, nil, raw)
+
+	require.Len(t, prepared.Message.Parts, 1, "the partially staged tree must not leak into the result")
+	part := partAtPath(t, prepared.Message, message.Path{1})
+	require.Equal(t, message.Path{1}, part.Path)
+	require.Equal(t, uint32(len(raw)), part.Content.ContentSize)
+
+	// The only object is the raw part's own blob: the attachment staged before
+	// the deep sibling failed must not be published.
+	require.Equal(t, []string{part.ExternalID}, storeNames(blobs),
+		"the discarded attachment stage must not be published")
+	require.True(t, part.Created, "this write published the blob")
+
+	require.Empty(t, storeNames(temp), "the discarded staging temp objects must be cleaned up")
+	require.Empty(t, releaser.released, "nothing was committed, so no tombstone may be registered")
+	require.Equal(t, raw, readStoreBlob(t, blobs, part.ExternalID),
+		"the stored blob must be the whole input")
+}
+
+// TestStagerRawFallbackViaTempBuffer exercises the fallback over a buffer that
+// lives in the temp store, which forces the reopen after the failed parse.
+func TestStagerRawFallbackViaTempBuffer(t *testing.T) {
+	// Small enough that the message is buffered in the temp store, large enough
+	// that the raw part is stored externally.
+	cfg := Config{MemoryBufferMaxSize: 16}
+	stager, blobs, temp := newTestStager(t, cfg, compress.Config{}, nil)
+	acctID := uuid.NewV7()
+
+	raw := "header line without colon\r\n" + strings.Repeat("x", 20000)
+	date := time.Date(2021, 6, 7, 8, 9, 10, 0, time.UTC)
+	flags := []string{"\\Seen"}
+	prepared, err := stager.PrepareMessage(context.Background(), acctID, date, flags,
+		int64(len(raw)), strings.NewReader(raw))
+	require.NoError(t, err, "a malformed buffered message must still be storable")
+	t.Cleanup(func() { _ = prepared.Close() })
+
+	require.Len(t, prepared.Message.Parts, 1)
+	require.True(t, date.Equal(prepared.Message.Date),
+		"PrepareMessage must forward the internal date through the fallback")
+	require.Equal(t, flags, prepared.Message.Flags)
+	part := partAtPath(t, prepared.Message, message.Path{1})
+	require.Equal(t, uint32(len(raw)), part.Content.ContentSize)
+	require.Empty(t, part.InlineBlob, "a body above the inline limit is external")
+	require.NotEmpty(t, part.ExternalID)
+
+	wantName := acctID.String() + "_" + prepared.Message.ID.String() + "_" + prepared.Message.ID.String()
+	require.Equal(t, []string{wantName}, storeNames(blobs),
+		"both the staging buffer and the fallback buffer must leave no object behind")
+	require.Empty(t, storeNames(temp), "the temporary buffers must be deleted")
+	require.Equal(t, raw, readStoreBlob(t, blobs, part.ExternalID))
+}
+
+// failingCreateStore fails every Create, so the fallback's blob write fails.
+type failingCreateStore struct {
+	*storememory.Store
+	err error
+}
+
+func (s *failingCreateStore) Create(ctx context.Context, path string) (blob.Writer, error) {
+	return nil, s.err
+}
+
+// failingSecondOpenBuffer fails the second Open, as a temp store that loses the
+// buffered object between the parse attempt and the fallback would.
+type failingSecondOpenBuffer struct {
+	raw   string
+	opens int
+}
+
+func (b *failingSecondOpenBuffer) Open(ctx context.Context) (io.ReadCloser, error) {
+	b.opens++
+	if b.opens == 2 {
+		return nil, errors.New("reopen failed")
+	}
+	return memReader{Reader: bytes.NewReader([]byte(b.raw))}, nil
+}
+
+func (b *failingSecondOpenBuffer) ReadBytes(ctx context.Context) ([]byte, error) {
+	return []byte(b.raw), nil
+}
+
+func (b *failingSecondOpenBuffer) Len() int { return len(b.raw) }
+
+func (b *failingSecondOpenBuffer) Close() error { return nil }
+
+func TestStagerRawFallbackErrorPaths(t *testing.T) {
+	const malformed = "garbage without headers\r\n\r\nbody"
+
+	t.Run("raw store disabled reports the parse error", func(t *testing.T) {
+		stager, blobs, temp := newTestStager(t, Config{DisableRawStore: true}, compress.Config{}, nil)
+
+		prepared, err := stager.PrepareMessageBuffered(context.Background(), uuid.NewV7(), time.Time{}, nil,
+			memoryBuffer{buf: *bytes.NewBufferString(malformed), len: len(malformed)})
+		require.Error(t, err, "a malformed message must be rejected when the fallback is off")
+		require.Nil(t, prepared)
+		require.Contains(t, err.Error(), "read header", "the parse error must not be disguised")
+		require.Empty(t, storeNames(blobs))
+		require.Empty(t, storeNames(temp))
+	})
+
+	t.Run("blob create failure propagates", func(t *testing.T) {
+		blobs := storememory.New()
+		temp := storememory.New()
+		failing := &failingCreateStore{Store: blobs, err: errors.New("create failed")}
+		releaser := &recordingReleaser{}
+		svc, err := dedup.New(dedup.Config{}, failing, temp)
+		require.NoError(t, err)
+		stager := NewStager(Config{}, failing, temp, lockmemory.New(), mustCodec(t), svc, releaser)
+
+		// Above the inline limit, so the fallback has to create a blob.
+		raw := "garbage without headers\r\n\r\n" + strings.Repeat("x", 20000)
+		prepared, err := stager.PrepareMessageBuffered(context.Background(), uuid.NewV7(), time.Time{}, nil,
+			memoryBuffer{buf: *bytes.NewBufferString(raw), len: len(raw)})
+		require.Error(t, err, "a failed blob write must fail the staging")
+		require.Nil(t, prepared)
+		require.Contains(t, err.Error(), "create failed")
+		require.Empty(t, storeNames(blobs))
+		require.Empty(t, storeNames(temp))
+		require.Empty(t, releaser.released)
+	})
 }
 
 // TestMessage_ExternalPartAccountingCountLinesFalse pins what the counter reports

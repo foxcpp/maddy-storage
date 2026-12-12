@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
@@ -554,7 +555,7 @@ Subject: m2
 			ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
 			crlfText := strings.ReplaceAll(c.Text, "\n", "\r\n")
-			prepared, err := stager.rawMessage(ctx, uuid.NewV7(), int64(len(crlfText)), strings.NewReader(crlfText))
+			prepared, err := stager.rawMessage(ctx, uuid.NewV7(), time.Time{}, nil, int64(len(crlfText)), strings.NewReader(crlfText))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = prepared.Close() })
 

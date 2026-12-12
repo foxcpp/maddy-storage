@@ -29,6 +29,9 @@ type Config struct {
 	MemoryBufferMaxSize int64
 	MaxPartNesting      int
 
+	// Do not store messages that fail parsing as raw one-part messages.
+	DisableRawStore bool
+
 	// Deduplicate controls content-addressed storage of external parts.
 	Deduplicate dedup.Config
 }
