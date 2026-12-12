@@ -5,6 +5,9 @@ package imap2
 import (
 	"path/filepath"
 	"testing"
+
+	"github.com/foxcpp/go-imaptest"
+	"github.com/foxcpp/maddy-storage/tests/imap2/utils"
 )
 
 // CONDSTORE scripts are kept out of imaptest/tests so the original suite stays
@@ -16,5 +19,21 @@ func TestImaptestScriptedCondStore(t *testing.T) {
 	if err != nil {
 		t.Skip("unable to resolve source directory:", err)
 	}
-	runScriptedDir(t, filepath.Join(scriptsDir, "imaptest", "tests-condstore"))
+
+	imaptest.RunScriptedDir(t, imaptest.ScriptedConfig{
+		ImaptestPath: *imaptestBinary,
+		Server: func(t testing.TB) imaptest.TestServer {
+			srv := utils.TestServer(t)
+			username, password := srv.Account()
+			port := srv.RunTCP()
+			t.Cleanup(func() { srv.Close() })
+			return imaptest.TestServer{
+				Host:     "127.0.0.1",
+				Port:     port,
+				Username: username,
+				Password: password,
+			}
+		},
+		Rawlog: *imaptestRawLog,
+	}, filepath.Join(scriptsDir, "imaptest", "tests-condstore"))
 }

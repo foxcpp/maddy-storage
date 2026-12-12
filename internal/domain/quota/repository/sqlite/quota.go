@@ -171,7 +171,7 @@ func (r repo) TryAddUsage(ctx context.Context, accountID uuid.UUID, delta quota.
 
 		// The limits live in EffectiveQuota.Admits so both backends share one
 		// rule; this read-then-write sequence is safe only because SQLite
-		// serialises writers (see design D9 and the postgres twin).
+		// serialises writers (see postgres twin).
 		if !overrides.Effective(defaultValues).Admits(count, size) {
 			return nil
 		}

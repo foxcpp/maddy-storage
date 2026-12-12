@@ -9,5 +9,5 @@
 // Unlike every other ported repository, this one adds behaviour: TryAddUsage and
 // RemoveUsage lock the account's usage row before reading it, because PostgreSQL
 // runs at READ COMMITTED and the SQLite twin's plain read-then-write would lose
-// an increment (design D9). See the comments on those two methods.
+// an increment. See the comments on those two methods.
 package quotapostgres

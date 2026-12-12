@@ -120,20 +120,16 @@ func (s Container) Tx(ctx context.Context, opts *repos.TxOptions, f func(context
 }
 
 // New returns a container with the driver attached and every repository
-// constructed over it. Account, changelog (Task 8), folder and IMAP folder
-// (Task 9), quota (Task 11) and message (Task 12) are all wired; no getter
-// returns nil.
+// constructed over it.
 func New(_ ReposConfig, db postgres.DB) repos.Container {
 	return &Container{
-		postgresRepos: postgresRepos{
-			accounts:    accountpostgres.New(db),
-			folders:     folderpostgres.New(db),
-			imapFolders: folderpostgres.NewIMAP(db),
-			changeLog:   changelogpostgres.New(db),
-			message:     messagepostgres.New(db),
-			quota:       quotapostgres.New(db),
-		},
-		DB: db,
+		accounts:    accountpostgres.New(db),
+		folders:     folderpostgres.New(db),
+		imapFolders: folderpostgres.NewIMAP(db),
+		changeLog:   changelogpostgres.New(db),
+		message:     messagepostgres.New(db),
+		quota:       quotapostgres.New(db),
+		DB:          db,
 	}
 }
 
@@ -152,15 +148,13 @@ func NewDirect(
 	quota quota.Repo,
 ) repos.Container {
 	return &Container{
-		postgresRepos: postgresRepos{
-			accounts:    accounts,
-			folders:     folders,
-			imapFolders: imapFolders,
-			message:     message,
-			changeLog:   changeLog,
-			quota:       quota,
-		},
-		DB: db,
+		accounts:    accounts,
+		folders:     folders,
+		imapFolders: imapFolders,
+		message:     message,
+		changeLog:   changeLog,
+		quota:       quota,
+		DB:          db,
 	}
 }
 

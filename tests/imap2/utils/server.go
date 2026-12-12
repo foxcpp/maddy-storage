@@ -40,6 +40,8 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlcommon"
 	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/foxcpp/maddy-storage/pkg/imap2"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest"
 )
 
 var (
@@ -70,7 +72,9 @@ func (t *testAuth) Login(ctx context.Context, username, password string) (string
 }
 
 type Server struct {
-	T *testing.T
+	T testing.TB
+
+	Log *zap.Logger
 
 	Auth     *testAuth
 	Accounts accountusecase.Account
@@ -142,7 +146,7 @@ func CompressForcedByFlag() bool { return *flagCompress != compressNone }
 
 // compressConfigForFlag maps the -test.compress value to a codec configuration,
 // using the same three names as the imapd daemon.
-func compressConfigForFlag(t *testing.T, name string) compress.Config {
+func compressConfigForFlag(t testing.TB, name string) compress.Config {
 	t.Helper()
 
 	switch name {
@@ -285,10 +289,9 @@ func WithQuotas(q quota.EffectiveQuota) TestServerOption {
 	}
 }
 
-func TestServer(t *testing.T, opts ...TestServerOption) *Server {
+func TestServer(t testing.TB, opts ...TestServerOption) *Server {
 	tempBlobStore := storememory.New()
 	blobStore := storememory.New()
-	logger := bufferedLogger(t)
 
 	var (
 		repoContainer repos.Container
@@ -303,6 +306,7 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 	repoContainer = rc
 
 	s := &Server{}
+	s.Log = zaptest.NewLogger(t)
 	s.T = t
 	s.DB = db
 	s.BlobStore = blobStore
@@ -417,7 +421,7 @@ func TestServer(t *testing.T, opts ...TestServerOption) *Server {
 		imap2.Config{
 			InsecureAuth: true,
 			IODump:       *flagIMAPLog,
-		}, logger, s.Accounts, s.Folders, s.Message, s.Quota,
+		}, s.Log, s.Accounts, s.Folders, s.Message, s.Quota,
 		recents, watcher,
 	)
 	s.server = imapserver.New(s.Backend.Options())

@@ -36,7 +36,7 @@ var (
 // New returns a database and repository container for the backend selected
 // with -test.db, so a test suite can be pointed at another implementation
 // without changing its code.
-func New(t *testing.T) (sqlcommon.DB, repos.Container) {
+func New(t testing.TB) (sqlcommon.DB, repos.Container) {
 	t.Helper()
 
 	t.Logf("Using database %s", *flagDB)
@@ -59,7 +59,7 @@ func New(t *testing.T) (sqlcommon.DB, repos.Container) {
 // panics on duplicate flag registration.
 func DBImplementation() string { return *flagDB }
 
-func Sqlite(t *testing.T) (sqlite.DB, repos.Container) {
+func Sqlite(t testing.TB) (sqlite.DB, repos.Container) {
 	t.Helper()
 
 	t.Log("sqlite3 driver:", sqlite.DefaultImplementation())
@@ -92,7 +92,7 @@ func Sqlite(t *testing.T) (sqlite.DB, repos.Container) {
 // migrated template. The template already carries the schema, so migrations
 // stay off: re-running them would be a no-op at best and a version mismatch at
 // worst.
-func Postgres(t *testing.T) (postgres.DB, repos.Container) {
+func Postgres(t testing.TB) (postgres.DB, repos.Container) {
 	t.Helper()
 
 	pdb, err := postgres.New(pgfixture.ForTest(t), postgres.Cfg{

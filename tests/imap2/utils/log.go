@@ -17,7 +17,7 @@ import (
 // while doing so. Logging through testing.T from those goroutines races with
 // the test finishing (and is a no-op at best, a panic at worst). Buffering
 // keeps the log content without touching testing.T from the wrong goroutine.
-func bufferedLogger(t *testing.T) *zap.Logger {
+func bufferedLogger(t testing.TB) *zap.Logger {
 	w := &bufferedLogWriter{}
 	encoder := zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig())
 	core := zapcore.NewCore(encoder, zapcore.AddSync(w), zapcore.DebugLevel)

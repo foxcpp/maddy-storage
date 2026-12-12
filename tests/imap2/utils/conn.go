@@ -36,7 +36,7 @@ import (
 //
 // Mostly copy-pasted from github.com/foxcpp/maddy
 type Conn struct {
-	T        *testing.T
+	T        testing.TB
 	PortName string
 
 	WriteTimeout time.Duration
@@ -48,7 +48,7 @@ type Conn struct {
 	Scanner *bufio.Scanner
 }
 
-func TestConn(t *testing.T, c net.Conn) *Conn {
+func TestConn(t testing.TB, c net.Conn) *Conn {
 	return &Conn{
 		T:            t,
 		WriteTimeout: time.Minute,

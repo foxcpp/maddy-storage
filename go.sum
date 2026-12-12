@@ -54,6 +54,12 @@ github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeO
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
 github.com/foxcpp/go-imap/v2 v2.0.0-20261203043144-3bd0fc5db437 h1:qbVAUbtii/CmZbRnJZSH2cmqdVDNUYunDM9v/Ae1GMM=
 github.com/foxcpp/go-imap/v2 v2.0.0-20261203043144-3bd0fc5db437/go.mod h1:dhoFe2Q0PwLrMD7oZw8ODuaD0vLYPe5uj2wcOMnvh48=
+github.com/foxcpp/go-imaptest v0.0.0-20261212151751-afb473c83f72 h1:t2Pa5gE7ozZSXBEyPAaNujRXkbINIr0d2BYqDQzpNcY=
+github.com/foxcpp/go-imaptest v0.0.0-20261212151751-afb473c83f72/go.mod h1:WH51l1l72jtTb/Afz2kQ9EWcL2yWlrP02P45CDQLs00=
+github.com/foxcpp/go-imaptest v0.0.0-20261212163033-af53275febea h1:NRp+DzctvrxnmtdCV25WygSXdSYC+EuV3BjAAN/o850=
+github.com/foxcpp/go-imaptest v0.0.0-20261212163033-af53275febea/go.mod h1:WH51l1l72jtTb/Afz2kQ9EWcL2yWlrP02P45CDQLs00=
+github.com/foxcpp/go-imaptest v0.0.0-20261212191331-27691493059c h1:CUFLMWZ1xENSiB76Nvc+/xafS7S141sbm2ibkO+2n3Q=
+github.com/foxcpp/go-imaptest v0.0.0-20261212191331-27691493059c/go.mod h1:WH51l1l72jtTb/Afz2kQ9EWcL2yWlrP02P45CDQLs00=
 github.com/go-jet/jet/v2 v2.16.1 h1:gbU2gGVv/Nn0eiUsnSxO8ABIQLjx4oUzMb1uO/3sUtg=
 github.com/go-jet/jet/v2 v2.16.1/go.mod h1:MILY2HK89zo7ODycULCCWLnwNklbMJkw4L5notrLpIA=
 github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=

@@ -7,7 +7,7 @@ import (
 )
 
 type writer struct {
-	t      *testing.T
+	t      testing.TB
 	prefix string
 }
 
@@ -17,6 +17,6 @@ func (w writer) Write(p []byte) (n int, err error) {
 	return len(p), nil
 }
 
-func TestLogWriter(t *testing.T, prefix string) io.Writer {
+func TestLogWriter(t testing.TB, prefix string) io.Writer {
 	return writer{t: t, prefix: prefix}
 }

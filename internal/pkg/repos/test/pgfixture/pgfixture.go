@@ -49,7 +49,7 @@ const (
 
 // ForTest returns the DSN of a fresh database cloned from the migrated
 // template. The database is dropped when the test finishes.
-func ForTest(t *testing.T) (dsn string) {
+func ForTest(t testing.TB) (dsn string) {
 	t.Helper()
 
 	if testing.Short() {
@@ -61,7 +61,7 @@ func ForTest(t *testing.T) (dsn string) {
 
 // prepareTemplateDB returns the DSN of the administrative database for the whole test
 // binary, starting the server and building the template on first use.
-func prepareTemplateDB(t *testing.T) (dsn string) {
+func prepareTemplateDB(t testing.TB) (dsn string) {
 	t.Helper()
 
 	fixtureStart.Do(func() {
@@ -83,7 +83,7 @@ func prepareTemplateDB(t *testing.T) (dsn string) {
 // dropped in a cleanup registered *before* the clone's, so the clone goes first
 // (cleanups run last-in-first-out) and a shared -test.pg-dsn server does not
 // accumulate one template per call.
-func templateWithFixtures(t *testing.T, seed func(*sql.DB) error) string {
+func templateWithFixtures(t testing.TB, seed func(*sql.DB) error) string {
 	t.Helper()
 
 	adminDSN := prepareTemplateDB(t)
@@ -123,7 +123,7 @@ func dropTemplate(adminDSN, name string) error {
 
 // cloneTemplate creates a database cloned from preparedTemplateDB and returns its
 // DSN. The clone is dropped when t finishes.
-func cloneTemplate(t *testing.T, adminDSN, templateDB string) string {
+func cloneTemplate(t testing.TB, adminDSN, templateDB string) string {
 	t.Helper()
 
 	name := dbNameForTest(t.Name())
