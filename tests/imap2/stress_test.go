@@ -17,8 +17,11 @@ func TestImaptestDefaultStress10sec(t *testing.T) {
 		t.Skip("skipping stress testing in short mode")
 	}
 
+	args := &imaptest.Args{}
 	if *imaptestMbox == "" {
-		t.Skip("imaptest stress test needs a mbox file")
+		args.RandomMsgSize = 1024 * 1024
+	} else {
+		args.Mbox = *imaptestMbox
 	}
 
 	imaptest.RunStress(t, imaptest.StressCfg{
@@ -32,8 +35,7 @@ func TestImaptestDefaultStress10sec(t *testing.T) {
 		Clients:          4,
 		SecondsToRun:     10,
 		FailOnStateError: true,
-		Additional: &imaptest.Args{
-			Mbox: *imaptestMbox,
-		},
+		Rawlog:           *imaptestRawLog,
+		Additional:       args,
 	})
 }
