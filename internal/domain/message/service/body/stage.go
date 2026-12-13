@@ -15,6 +15,7 @@ import (
 	"uuid"
 
 	"github.com/emersion/go-message/textproto"
+	"github.com/foxcpp/go-mimeiter"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
@@ -508,8 +509,14 @@ func (p *partStager) storePartsWithParsedHeader(
 	log := contextlib.Logger(ctx)
 	log.Debug("reusing root message header", zap.Int("fields_count", header.Len()))
 
+	iter, err := newIterator(bodyReader, p.cfg.MaxPartNesting)
+	if err != nil {
+		return nil, err
+	}
+	defer iter.Free()
+
 	parts, err := p.storePartsTree(ctx, accountID, msgID, message.EmptyPath(),
-		header, bodyReader, 0, false, false)
+		header, iter, 0, false, false)
 	if err != nil {
 		return nil, fmt.Errorf("store parts tree: %w", err)
 	}
@@ -530,8 +537,14 @@ func (p *partStager) storeParts(ctx context.Context, accountID uuid.UUID, msgID 
 
 	log.Debug("read root message header", zap.Int("fields_count", header.Len()))
 
+	iter, err := newIterator(reader, p.cfg.MaxPartNesting)
+	if err != nil {
+		return nil, err
+	}
+	defer iter.Free()
+
 	parts, err := p.storePartsTree(ctx, accountID, msgID, message.EmptyPath(),
-		header, reader, 0, false, false)
+		header, iter, 0, false, false)
 	if err != nil {
 		return nil, fmt.Errorf("store parts tree: %w", err)
 	}
@@ -567,7 +580,10 @@ func (p *partStager) storePartBlob(
 	initial := make([]byte, p.cfg.InlineMaxPartSize)
 	actualSize, err := io.ReadFull(from, initial)
 	if err != nil {
-		if errors.Is(err, io.ErrUnexpectedEOF) {
+		// ErrTruncatedMultipart is the iterator's end of a section whose frame
+		// never closed. It replaces the io.ErrUnexpectedEOF textproto returned in
+		// the same position, so a truncated message keeps the bytes it delivered.
+		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, mimeiter.ErrTruncatedMultipart) {
 			log.Debug("keeping the part in RAM (got EOF)", zap.Int("actual_size", actualSize))
 
 			lines := 0

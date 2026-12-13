@@ -1,7 +1,6 @@
 package body
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -13,16 +12,21 @@ import (
 	gomessage "github.com/emersion/go-message"
 	gomail "github.com/emersion/go-message/mail"
 	"github.com/emersion/go-message/textproto"
+	"github.com/foxcpp/go-mimeiter"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/mimeutils"
 	"go.uber.org/zap"
 )
 
+// storePartsTree dispatches on the part's Content-Type. On entry the iterator
+// is positioned at the start of the part's content, just after its header. On
+// return it may be positioned anywhere: the caller's next NextPart discards
+// whatever remains of the current section.
 func (p *partStager) storePartsTree(
 	ctx context.Context,
 	accountID, msgID uuid.UUID,
-	path message.Path, header textproto.Header, reader *bufio.Reader,
+	path message.Path, header textproto.Header, iter *mimeiter.Iter,
 	orderOffset int, isMIMEPart, isInDigest bool,
 ) (parts []message.NewPart, err error) {
 	if len(path) > p.cfg.MaxPartNesting {
@@ -32,21 +36,21 @@ func (p *partStager) storePartsTree(
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.storePartsTree").End()
 
 	if isInDigest || mimeutils.HasNestedRFC822(header) {
-		return p.storeRFC822(ctx, accountID, msgID, path, header, reader, orderOffset, isMIMEPart, isInDigest)
+		return p.storeRFC822(ctx, accountID, msgID, path, header, iter, orderOffset, isMIMEPart, isInDigest)
 	}
 
 	if mimeutils.IsMultipart(header) {
-		return p.storeMultipart(ctx, accountID, msgID, path, header, reader, orderOffset, isMIMEPart)
+		return p.storeMultipart(ctx, accountID, msgID, path, header, iter, orderOffset, isMIMEPart)
 	}
 
-	return p.storeLeafPart(ctx, accountID, msgID, path, header, reader, orderOffset, isMIMEPart)
+	return p.storeLeafPart(ctx, accountID, msgID, path, header, iter, orderOffset, isMIMEPart)
 }
 
 func (p *partStager) storeLeafPart(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
-	header textproto.Header, reader *bufio.Reader,
+	header textproto.Header, iter *mimeiter.Iter,
 	orderOffset int, isMIMEpart bool,
 ) ([]message.NewPart, error) {
 	log := contextlib.Logger(ctx).WithLazy(zap.Stringer("part_path", path))
@@ -74,7 +78,7 @@ func (p *partStager) storeLeafPart(
 		zap.Int("fields_count", header.Len()))
 
 	blob, err := p.storePartBlob(ctx, accountID, msgID, partID,
-		io.MultiReader(bytes.NewReader(headerBlob.Bytes()), reader),
+		io.MultiReader(bytes.NewReader(headerBlob.Bytes()), iter),
 		true, p.canDeduplicate(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store leaf part %v blob: %w", path, err)
@@ -120,7 +124,7 @@ func (p *partStager) storeMultipart(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
-	header textproto.Header, reader *bufio.Reader,
+	header textproto.Header, iter *mimeiter.Iter,
 	orderOffset int, isMIMEPart bool,
 ) ([]message.NewPart, error) {
 	log := contextlib.Logger(ctx).WithLazy(zap.Stringer("part_path", path))
@@ -172,17 +176,51 @@ func (p *partStager) storeMultipart(
 		Created:     blob.Created,
 	}}
 
-	partsCount, subparts, err := p.storeMultipartSubparts(
-		originalCtx,
-		accountID, msgID, path,
-		reader, boundary, orderOffset,
-		log,
-		strings.EqualFold(partData.Type, "multipart/digest"),
-	)
-	if err != nil {
-		return nil, err
+	if err := iter.EnterMultipart(boundary); err != nil {
+		return nil, fmt.Errorf("enter multipart %v: %w", path, err)
 	}
-	parts = append(parts, subparts...)
+
+	var (
+		partsCount int
+		childLen   int
+		partPath   message.Path
+	)
+	isDigest := strings.EqualFold(partData.Type, "multipart/digest")
+	pb, nextErr := iter.NextPart()
+	for nextErr == nil {
+		// A close-delimiter reports Final instead of opening a part: the next
+		// Read serves the epilogue, so the child list ends here.
+		if pb.Final {
+			break
+		}
+
+		if partPath == nil {
+			partPath = path.FirstChild()
+		} else {
+			partPath = partPath.NextSibling()
+		}
+
+		childHeader, hdrErr := iter.ReadHeader()
+		if hdrErr != nil {
+			return nil, fmt.Errorf("read multipart part header %v: %w", partPath, hdrErr)
+		}
+
+		childParts, storeErr := p.storePartsTree(originalCtx, accountID, msgID,
+			partPath, childHeader, iter,
+			orderOffset+1+childLen, true, isDigest)
+		if storeErr != nil {
+			// The caller discards every stage when traversal fails.
+			return nil, fmt.Errorf("store multipart part %v (%v): %w", partPath, childHeader.Get("Content-Type"), storeErr)
+		}
+		parts = append(parts, childParts...)
+		childLen += len(childParts)
+		partsCount++
+
+		pb, nextErr = iter.NextPart()
+	}
+	// Terminal errors end the child list: a truncated multipart keeps the parts
+	// it delivered (design D16). Do not turn them into failures here.
+	_ = iter.ExitMultipart()
 
 	log.Debug("stored multipart",
 		zap.Stringer("part_id", partID),
@@ -200,42 +238,11 @@ func (p *partStager) storeMultipart(
 	return parts, nil
 }
 
-func (p *partStager) storeMultipartSubparts(
-	ctx context.Context,
-	accountID uuid.UUID, msgID uuid.UUID, path message.Path,
-	reader *bufio.Reader, boundary string, orderOffset int,
-	log *zap.Logger, isDigest bool,
-) (partsCount int, parts []message.NewPart, err error) {
-
-	mr := textproto.NewMultipartReader(reader, boundary)
-	var partPath message.Path
-	for part, err := mr.NextPart(); err == nil; part, err = mr.NextPart() {
-		if partPath == nil {
-			partPath = path.FirstChild()
-		} else {
-			partPath = partPath.NextSibling()
-		}
-
-		childPart, err := p.storePartsTree(ctx, accountID, msgID,
-			partPath, part.Header,
-			bufio.NewReader(part), orderOffset+1+len(parts),
-			true, isDigest,
-		)
-		if err != nil {
-			// The caller discards every stage when traversal fails.
-			return 0, parts, fmt.Errorf("store multipart part %v (%v): %w", partPath, part.Header.Get("Content-Type"), err)
-		}
-		parts = append(parts, childPart...)
-		partsCount++
-	}
-	return partsCount, parts, nil
-}
-
 func (p *partStager) storeRFC822InMIME(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
-	mimeHeader textproto.Header, reader *bufio.Reader,
+	mimeHeader textproto.Header, iter *mimeiter.Iter,
 	orderOffset int, isInDigest bool,
 ) ([]message.NewPart, error) {
 	log := contextlib.Logger(ctx).WithLazy(zap.Stringer("part_path", path))
@@ -263,7 +270,7 @@ func (p *partStager) storeRFC822InMIME(
 		zap.Int("fields_count", mimeHeader.Len()))
 
 	// Inner RFC822 header.
-	nestedHeader, err := textproto.ReadHeader(reader)
+	nestedHeader, err := iter.ReadHeader()
 	if err != nil {
 		return nil, MessageFormatError{
 			Reason: fmt.Errorf("read nested message %v header: %w", path, err),
@@ -295,7 +302,7 @@ func (p *partStager) storeRFC822InMIME(
 	addMultipartEnd := false
 	if !nestedData.IsMultipart() && !nestedData.HasNestedMessage() {
 		// TODO: Handle multipart preamble here.
-		body = reader
+		body = iter
 		addMultipartEnd = true
 	}
 
@@ -348,21 +355,52 @@ func (p *partStager) storeRFC822InMIME(
 			return nil, MessageFormatError{Reason: fmt.Errorf("missing boundary param in content-type of nested multipart rfc822")}
 		}
 
+		if err := iter.EnterMultipart(boundary); err != nil {
+			return nil, fmt.Errorf("enter nested multipart %v: %w", path, err)
+		}
+
 		var (
 			partsCount int
-			subparts   []message.NewPart
+			childLen   int
+			partPath   message.Path
 		)
-		partsCount, subparts, err = p.storeMultipartSubparts(
-			originalCtx,
-			accountID, msgID, path,
-			reader, boundary, orderOffset,
-			log,
-			strings.EqualFold(partData.Type, "multipart/digest"),
-		)
-		if err != nil {
-			return nil, err
+		// The digest flag is computed from the outer message/rfc822 type, so it
+		// is always false. Kept as-is for this task; Task 4 moves it to the
+		// nested multipart's type.
+		isDigest := strings.EqualFold(partData.Type, "multipart/digest")
+		pb, nextErr := iter.NextPart()
+		for nextErr == nil {
+			// A close-delimiter reports Final instead of opening a part.
+			if pb.Final {
+				break
+			}
+
+			if partPath == nil {
+				partPath = path.FirstChild()
+			} else {
+				partPath = partPath.NextSibling()
+			}
+
+			childHeader, hdrErr := iter.ReadHeader()
+			if hdrErr != nil {
+				return nil, fmt.Errorf("read multipart part header %v: %w", partPath, hdrErr)
+			}
+
+			childParts, storeErr := p.storePartsTree(originalCtx, accountID, msgID,
+				partPath, childHeader, iter,
+				orderOffset+1+childLen, true, isDigest)
+			if storeErr != nil {
+				// The caller discards every stage when traversal fails.
+				return nil, fmt.Errorf("store multipart part %v (%v): %w", partPath, childHeader.Get("Content-Type"), storeErr)
+			}
+			parts = append(parts, childParts...)
+			childLen += len(childParts)
+			partsCount++
+
+			pb, nextErr = iter.NextPart()
 		}
-		parts = append(parts, subparts...)
+		// Terminal errors end the child list; see storeMultipart.
+		_ = iter.ExitMultipart()
 
 		partData.MultipartSize = mimeutils.MultipartOctetSize(partsCount, boundary)
 		partData.MultipartLines += mimeutils.MultipartLineCount(partsCount)
@@ -373,7 +411,7 @@ func (p *partStager) storeRFC822InMIME(
 		var rfc822Part []message.NewPart
 		rfc822Part, err = p.storePartsTree(originalCtx, accountID, msgID,
 			path.FirstChild(), nestedHeader,
-			reader, orderOffset+1, false,
+			iter, orderOffset+1, false,
 			false)
 		if err != nil {
 			return nil, fmt.Errorf("store nested rfc822 part %v: %w", path, err)
@@ -388,7 +426,7 @@ func (p *partStager) storeRFC822(
 	ctx context.Context,
 	accountID uuid.UUID, msgID uuid.UUID,
 	path message.Path,
-	header textproto.Header, reader *bufio.Reader,
+	header textproto.Header, iter *mimeiter.Iter,
 	orderOffset int, isMIMEPart, isInDigest bool,
 ) ([]message.NewPart, error) {
 	if isMIMEPart {
@@ -396,7 +434,7 @@ func (p *partStager) storeRFC822(
 			ctx,
 			accountID, msgID,
 			path,
-			header, reader,
+			header, iter,
 			orderOffset, isInDigest,
 		)
 	}
@@ -426,7 +464,7 @@ func (p *partStager) storeRFC822(
 		zap.Int("fields_count", header.Len()))
 
 	// Inner RFC822 header.
-	nestedHeader, err := textproto.ReadHeader(reader)
+	nestedHeader, err := iter.ReadHeader()
 	if err != nil {
 		return nil, MessageFormatError{
 			Reason: fmt.Errorf("read nested message %v header: %w", path, err),
@@ -455,7 +493,7 @@ func (p *partStager) storeRFC822(
 	// Inner message. CT: whatever.
 	rfc822Part, err := p.storePartsTree(originalCtx, accountID, msgID,
 		path.FirstChild(), nestedHeader,
-		reader, orderOffset+1, false,
+		iter, orderOffset+1, false,
 		false)
 	if err != nil {
 		return nil, fmt.Errorf("store nested rfc822 part %v: %w", path, err)
