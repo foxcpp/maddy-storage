@@ -262,7 +262,7 @@ func TestMessage_ExternalPartAccounting(t *testing.T) {
 
 	// Delimiter line breaks belong to the multipart part that owns them, so a
 	// child carries no multipart lines of its own even when its body ends with
-	// a line break before the next delimiter (design D12).
+	// a line break before the next delimiter.
 	require.Zero(t, attachment.Content.MultipartLines)
 
 	// Per-part totals must add up, and so must the message total.

@@ -55,7 +55,7 @@ func isSectionEnd(err error) bool {
 // refuses to consume because it exceeds the supported maximum. RFC 2046 leaves
 // transport padding unbounded, so such a line is a parse fault at the boundary:
 // the bytes before it are the section's content, and nothing after it can be
-// framed (design D16).
+// framed.
 //
 // A truncation is recoverable: the iterator pops the frame and the caller may
 // carry on. An unreadable delimiter is not. The frame stays open and every later

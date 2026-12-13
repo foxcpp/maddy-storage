@@ -205,7 +205,7 @@ func (p *partStager) storeMultipart(
 
 	// The blob is header || prologue: every delimiter byte belongs to a child or
 	// to the multipart's own close, so the prologue reader stops before the
-	// first delimiter rather than folding its line break in (design D5).
+	// first delimiter rather than folding its line break in.
 	pr := &prologueReader{iter: iter, fault: &p.fault}
 	blob, err := p.storePartBlob(ctx, accountID, msgID, partID,
 		io.MultiReader(bytes.NewReader(headerBlob.Bytes()), pr),
@@ -226,8 +226,8 @@ func (p *partStager) storeMultipart(
 	}
 
 	// Prologue size and line count are the stored blob's, less the part's own
-	// header (design D3). The delimiters are no longer inside the prologue, so
-	// every one of them is counted in full by the span (design D4).
+	// header. The delimiters are not part of the prologue, so every one of them
+	// is counted in full by the span.
 	//
 	// A truncated epilogue makes TotalSize smaller than the input: only the kept
 	// bytes are counted, which keeps RFC822.SIZE consistent with BODY[] (D6).
@@ -288,7 +288,7 @@ type multipartSpan struct {
 // opening delimiter the input ended on without a child behind it.
 //
 // A terminal error ends the child list instead of failing: a truncated
-// multipart keeps the parts it delivered (design D16).
+// multipart keeps the parts it delivered.
 func (p *partStager) storeMultipartChildren(
 	ctx context.Context,
 	accountID, msgID uuid.UUID,
@@ -401,7 +401,7 @@ func (p *partStager) storeMultipartChildren(
 	if loopErr == nil && !p.fault.hit {
 		// The epilogue is attacker-controlled and RFC 2046 gives it no bound, so
 		// it is streamed into a capped buffer. Whatever exceeds the cap is
-		// discarded by ExitMultipart below (design D6).
+		// discarded by ExitMultipart below.
 		epilogue, truncated, readErr := readEpilogue(iter, p.cfg.MaxEpilogueSize, &p.fault)
 		if readErr != nil {
 			return multipartSpan{}, nil, fmt.Errorf("read multipart %v epilogue: %w", path, readErr)
