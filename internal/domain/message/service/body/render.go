@@ -54,6 +54,26 @@ func (r *Renderer) writeSize(
 	return uint32(headerBuf.Len()), nil
 }
 
+// findPartOrRaw looks the part up by path. A message stored through the raw
+// fallback keeps its only part at a synthetic path, so the whole-message
+// request (the empty path) has no part of its own; that part is returned
+// instead so BODY[] describes the bytes that were stored.
+func findPartOrRaw(msg *message.Msg, path message.Path) *message.Part {
+	if p := msg.FindPart(path); p != nil {
+		return p
+	}
+	if len(path) != 0 {
+		return nil
+	}
+	for i := range msg.Parts {
+		p := &msg.Parts[i]
+		if !p.Content.IsMIMEPart && p.Content.HeaderSize == 0 {
+			return p
+		}
+	}
+	return nil
+}
+
 func (r *Renderer) PartSize(
 	ctx context.Context,
 	msg *message.Msg, path message.Path,
@@ -65,7 +85,7 @@ func (r *Renderer) PartSize(
 		return r.writeSize(ctx, msg, path, opts)
 	}
 
-	rootPart := msg.FindPart(path)
+	rootPart := findPartOrRaw(msg, path)
 	if rootPart == nil {
 		return 0, nil
 	}
@@ -137,13 +157,7 @@ func (r *Renderer) WritePart(
 ) error {
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.WritePart").End()
 
-	var rootPart *message.Part
-	for _, p := range msg.Parts {
-		if p.Path.Equals(path) {
-			rootPart = &p
-			break
-		}
-	}
+	rootPart := findPartOrRaw(msg, path)
 	if rootPart == nil {
 		return nil
 	}
@@ -244,7 +258,11 @@ func (r *Renderer) writePartTree(
 		}
 	}
 
-	if !part.Content.IsMIMEPart || part.HasNestedMessage() {
+	// A part stored through the raw fallback was never split into header and
+	// body, so it has no header block to copy or skip; the whole blob is body.
+	rawFallback := !part.Content.IsMIMEPart && part.Content.HeaderSize == 0
+
+	if !rawFallback && (!part.Content.IsMIMEPart || part.HasNestedMessage()) {
 		if opts.Specifier.Includes(PartHeader) {
 			if opts.EncodeBinary && part.Content.Encoding == cteBinary {
 				hdr, err := textproto.ReadHeader(buffered)

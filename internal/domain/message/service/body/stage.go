@@ -572,6 +572,20 @@ func (p *partStager) encodeInline(in []byte) ([]byte, compress.Info, error) {
 	return encoded, p.codec.Info(), nil
 }
 
+// truncationTolerant turns the iterator's end-of-section signal for a frame
+// that never closed into a clean end of stream. A truncated multipart is stored
+// with the bytes it delivered, whether the part body fits in RAM or is streamed
+// to external storage.
+type truncationTolerant struct{ r io.Reader }
+
+func (t truncationTolerant) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if errors.Is(err, mimeiter.ErrTruncatedMultipart) {
+		err = io.EOF
+	}
+	return n, err
+}
+
 func (p *partStager) storePartBlob(
 	ctx context.Context, accountID, msgID, partID uuid.UUID,
 	from io.Reader, countLines, canDeduplicate bool,
@@ -634,7 +648,7 @@ func (p *partStager) storePartBlob(
 	}
 
 	return p.storeExternalBlob(ctx, accountID, msgID, partID,
-		io.MultiReader(bytes.NewReader(initial[:actualSize]), from), countLines, canDeduplicate)
+		truncationTolerant{io.MultiReader(bytes.NewReader(initial[:actualSize]), from)}, countLines, canDeduplicate)
 }
 
 func (p *partStager) storeCompressedExternalBlob(

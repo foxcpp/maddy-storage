@@ -110,7 +110,8 @@ func TestStagerHeaderlessChildPart(t *testing.T) {
 // TestStagerChildHeaderOverLimit pins the 1 MiB header block cap the iterator
 // enforces by default. A child whose header block exceeds it cannot be parsed,
 // so the message goes to the raw fallback as one opaque, byte-identical part.
-// Nothing may be silently truncated: the whole input must survive.
+// Nothing may be silently truncated: the whole input must survive, and the
+// stored octets must stay retrievable through the whole-message fetch.
 func TestStagerChildHeaderOverLimit(t *testing.T) {
 	stager, blobs, _ := newTestStager(t, Config{}, compress.Config{}, nil)
 
@@ -138,6 +139,23 @@ func TestStagerChildHeaderOverLimit(t *testing.T) {
 	stored := readStoreBlob(t, blobs, part.ExternalID)
 	require.Len(t, stored, len(raw), "the stored blob must hold the whole input, not a truncated header")
 	require.Equal(t, raw, stored, "the stored octets must be byte-identical to the input")
+
+	msg, err := message.New(prepared.Message, nil)
+	require.NoError(t, err)
+
+	// The whole-message fetch must still find the bytes. A raw-fallback part
+	// carries no header block, so it is served as body rather than skipped.
+	renderer := NewRenderer(blobs, nil)
+	const specifier = PartDefault
+	size, err := renderer.PartSize(context.Background(), msg, message.EmptyPath(), WriteOptions{Specifier: specifier})
+	require.NoError(t, err)
+	require.Equal(t, uint32(len(raw)), size, "BODY[] must report the stored length")
+
+	var out strings.Builder
+	err = renderer.WritePart(context.Background(), msg, message.EmptyPath(), &out, WriteOptions{Specifier: specifier})
+	require.NoError(t, err)
+	require.Equal(t, raw, out.String(), "BODY[] must return the stored bytes")
+	require.Equal(t, int(size), out.Len(), "the reported size must match what is written")
 }
 
 // TestStagerDelimiterTooLongEndsChildList pins that a delimiter line past the
