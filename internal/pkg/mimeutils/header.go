@@ -90,7 +90,20 @@ func IsMultipart(h textproto.Header) bool {
 	return strings.HasPrefix(strings.ToLower(h.Get("Content-Type")), "multipart/")
 }
 
+// mediaType returns the bare media type of a Content-Type header value: the
+// value up to the first ';', trimmed. A folded value is cut at the first ';'
+// too, which is enough because the parameter section always follows it; the
+// trim then removes the fold's leading whitespace if no parameter follows.
+func mediaType(h textproto.Header) string {
+	raw := h.Get("Content-Type")
+	base, _, _ := strings.Cut(raw, ";")
+	return strings.TrimSpace(base)
+}
+
+// HasNestedRFC822 reports whether h declares an embedded message. Only the
+// media type is compared, so parameters do not hide it, matching IsMultipart.
 func HasNestedRFC822(h textproto.Header) bool {
-	return strings.EqualFold(h.Get("Content-Type"), "message/rfc822") ||
-		strings.EqualFold(h.Get("Content-Type"), "message/global")
+	ct := mediaType(h)
+	return strings.EqualFold(ct, "message/rfc822") ||
+		strings.EqualFold(ct, "message/global")
 }

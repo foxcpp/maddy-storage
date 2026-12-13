@@ -35,6 +35,17 @@ func (p *partStager) storePartsTree(
 
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.storePartsTree").End()
 
+	// A container whose body is encoded has no visible delimiters, so descending
+	// into it would silently lose the body. RFC 2046 §5.1.1 and §5.2.1 allow only
+	// 7bit, 8bit and binary here; the raw fallback stores the message whole.
+	if (mimeutils.IsMultipart(header) || mimeutils.HasNestedRFC822(header)) &&
+		containerUnsupportedEncoding(header) {
+		return nil, MessageFormatError{
+			Reason: fmt.Errorf("part %v: Content-Transfer-Encoding %q is not permitted on a multipart or embedded message body",
+				path, strings.TrimSpace(header.Get("Content-Transfer-Encoding"))),
+		}
+	}
+
 	if isInDigest || mimeutils.HasNestedRFC822(header) {
 		return p.storeRFC822(ctx, accountID, msgID, path, header, iter, orderOffset, isMIMEPart, isInDigest)
 	}
@@ -44,6 +55,23 @@ func (p *partStager) storePartsTree(
 	}
 
 	return p.storeLeafPart(ctx, accountID, msgID, path, header, iter, orderOffset, isMIMEPart)
+}
+
+// cteBinary is the Content-Transfer-Encoding a container may carry and a leaf
+// also legitimately carries, so both the container predicate and the renderer
+// check share the spelling.
+const cteBinary = "binary"
+
+// containerUnsupportedEncoding reports whether a container part declares a
+// Content-Transfer-Encoding that hides its delimiters from the parser.
+// RFC 2046 §5.1.1 and §5.2.1 permit only 7bit, 8bit and binary for multipart
+// and message/* bodies.
+func containerUnsupportedEncoding(h textproto.Header) bool {
+	switch strings.ToLower(strings.TrimSpace(h.Get("Content-Transfer-Encoding"))) {
+	case "", "7bit", "8bit", cteBinary:
+		return false
+	}
+	return true
 }
 
 func (p *partStager) storeLeafPart(
@@ -78,7 +106,7 @@ func (p *partStager) storeLeafPart(
 		zap.Int("fields_count", header.Len()))
 
 	blob, err := p.storePartBlob(ctx, accountID, msgID, partID,
-		io.MultiReader(bytes.NewReader(headerBlob.Bytes()), iter),
+		io.MultiReader(bytes.NewReader(headerBlob.Bytes()), p.fault.reader(iter)),
 		true, p.canDeduplicate(partData))
 	if err != nil {
 		return nil, fmt.Errorf("store leaf part %v blob: %w", path, err)
@@ -152,7 +180,7 @@ func (p *partStager) storeMultipart(
 	// The blob is header || prologue || first-delimiter framing: the prologue
 	// reader supplies the last two so the writer's bare first delimiter
 	// reproduces the input exactly (design D5).
-	pr := &prologueReader{iter: iter}
+	pr := &prologueReader{iter: iter, fault: &p.fault}
 	blob, err := p.storePartBlob(ctx, accountID, msgID, partID,
 		io.MultiReader(bytes.NewReader(headerBlob.Bytes()), pr),
 		true, p.canDeduplicate(partData))
@@ -281,6 +309,13 @@ func (p *partStager) storeMultipartChildren(
 		}
 
 		childHeader, hdrErr := iter.ReadHeader()
+		if p.fault.note(hdrErr) {
+			// The header position itself meets the unreadable delimiter: the
+			// child has no readable header, so it is dropped and the list ends.
+			log.Warn("multipart delimiter line too long, ending the child list",
+				zap.Stringer("part_path", partPath))
+			break
+		}
 		if hdrErr != nil {
 			return multipartSpan{}, nil, fmt.Errorf("read multipart part header %v: %w", partPath, hdrErr)
 		}
@@ -296,16 +331,26 @@ func (p *partStager) storeMultipartChildren(
 		childLen += len(childParts)
 
 		pb, loopErr = iter.NextPart()
+		if p.fault.note(loopErr) {
+			// A delimiter line past the supported maximum ends the child list
+			// like a truncation does: the parts already parsed are kept, no
+			// epilogue is read (none was reached), and the enclosing frames
+			// unwind at the fault check below.
+			log.Warn("multipart delimiter line too long, ending the child list",
+				zap.Stringer("part_path", path))
+			break
+		}
 	}
 
 	// A frame that ended early owns no epilogue: the remaining bytes are part
 	// content the child already consumed, or a broken section exitMultipart
-	// reports. Only a close-delimiter leaves an epilogue to keep.
-	if loopErr == nil {
+	// reports. Only a close-delimiter leaves an epilogue to keep. A faulted walk
+	// has no frame left to read one from either.
+	if loopErr == nil && !p.fault.hit {
 		// The epilogue is attacker-controlled and RFC 2046 gives it no bound, so
 		// it is streamed into a capped buffer. Whatever exceeds the cap is
 		// discarded by ExitMultipart below (design D6).
-		epilogue, truncated, readErr := readEpilogue(iter, p.cfg.MaxEpilogueSize)
+		epilogue, truncated, readErr := readEpilogue(iter, p.cfg.MaxEpilogueSize, &p.fault)
 		if readErr != nil {
 			return multipartSpan{}, nil, fmt.Errorf("read multipart %v epilogue: %w", path, readErr)
 		}
@@ -317,7 +362,14 @@ func (p *partStager) storeMultipartChildren(
 		}
 	}
 
-	if err := exitMultipart(iter); err != nil {
+	// A faulted frame is left open on purpose. ExitMultipart would meet the same
+	// unreadable delimiter again and there is no way to make progress past it,
+	// so the frames simply unwind and the iterator is freed with the message.
+	if p.fault.hit {
+		return span, parts, nil
+	}
+
+	if err := exitMultipart(iter, &p.fault); err != nil {
 		return multipartSpan{}, nil, fmt.Errorf("exit multipart %v: %w", path, err)
 	}
 
@@ -409,13 +461,13 @@ func (p *partStager) storeRFC822InMIME(
 		if err := iter.EnterMultipart(boundary); err != nil {
 			return nil, fmt.Errorf("enter nested multipart %v: %w", path, err)
 		}
-		pr = &prologueReader{iter: iter}
+		pr = &prologueReader{iter: iter, fault: &p.fault}
 		body = pr
 	case nestedData.HasNestedMessage():
 		// A nested message/rfc822 is parsed by the recursive call below, which
 		// reads its header from the iterator itself.
 	default:
-		body = iter
+		body = p.fault.reader(iter)
 	}
 
 	blob, err := p.storePartBlob(ctx, accountID, msgID, partID,
@@ -462,11 +514,10 @@ func (p *partStager) storeRFC822InMIME(
 			return nil, fmt.Errorf("read nested multipart %v first delimiter: %w", path, err)
 		}
 
-		// The digest flag is computed from the outer message/rfc822 type, so it
-		// is always false. Kept as-is for this task; Task 4 moves it to the
-		// nested multipart's type.
+		// RFC 2046 §5.1.5: a digest body part defaults to message/rfc822, so the
+		// flag comes from the nested multipart's own media type.
 		span, subparts, err := p.storeMultipartChildren(originalCtx, accountID, msgID, path, iter,
-			first, haveFirst, orderOffset, log, strings.EqualFold(partData.Type, "multipart/digest"))
+			first, haveFirst, orderOffset, log, strings.EqualFold(nestedData.Type, "multipart/digest"))
 		if err != nil {
 			return nil, err
 		}

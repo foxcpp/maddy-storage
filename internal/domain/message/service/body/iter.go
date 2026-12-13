@@ -27,14 +27,22 @@ func newIterator(r io.Reader, maxNesting int) (*mimeiter.Iter, error) {
 
 // exitMultipart pops the current multipart frame. A truncated epilogue is
 // tolerable and reported by the library after it has already popped the frame.
-// Any other error leaves the frame open, so it must be propagated: swallowing
-// it would strand the frame and silently drop the enclosing multipart's
-// remaining siblings.
-func exitMultipart(iter *mimeiter.Iter) error {
-	if err := iter.ExitMultipart(); err != nil && !errors.Is(err, mimeiter.ErrTruncatedMultipart) {
-		return err
+// An unreadable delimiter is tolerable too, but the library leaves the frame
+// open: the walk cannot cross the line, so the fault is recorded and the
+// remaining frames unwind without touching the iterator again.
+//
+// Any other error leaves the frame open, so it must be propagated: swallowing it
+// would strand the frame and silently drop the enclosing multipart's remaining
+// siblings.
+func exitMultipart(iter *mimeiter.Iter, fault *delimiterFault) error {
+	err := iter.ExitMultipart()
+	if err == nil || errors.Is(err, mimeiter.ErrTruncatedMultipart) {
+		return nil
 	}
-	return nil
+	if fault.note(err) {
+		return nil
+	}
+	return err
 }
 
 // delimiterSpan reports the length of the leading line break in a raw
@@ -57,6 +65,58 @@ func isSectionEnd(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, mimeiter.ErrTruncatedMultipart)
 }
 
+// isUnreadableDelimiter reports whether err is a delimiter line the iterator
+// refuses to consume because it exceeds the supported maximum. RFC 2046 leaves
+// transport padding unbounded, so such a line is a parse fault at the boundary:
+// the bytes before it are the section's content, and nothing after it can be
+// framed (design D16).
+//
+// A truncation is recoverable: the iterator pops the frame and the caller may
+// carry on. An unreadable delimiter is not. The frame stays open and every later
+// call reports the same error, so the walk must stop where it stands.
+func isUnreadableDelimiter(err error) bool {
+	return errors.Is(err, mimeiter.ErrDelimiterTooLong)
+}
+
+// delimiterFault marks a walk that met a delimiter line it cannot consume. The
+// fault belongs to the input, not to one frame: no enclosing frame can make
+// progress past the line either, so every frame still on the stack stops at the
+// children it has already parsed.
+type delimiterFault struct{ hit bool }
+
+// note records err as a fault and reports whether it was one. A faulted walk
+// must not touch the iterator again: the frame is left open on purpose, and the
+// caller unwinds only the frames it already entered. A nil fault records
+// nothing, so a reader built without a walk reports the error as before.
+func (f *delimiterFault) note(err error) bool {
+	if f == nil || !isUnreadableDelimiter(err) {
+		return false
+	}
+	f.hit = true
+	return true
+}
+
+// reader wraps r so that an unreadable delimiter ends the section instead of
+// failing the read, recording the fault for the frames that have not unwound
+// yet. Every other error passes through unchanged, so a genuine I/O failure is
+// still reported.
+func (f *delimiterFault) reader(r io.Reader) io.Reader {
+	return &faultReader{r: r, fault: f}
+}
+
+type faultReader struct {
+	r     io.Reader
+	fault *delimiterFault
+}
+
+func (r *faultReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if r.fault.note(err) {
+		return n, io.EOF
+	}
+	return n, err
+}
+
 // prologueReader yields a multipart frame's prologue followed by the framing of
 // its first delimiter, reading the delimiter lazily once the prologue ends. It
 // is meant to be the tail of a part blob: the blob is header || prologue ||
@@ -73,6 +133,7 @@ func isSectionEnd(err error) bool {
 //     separately rather than counting it twice.
 type prologueReader struct {
 	iter    *mimeiter.Iter
+	fault   *delimiterFault
 	framing []byte
 	served  bool
 	noParts bool
@@ -90,6 +151,12 @@ func (r *prologueReader) ensure() error {
 
 	pb, err := r.iter.NextPart()
 	if err != nil {
+		// A first delimiter the iterator cannot consume is no delimiter: the
+		// frame delivered nothing and the walk ends here.
+		if r.fault != nil && r.fault.note(err) {
+			r.noParts = true
+			return nil
+		}
 		if isSectionEnd(err) {
 			r.noParts = true
 			return nil
@@ -142,6 +209,11 @@ func (r *prologueReader) Read(p []byte) (int, error) {
 		if err == nil {
 			return n, nil
 		}
+		if r.fault != nil && r.fault.note(err) {
+			// The prologue ran into a delimiter the iterator cannot consume.
+			// The bytes before it are the prologue; nothing else is reachable.
+			return n, nil
+		}
 		if !isSectionEnd(err) {
 			return n, err
 		}
@@ -149,8 +221,14 @@ func (r *prologueReader) Read(p []byte) (int, error) {
 		// framing on the next call, which sees (0, io.EOF) from the iterator.
 		return n, nil
 	}
-	if err != nil && !isSectionEnd(err) {
-		return 0, err
+	if err != nil {
+		if r.fault != nil && r.fault.note(err) {
+			r.noParts = true
+			return r.readFraming(p)
+		}
+		if !isSectionEnd(err) {
+			return 0, err
+		}
 	}
 
 	if err := r.ensure(); err != nil {
@@ -180,14 +258,18 @@ func (r *prologueReader) readFraming(p []byte) (int, error) {
 // epilogue bytes were discarded, which the caller warns about. The read is
 // bounded and streamed: the epilogue is attacker-controlled and RFC 2046 does
 // not limit it.
-func readEpilogue(r io.Reader, max int) (kept []byte, truncated bool, err error) {
+//
+// fault, when non-nil, turns an unreadable delimiter encountered while reading
+// the epilogue into a normal end: the kept bytes are the epilogue, in the same
+// way a truncation ends it.
+func readEpilogue(r io.Reader, max int, fault *delimiterFault) (kept []byte, truncated bool, err error) {
 	if max <= 0 {
 		var probe [1]byte
 		n, readErr := r.Read(probe[:])
 		if n > 0 {
 			return nil, true, nil
 		}
-		if readErr != nil && !isSectionEnd(readErr) {
+		if readErr != nil && !fault.note(readErr) && !isSectionEnd(readErr) {
 			return nil, false, readErr
 		}
 		return nil, false, nil
@@ -203,7 +285,7 @@ func readEpilogue(r io.Reader, max int) (kept []byte, truncated bool, err error)
 
 	switch {
 	case err == nil:
-	case isSectionEnd(err), errors.Is(err, io.ErrUnexpectedEOF):
+	case fault.note(err), isSectionEnd(err), errors.Is(err, io.ErrUnexpectedEOF):
 		return kept, false, nil
 	default:
 		return kept, false, err
@@ -215,7 +297,7 @@ func readEpilogue(r io.Reader, max int) (kept []byte, truncated bool, err error)
 	if m > 0 {
 		return kept, true, nil
 	}
-	if readErr != nil && !isSectionEnd(readErr) {
+	if readErr != nil && !fault.note(readErr) && !isSectionEnd(readErr) {
 		return kept, false, readErr
 	}
 	return kept, false, nil

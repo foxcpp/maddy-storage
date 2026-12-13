@@ -7,8 +7,63 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/emersion/go-message/textproto"
 	"github.com/stretchr/testify/require"
 )
+
+// TestHasNestedRFC822 pins that only the media type is compared: a part is an
+// embedded message whatever its parameters say, exactly as IsMultipart treats a
+// parametrised multipart. Comparing the whole header value instead would store
+// such a part as an opaque leaf.
+func TestHasNestedRFC822(t *testing.T) {
+	header := func(key, value string) textproto.Header {
+		var h textproto.Header
+		h.Set(key, value)
+		return h
+	}
+
+	cases := []struct {
+		name string
+		h    textproto.Header
+		want bool
+	}{
+		{name: "bare rfc822", h: header("Content-Type", "message/rfc822"), want: true},
+		{name: "bare global", h: header("Content-Type", "message/global"), want: true},
+		{
+			name: "parametrised rfc822",
+			h:    header("Content-Type", `message/rfc822; name="x"`),
+			want: true,
+		},
+		{
+			name: "folded parametrised rfc822",
+			h:    header("Content-Type", "message/rfc822;\r\n name=\"x\""),
+			want: true,
+		},
+		{
+			name: "folded parametrised global",
+			h:    header("Content-Type", "message/global;\r\n name=\"x\""),
+			want: true,
+		},
+		{name: "mixed case rfc822", h: header("Content-Type", "Message/Rfc822"), want: true},
+		{name: "mixed case parametrised global", h: header("Content-Type", `MESSAGE/GLOBAL; name="x"`), want: true},
+		{
+			name: "surrounding space",
+			h:    header("Content-Type", "  message/rfc822  "),
+			want: true,
+		},
+		{name: "multipart with boundary", h: header("Content-Type", "multipart/mixed; boundary=foo"), want: false},
+		{name: "text plain with parameter", h: header("Content-Type", `text/plain; charset="utf-8"`), want: false},
+		{name: "similar message subtype", h: header("Content-Type", "message/partial"), want: false},
+		{name: "empty content type", h: header("Content-Type", ""), want: false},
+		{name: "absent content type", h: textproto.Header{}, want: false},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			require.Equal(t, c.want, HasNestedRFC822(c.h), "Content-Type %q", c.h.Get("Content-Type"))
+		})
+	}
+}
 
 func TestSkipHeader(t *testing.T) {
 	msgTextLF := `From: User4 <user4@domain.org>

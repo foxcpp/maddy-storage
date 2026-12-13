@@ -1165,3 +1165,185 @@ func TestMessage_CreateMessage_Lossless(t *testing.T) {
 		})
 	}
 }
+
+// TestMessage_ContainerClassification covers the three ways a part's media type
+// decides whether it is a container, and what an encoded container does.
+func TestMessage_ContainerClassification(t *testing.T) {
+	t.Run("parametrised message/rfc822 is traversed as an embedded message", func(t *testing.T) {
+		uc, _, acct := initMessageTestUsecase(t)
+
+		raw := "From: a@example.com\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: multipart/mixed; boundary=o\r\n" +
+			"\r\n" +
+			"--o\r\n" +
+			"Content-Type: text/plain\r\n" +
+			"\r\n" +
+			"first\r\n" +
+			"--o\r\n" +
+			"Content-Type: message/rfc822; name=\"forwarded\"\r\n" +
+			"\r\n" +
+			"From: inner@example.com\r\n" +
+			"Subject: inner\r\n" +
+			"\r\n" +
+			"inner body\r\n" +
+			"--o--\r\n"
+
+		msg, err := createTestMessageRaw(t, uc, acct, raw)
+		require.NoError(t, err)
+
+		parts := partsByPath(msg)
+		inner, ok := parts["2"]
+		require.True(t, ok, "the parametrised embedded message must be a part of its own")
+		require.Equal(t, "message/rfc822", inner.Content.Type)
+		require.NotNil(t, inner.Content.Nested,
+			"the part must be parsed as an embedded message, not stored as an opaque leaf")
+		require.True(t, inner.Content.IsMIMEPart)
+		require.Equal(t, "text/plain", inner.Content.Nested.Type,
+			"the embedded message's own Content-Type comes from the inner header")
+
+		require.Equal(t, uint32(len(raw)), msg.TotalSize, "the parts must partition the input")
+	})
+
+	t.Run("a digest nested in message/rfc822 defaults body parts to embedded messages", func(t *testing.T) {
+		uc, _, acct := initMessageTestUsecase(t)
+
+		// RFC 2046 §5.1.5: inside multipart/digest a body part without a
+		// Content-Type is message/rfc822, so its blank-separated body is read as
+		// an embedded message header plus body, not as a text/plain leaf.
+		raw := "From: a@example.com\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: multipart/mixed; boundary=o\r\n" +
+			"\r\n" +
+			"--o\r\n" +
+			"Content-Type: text/plain\r\n" +
+			"\r\n" +
+			"first\r\n" +
+			"--o\r\n" +
+			"Content-Type: message/rfc822\r\n" +
+			"\r\n" +
+			"From: digest@example.com\r\n" +
+			"Content-Type: multipart/digest; boundary=d\r\n" +
+			"\r\n" +
+			"--d\r\n" +
+			"\r\n" +
+			"From: m1@example.com\r\n" +
+			"Subject: m1\r\n" +
+			"\r\n" +
+			"m1 body\r\n" +
+			"--d\r\n" +
+			"\r\n" +
+			"From: m2@example.com\r\n" +
+			"Subject: m2\r\n" +
+			"\r\n" +
+			"m2 body\r\n" +
+			"--d--\r\n" +
+			"--o--\r\n"
+
+		msg, err := createTestMessageRaw(t, uc, acct, raw)
+		require.NoError(t, err)
+
+		parts := partsByPath(msg)
+		// The two digest body parts carry no Content-Type. Assert each is an
+		// embedded message by collecting the digest part's children rather than
+		// by path literal, which the fixtures already spell out.
+		var children []message.Part
+		for key, part := range parts {
+			if strings.HasPrefix(key, "2.") {
+				children = append(children, part)
+			}
+		}
+		require.Len(t, children, 2, "the digest exposes both body parts")
+		for _, part := range children {
+			require.Equal(t, "message/rfc822", part.Content.Type,
+				"a digest body part without Content-Type defaults to message/rfc822")
+			require.NotNil(t, part.Content.Nested,
+				"the digest body part must be parsed as an embedded message")
+			require.Equal(t, "text/plain", part.Content.Nested.Type)
+		}
+
+		require.Equal(t, uint32(len(raw)), msg.TotalSize, "the parts must partition the input")
+	})
+
+	// encodedContainer builds a message whose root declares a container type
+	// with a body that would be its children if it were not encoded.
+	encodedContainer := func(contentType string) string {
+		return "From: a@example.com\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: " + contentType + "\r\n" +
+			"Content-Transfer-Encoding: base64\r\n" +
+			"\r\n" +
+			"LS1vDQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW4NCg0KaGkNCi0tby0tDQo=\r\n"
+	}
+
+	t.Run("an encoded multipart falls back to one opaque part", func(t *testing.T) {
+		uc, _, acct := initMessageTestUsecase(t)
+		raw := encodedContainer("multipart/mixed; boundary=o")
+
+		msg, err := createTestMessageRaw(t, uc, acct, raw)
+		require.NoError(t, err, "an encoded container must still be storable")
+		require.Len(t, msg.Parts, 1, "the raw fallback stores one opaque part")
+
+		parts := partsByPath(msg)
+		require.Contains(t, parts, "1", "the opaque part sits at path 1")
+		part := parts["1"]
+		require.Zero(t, part.Content.HeaderSize, "the opaque part has no parsed header")
+		require.Equal(t, uint32(len(raw)), part.Content.ContentSize)
+		require.Equal(t, raw, string(part.Inline))
+	})
+
+	t.Run("an encoded embedded message falls back to one opaque part", func(t *testing.T) {
+		uc, _, acct := initMessageTestUsecase(t)
+		raw := encodedContainer("message/rfc822")
+
+		msg, err := createTestMessageRaw(t, uc, acct, raw)
+		require.NoError(t, err)
+		require.Len(t, msg.Parts, 1, "an encoded embedded message is not traversed either")
+		require.Equal(t, uint32(len(raw)), msg.Parts[0].Content.ContentSize)
+	})
+
+	t.Run("the raw fallback can be disabled", func(t *testing.T) {
+		uc, _, acct := initMessageTestUsecaseWithConfig(t, Config{DisableRawStore: true})
+		raw := encodedContainer("multipart/mixed; boundary=o")
+
+		_, err := createTestMessageRaw(t, uc, acct, raw)
+		require.Error(t, err, "with the fallback off a non-conformant container is rejected")
+		require.Contains(t, err.Error(), "base64",
+			"the error must name the encoding that made the container unreadable")
+	})
+
+	t.Run("an unencoded container is traversed normally", func(t *testing.T) {
+		uc, _, acct := initMessageTestUsecase(t)
+
+		// Each permitted encoding must leave the container walkable, and a leaf
+		// may keep an encoding the container types may not.
+		for _, enc := range []string{"", "7bit", "8bit", "binary"} {
+			name := enc
+			if name == "" {
+				name = "unset"
+			}
+			t.Run(name, func(t *testing.T) {
+				header := "From: a@example.com\r\n" +
+					"MIME-Version: 1.0\r\n" +
+					"Content-Type: multipart/mixed; boundary=o\r\n"
+				if enc != "" {
+					header += "Content-Transfer-Encoding: " + enc + "\r\n"
+				}
+				raw := header +
+					"\r\n" +
+					"--o\r\n" +
+					"Content-Type: application/octet-stream\r\n" +
+					"Content-Transfer-Encoding: base64\r\n" +
+					"\r\n" +
+					"aGVsbG8=\r\n" +
+					"--o--\r\n"
+
+				msg, err := createTestMessageRaw(t, uc, acct, raw)
+				require.NoError(t, err)
+				require.Len(t, msg.Parts, 2, "the container and its child are stored")
+				require.Equal(t, "application/octet-stream", partsByPath(msg)["1"].Content.Type,
+					"a leaf may be base64; only containers are rejected")
+			})
+		}
+	})
+}

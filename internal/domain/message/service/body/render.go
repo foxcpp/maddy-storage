@@ -71,7 +71,7 @@ func (r *Renderer) PartSize(
 		return 0, nil
 	}
 
-	if opts.EncodeBinary && rootPart.Content.Encoding == "binary" {
+	if opts.EncodeBinary && rootPart.Content.Encoding == cteBinary {
 		return r.writeSize(ctx, msg, path, opts)
 	}
 
@@ -223,7 +223,7 @@ func (r *Renderer) writePartTree(
 
 	if part.Content.IsMIMEPart {
 		if opts.Specifier.Includes(PartMIME) {
-			if opts.EncodeBinary && part.Content.Encoding == "binary" && part.Content.IsMIMEPart && !part.HasNestedMessage() {
+			if opts.EncodeBinary && part.Content.Encoding == cteBinary && part.Content.IsMIMEPart && !part.HasNestedMessage() {
 				hdr, err := textproto.ReadHeader(buffered)
 				if err != nil {
 					return fmt.Errorf("read header: %w", err)
@@ -247,7 +247,7 @@ func (r *Renderer) writePartTree(
 
 	if !part.Content.IsMIMEPart || part.HasNestedMessage() {
 		if opts.Specifier.Includes(PartHeader) {
-			if opts.EncodeBinary && part.Content.Encoding == "binary" {
+			if opts.EncodeBinary && part.Content.Encoding == cteBinary {
 				hdr, err := textproto.ReadHeader(buffered)
 				if err != nil {
 					return fmt.Errorf("read header: %w", err)
@@ -295,7 +295,7 @@ func (r *Renderer) writePartBody(ctx context.Context, msg *message.Msg, part *me
 			}
 			return fmt.Errorf("decoded copy: %w", err)
 		}
-	} else if opts.EncodeBinary && part.Content.Encoding == "binary" {
+	} else if opts.EncodeBinary && part.Content.Encoding == cteBinary {
 		if _, err := mimeutils.EncodedCopy(to, buffered, "base64"); err != nil {
 			if errors.Is(err, errNoMoreDataNeeded) {
 				return nil

@@ -110,6 +110,9 @@ type pendingBlob struct {
 type partStager struct {
 	*Stager
 	pending []pendingBlob
+	// fault records a delimiter line the walk could not consume. It belongs to
+	// the input, so it is shared by every frame of the message being staged.
+	fault delimiterFault
 }
 
 func (p *partStager) discard() error {
