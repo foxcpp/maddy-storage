@@ -33,3 +33,21 @@ func TestContentPartDataWithoutEpilogueDecodes(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{"type":"multipart/mixed"}`), &out))
 	require.Nil(t, out.Epilogue)
 }
+
+// TestContentPartDataCloseDelimiterJSONRoundTrip covers the wire form of the
+// replayed close delimiter: it is stored under the close_delimiter key and stays
+// absent when the frame never reached a close delimiter.
+func TestContentPartDataCloseDelimiterJSONRoundTrip(t *testing.T) {
+	in := &ContentPartData{Type: "multipart/mixed", CloseDelimiter: []byte("--o--\r\n")}
+	raw, err := json.Marshal(in)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "\"close_delimiter\":")
+
+	var out ContentPartData
+	require.NoError(t, json.Unmarshal(raw, &out))
+	require.Equal(t, in.CloseDelimiter, out.CloseDelimiter)
+
+	bare, err := json.Marshal(&ContentPartData{Type: "text/html"})
+	require.NoError(t, err)
+	require.NotContains(t, string(bare), "close_delimiter")
+}

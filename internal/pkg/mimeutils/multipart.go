@@ -72,6 +72,29 @@ func (w *MultipartWriter) Close() error {
 	return err
 }
 
+// CloseWith finishes the multipart message and writes closeDelimiter verbatim
+// instead of the default trailing boundary line. It closes the last part
+// exactly as Close does.
+//
+// closeDelimiter must be the whole delimiter line as consumed from the input,
+// including its leading line break, transport padding and trailing line break.
+// A frame whose close delimiter lost its leading line break to an enclosing
+// frame's close delimiter is reproduced only by replaying the bytes. An empty
+// closeDelimiter makes CloseWith behave like Close.
+func (w *MultipartWriter) CloseWith(closeDelimiter []byte) error {
+	if len(closeDelimiter) == 0 {
+		return w.Close()
+	}
+	if w.lastpart != nil {
+		if err := w.lastpart.close(); err != nil {
+			return err
+		}
+		w.lastpart = nil
+	}
+	_, err := w.w.Write(closeDelimiter)
+	return err
+}
+
 type part struct {
 	mw     *MultipartWriter
 	closed bool

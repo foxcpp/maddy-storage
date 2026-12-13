@@ -422,6 +422,7 @@ func TestMessage_CreateMessage(t *testing.T) {
 							HeaderLines:    6,
 							MultipartSize:  26,
 							MultipartLines: 3,
+							CloseDelimiter: []byte("\r\n--foo bar--\r\n"),
 							Envelope: &message.ContentEnvelope{
 								Date:    time.Date(2007, time.March, 24, 23, 0, 0, 0, time.FixedZone("", 2*3600)),
 								From:    []*message.Address{{Name: "", Address: "user@domain.org"}},
@@ -483,6 +484,7 @@ hello
 							HeaderLines:    6,
 							MultipartSize:  39,
 							MultipartLines: 5,
+							CloseDelimiter: []byte("\r\n--foo bar--\r\n"),
 							Envelope: &message.ContentEnvelope{
 								Date: time.Date(2007, time.March, 24, 23, 0, 0, 0,
 									time.FixedZone("", 2*3600)),
@@ -517,6 +519,7 @@ hello
 							HeaderLines:    2,
 							MultipartSize:  30,
 							MultipartLines: 5,
+							CloseDelimiter: []byte("\r\n--sub1--\r\n"),
 							ContentSize:    134,
 							ContentLines:   5,
 							Nested: &message.ContentPartData{
@@ -618,6 +621,7 @@ Hello another world
 							MultipartSize:  81,
 							MultipartLines: 8,
 							Epilogue:       []byte("Root MIME epilogue\r\n"),
+							CloseDelimiter: []byte("\r\n--foo bar--\r\n"),
 							Envelope: &message.ContentEnvelope{
 								Date: time.Date(2007, time.March, 24, 23, 0, 0, 0,
 									time.FixedZone("", 2*3600)),
@@ -655,6 +659,7 @@ Hello another world
 							ContentSize:    134,
 							ContentLines:   5,
 							Epilogue:       []byte("Sub MIME epilogue\r\n"),
+							CloseDelimiter: []byte("\r\n--sub1--\r\n"),
 							Nested: &message.ContentPartData{
 								Type: "multipart/alternative",
 								Params: map[string]string{
@@ -918,6 +923,7 @@ Hello world
 							HeaderLines:    5,
 							MultipartSize:  27,
 							MultipartLines: 5,
+							CloseDelimiter: []byte("\r\n--foo--\r\n"),
 							Envelope: &message.ContentEnvelope{
 								Date: time.Date(2012, time.August, 12, 12, 34, 56, 0,
 									time.FixedZone("", 4*3600)),

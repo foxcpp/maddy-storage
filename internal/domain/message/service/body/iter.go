@@ -104,8 +104,8 @@ func (r *prologueReader) ensure() error {
 	r.havePB = true
 	// Only an opening delimiter needs its leading line break in the prologue: a
 	// bare first delimiter is what MultipartWriter emits for the first child.
-	// A close-delimiter is emitted by MultipartWriter.Close with its own
-	// leading line break, so folding it here would double it.
+	// A close-delimiter is replayed verbatim from ContentPartData.CloseDelimiter,
+	// so folding it here would double its leading line break.
 	if !pb.Final {
 		r.framing = pb.RawDelimiter[:delimiterSpan(pb.RawDelimiter)]
 	}

@@ -182,6 +182,7 @@ func (p *partStager) storeMultipart(
 	partData.MultipartSize = prologueSize + span.delimiterSize + uint32(len(span.epilogue))
 	partData.MultipartLines = prologueLines + span.delimiterLines + int64(bytes.Count(span.epilogue, []byte("\r\n")))
 	partData.Epilogue = span.epilogue
+	partData.CloseDelimiter = span.closeDelimiter
 
 	parts := make([]message.NewPart, 0, 1+len(subparts))
 	parts = append(parts, message.NewPart{
@@ -211,6 +212,9 @@ type multipartSpan struct {
 	delimiterSize  uint32
 	delimiterLines int64
 	epilogue       []byte
+	// closeDelimiter is the raw close-delimiter line, leading line break and
+	// transport padding included. It is nil for a frame that never closed.
+	closeDelimiter []byte
 }
 
 // storeMultipartChildren walks the children of an entered multipart frame,
@@ -246,12 +250,8 @@ func (p *partStager) storeMultipartChildren(
 		// framing in full, including the line break before it (design D12).
 		if firstDelimiter {
 			if pb.Final {
-				// A frame that closed before any part. A framed close can only be
-				// reproduced by counting it in full: nothing of it reached the
-				// prologue, and Close rebuilds it with its own leading line
-				// break. A bare close (no prologue, no parts) is the one shape
-				// MultipartWriter cannot reproduce, because Close always writes a
-				// leading CRLF; the recorded size keeps describing the input.
+				// A frame that closed before any part. The close delimiter is
+				// counted in full: nothing of it reached the prologue.
 				span.delimiterSize += uint32(len(pb.RawDelimiter))
 				span.delimiterLines += int64(bytes.Count(pb.RawDelimiter, []byte("\r\n")))
 			} else {
@@ -265,8 +265,12 @@ func (p *partStager) storeMultipartChildren(
 		}
 
 		// A close-delimiter reports Final instead of opening a part: the next
-		// Read serves the epilogue, so the child list ends here.
+		// Read serves the epilogue, so the child list ends here. Its bytes are
+		// kept so the renderer can replay them: an enclosing frame's close
+		// delimiter may have claimed the line break before this one, which the
+		// default MultipartWriter line cannot reproduce.
 		if pb.Final {
+			span.closeDelimiter = bytes.Clone(pb.RawDelimiter)
 			break
 		}
 
@@ -471,6 +475,7 @@ func (p *partStager) storeRFC822InMIME(
 		partData.MultipartSize = prologueSize + span.delimiterSize + uint32(len(span.epilogue))
 		partData.MultipartLines = prologueLines + span.delimiterLines + int64(bytes.Count(span.epilogue, []byte("\r\n")))
 		partData.Epilogue = span.epilogue
+		partData.CloseDelimiter = span.closeDelimiter
 	} else if mimeutils.HasNestedRFC822(nestedHeader) {
 		var rfc822Part []message.NewPart
 		rfc822Part, err = p.storePartsTree(originalCtx, accountID, msgID,

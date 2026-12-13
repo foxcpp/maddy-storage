@@ -380,12 +380,20 @@ func (r *Renderer) writeMultipartBody(ctx context.Context, msg *message.Msg, par
 		}
 	}
 
-	if err := mpw.Close(); err != nil {
-		return fmt.Errorf("multipart writer close: %w", err)
-	}
-
 	// The prologue was copied with the part blob; the epilogue follows the
-	// closing delimiter, so only this function can place it.
+	// closing delimiter, so only this function can place it. The close delimiter
+	// is replayed from the consumed bytes when they were recorded: an enclosing
+	// frame's close delimiter may have claimed its leading line break, which the
+	// writer's default line cannot reproduce.
+	var closeErr error
+	if len(part.Content.CloseDelimiter) != 0 {
+		closeErr = mpw.CloseWith(part.Content.CloseDelimiter)
+	} else {
+		closeErr = mpw.Close()
+	}
+	if closeErr != nil {
+		return fmt.Errorf("multipart writer close: %w", closeErr)
+	}
 	if len(part.Content.Epilogue) != 0 {
 		if _, err := to.Write(part.Content.Epilogue); err != nil {
 			return fmt.Errorf("write multipart epilogue: %w", err)

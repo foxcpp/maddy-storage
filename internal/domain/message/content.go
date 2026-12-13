@@ -61,6 +61,13 @@ type ContentPartData struct {
 	// Epilogue bytes kept from the multipart frame this part owns.
 	Epilogue []byte `json:"epilogue,omitempty"`
 
+	// The exact bytes of the final boundary delimiter line as consumed from the
+	// input, including its leading line break, transport padding and trailing
+	// line break. Empty for a truncated multipart that never reached a close
+	// delimiter. These bytes are already inside MultipartSize, so they change
+	// neither TotalSize nor TotalLines.
+	CloseDelimiter []byte `json:"close_delimiter,omitempty"`
+
 	Nested   *ContentPartData `json:"nested,omitempty"` // Populated only if RFC822 is stored inside MIME part.
 	Envelope *ContentEnvelope `json:"envelope,omitempty"`
 }
