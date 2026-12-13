@@ -33,3 +33,10 @@ func TestConfigWithDefaults(t *testing.T) {
 	// Applying the defaults again changes nothing.
 	require.Equal(t, got, got.withDefaults())
 }
+
+// TestConfigDefaultsMaxEpilogueSize pins the cap on multipart epilogue bytes
+// kept in ContentPartData.Epilogue.
+func TestConfigDefaultsMaxEpilogueSize(t *testing.T) {
+	cfg := Config{}.withDefaults()
+	require.Equal(t, 1024, cfg.MaxEpilogueSize)
+}

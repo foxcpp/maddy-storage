@@ -21,6 +21,7 @@ const (
 	defaultInlineMaxPartSize   = 8192            // 8 KiB
 	defaultMemoryBufferMaxSize = 1 * 1024 * 1024 // 1 MiB
 	defaultMaxPartNesting      = 10
+	defaultMaxEpilogueSize     = 1024
 )
 
 // Config carries the limits the staging path applies to a written message.
@@ -28,6 +29,11 @@ type Config struct {
 	InlineMaxPartSize   int
 	MemoryBufferMaxSize int64
 	MaxPartNesting      int
+
+	// MaxEpilogueSize bounds how many octets of a multipart epilogue are kept
+	// in ContentPartData.Epilogue. Octets past the cap are discarded and the
+	// write still succeeds with a warning.
+	MaxEpilogueSize int
 
 	// Do not store messages that fail parsing as raw one-part messages.
 	DisableRawStore bool
@@ -48,6 +54,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxPartNesting == 0 {
 		c.MaxPartNesting = defaultMaxPartNesting
+	}
+	if c.MaxEpilogueSize == 0 {
+		c.MaxEpilogueSize = defaultMaxEpilogueSize
 	}
 	return c
 }

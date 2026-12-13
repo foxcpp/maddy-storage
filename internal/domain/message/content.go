@@ -58,6 +58,9 @@ type ContentPartData struct {
 	MultipartSize  uint32 `json:"multipart_size,omitempty"` // Size of multipart separators, etc.
 	MultipartLines int64  `json:"multipart_lines,omitempty"`
 
+	// Epilogue bytes kept from the multipart frame this part owns.
+	Epilogue []byte `json:"epilogue,omitempty"`
+
 	Nested   *ContentPartData `json:"nested,omitempty"` // Populated only if RFC822 is stored inside MIME part.
 	Envelope *ContentEnvelope `json:"envelope,omitempty"`
 }

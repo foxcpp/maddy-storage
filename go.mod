@@ -6,6 +6,7 @@ require (
 	github.com/emersion/go-imap/v2 v2.0.0-beta.8.0.20261111131128-874c727b2beb
 	github.com/emersion/go-message v0.18.2
 	github.com/felixge/fgprof v0.9.5
+	github.com/foxcpp/go-mimeiter v0.0.0-20261213064540-31ee7dbd0f15
 	github.com/go-jet/jet/v2 v2.16.1
 	github.com/goccy/go-json v0.10.6
 	github.com/jackc/pgx/v5 v5.13.0
