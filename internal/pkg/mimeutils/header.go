@@ -86,24 +86,39 @@ func FilterHeaderCopy(r *bufio.Reader, to io.Writer, include []string, exclude [
 	return FilterHeaderCopyParsed(parsed, to, include, exclude)
 }
 
+// IsMultipart reports whether h declares a multipart. The media type is read
+// from the raw header value, so a Content-Type that does not parse still counts
+// as multipart when it starts with the prefix.
 func IsMultipart(h textproto.Header) bool {
-	return strings.HasPrefix(strings.ToLower(h.Get("Content-Type")), "multipart/")
+	return IsMultipartType(MediaType(h))
 }
 
-// mediaType returns the bare media type of a Content-Type header value: the
+// MediaType returns the bare media type of a Content-Type header value: the
 // value up to the first ';', trimmed. A folded value is cut at the first ';'
 // too, which is enough because the parameter section always follows it; the
-// trim then removes the fold's leading whitespace if no parameter follows.
-func mediaType(h textproto.Header) string {
+// trim then removes the fold's leading whitespace if no parameter follows. It
+// returns "" when the header is absent or empty, so the caller supplies the
+// MIME default.
+func MediaType(h textproto.Header) string {
 	raw := h.Get("Content-Type")
 	base, _, _ := strings.Cut(raw, ";")
 	return strings.TrimSpace(base)
 }
 
+// IsMultipartType reports whether a bare media type names a multipart.
+func IsMultipartType(mediaType string) bool {
+	return strings.HasPrefix(strings.ToLower(mediaType), "multipart/")
+}
+
+// IsNestedRFC822Type reports whether a bare media type names an embedded
+// message.
+func IsNestedRFC822Type(mediaType string) bool {
+	return strings.EqualFold(mediaType, "message/rfc822") ||
+		strings.EqualFold(mediaType, "message/global")
+}
+
 // HasNestedRFC822 reports whether h declares an embedded message. Only the
 // media type is compared, so parameters do not hide it, matching IsMultipart.
 func HasNestedRFC822(h textproto.Header) bool {
-	ct := mediaType(h)
-	return strings.EqualFold(ct, "message/rfc822") ||
-		strings.EqualFold(ct, "message/global")
+	return IsNestedRFC822Type(MediaType(h))
 }

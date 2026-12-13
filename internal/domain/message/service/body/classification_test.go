@@ -240,3 +240,209 @@ func TestContainerUnsupportedEncoding(t *testing.T) {
 		require.False(t, containerUnsupportedEncoding(textproto.Header{}))
 	})
 }
+
+// digestBodyPartRaw builds a multipart/digest whose single body part carries
+// headers verbatim and payload as its body. An empty headers string leaves the
+// body part with no header fields at all, which is legal for RFC 2046 §5.1.5.
+func digestBodyPartRaw(headers, payload string) string {
+	return "From: a@example.com\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/digest; boundary=d\r\n" +
+		"\r\n" +
+		"--d\r\n" +
+		headers +
+		"\r\n" +
+		payload + "\r\n" +
+		"--d--\r\n"
+}
+
+const (
+	mediaTypeTextPlain   = "text/plain"
+	mediaTypeOctetStream = "application/octet-stream"
+	// malformedMediaType has no subtype, so it fails to parse.
+	malformedMediaType = "multipart/;"
+)
+
+// digestLeafHeaders is the header block of a digest body part that declares an
+// explicit leaf type. RFC 2046 §5.1.5 lets that override the digest default, so
+// the part is a leaf and its encoding is not restricted.
+func digestLeafHeaders(contentType string) string {
+	return "Content-Type: " + contentType + "\r\nContent-Transfer-Encoding: base64\r\n"
+}
+
+// TestStagerDigestBodyPartClassification pins that a multipart/digest body part
+// is dispatched on its effective media type: the digest default applies only
+// when the part declares no Content-Type, and an explicit Content-Type overrides
+// it (RFC 2046 §5.1.5). The digest flag must not dispatch on its own, since a
+// part with no Content-Type is an embedded message that an encoding would make
+// unreadable, while a part with an explicit leaf type stays a leaf.
+func TestStagerDigestBodyPartClassification(t *testing.T) {
+	// base64("From: a@b\r\n\r\nbody\r\n"), the content a digest body part
+	// without a Content-Type would hold once decoded.
+	const encodedMessage = "RnJvbTogYUBiDQoNCmJvZHkNCg=="
+
+	t.Run("no Content-Type with base64 is rejected as an encoded embedded message", func(t *testing.T) {
+		raw := digestBodyPartRaw("Content-Transfer-Encoding: base64\r\n", encodedMessage)
+
+		stager, _, _ := newTestStager(t, Config{DisableRawStore: true}, compress.Config{}, nil)
+		_, err := stager.PrepareMessageBuffered(context.Background(), uuid.NewV7(),
+			time.Time{}, nil, memoryBuffer{buf: *bytes.NewBufferString(raw), len: len(raw)})
+
+		var formatErr MessageFormatError
+		require.ErrorAs(t, err, &formatErr,
+			"the digest default makes the part an embedded message, so base64 is not permitted")
+		require.Contains(t, formatErr.Error(), "base64",
+			"the error must name the encoding that hid the embedded message")
+	})
+
+	t.Run("no Content-Type with quoted-printable is rejected", func(t *testing.T) {
+		raw := digestBodyPartRaw("Content-Transfer-Encoding: quoted-printable\r\n", "From: a@b=0D=0A=0D=0Abody=0D=0A")
+
+		stager, _, _ := newTestStager(t, Config{DisableRawStore: true}, compress.Config{}, nil)
+		_, err := stager.PrepareMessageBuffered(context.Background(), uuid.NewV7(),
+			time.Time{}, nil, memoryBuffer{buf: *bytes.NewBufferString(raw), len: len(raw)})
+
+		var formatErr MessageFormatError
+		require.ErrorAs(t, err, &formatErr,
+			"quoted-printable hides an embedded message's header just like base64 does")
+		require.Contains(t, formatErr.Error(), "quoted-printable")
+	})
+
+	t.Run("no Content-Type falls back to one opaque part when raw storage is enabled", func(t *testing.T) {
+		raw := digestBodyPartRaw("Content-Transfer-Encoding: base64\r\n", encodedMessage)
+
+		stager, _, _ := newTestStager(t, Config{}, compress.Config{}, nil)
+		prepared := prepareMalformed(t, stager, uuid.NewV7(), time.Time{}, nil, raw)
+
+		require.Len(t, prepared.Message.Parts, 1, "the raw fallback stores one opaque part")
+		part := partAtPath(t, prepared.Message, message.Path{1})
+		require.Equal(t, raw, string(part.InlineBlob),
+			"the stored octets must be byte-identical to the input")
+		require.Equal(t, uint32(len(raw)), part.Content.ContentSize)
+	})
+
+	t.Run("explicit text/plain is a leaf and may carry base64", func(t *testing.T) {
+		const payload = "aGVsbG8="
+		raw := digestBodyPartRaw(digestLeafHeaders(mediaTypeTextPlain), payload)
+
+		stager, _, _ := newTestStager(t, Config{DisableRawStore: true}, compress.Config{}, nil)
+		prepared, err := stager.PrepareMessageBuffered(context.Background(), uuid.NewV7(),
+			time.Time{}, nil, memoryBuffer{buf: *bytes.NewBufferString(raw), len: len(raw)})
+		require.NoError(t, err,
+			"an explicit Content-Type overrides the digest default, so the part is not an embedded message")
+		t.Cleanup(func() { _ = prepared.Close() })
+
+		child := partAtPath(t, prepared.Message, message.Path{1})
+		require.Equal(t, mediaTypeTextPlain, child.Content.Type)
+		require.True(t, child.Content.IsMIMEPart)
+		require.Nil(t, child.Content.Nested,
+			"a leaf has no parsed embedded message")
+		require.Equal(t, uint32(len(payload)), child.Content.ContentSize,
+			"the encoded body is stored as-is on a leaf")
+	})
+
+	t.Run("explicit image/png is a leaf with that type", func(t *testing.T) {
+		const payload = "iVBORw0KGgo="
+		raw := digestBodyPartRaw(digestLeafHeaders("image/png"), payload)
+
+		stager, _, _ := newTestStager(t, Config{DisableRawStore: true}, compress.Config{}, nil)
+		prepared, err := stager.PrepareMessageBuffered(context.Background(), uuid.NewV7(),
+			time.Time{}, nil, memoryBuffer{buf: *bytes.NewBufferString(raw), len: len(raw)})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = prepared.Close() })
+
+		child := partAtPath(t, prepared.Message, message.Path{1})
+		require.Equal(t, "image/png", child.Content.Type)
+		require.Nil(t, child.Content.Nested)
+	})
+
+	t.Run("an encoded multipart child is still rejected", func(t *testing.T) {
+		raw := "From: a@example.com\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: multipart/mixed; boundary=o\r\n" +
+			"\r\n" +
+			"--o\r\n" +
+			"Content-Type: multipart/mixed; boundary=i\r\n" +
+			"Content-Transfer-Encoding: base64\r\n" +
+			"\r\n" +
+			"aGVsbG8=\r\n" +
+			"--o--\r\n"
+
+		stager, _, _ := newTestStager(t, Config{DisableRawStore: true}, compress.Config{}, nil)
+		_, err := stager.PrepareMessageBuffered(context.Background(), uuid.NewV7(),
+			time.Time{}, nil, memoryBuffer{buf: *bytes.NewBufferString(raw), len: len(raw)})
+
+		var formatErr MessageFormatError
+		require.ErrorAs(t, err, &formatErr)
+		require.Contains(t, formatErr.Error(),
+			`Content-Transfer-Encoding "base64" is not permitted on a multipart or embedded message body`)
+	})
+}
+
+// TestEffectiveMediaType pins the single source of the media type a part is
+// stored and dispatched as. It must agree with what ContentPartData.Type
+// records, so the classification and the stored metadata can never drift.
+func TestEffectiveMediaType(t *testing.T) {
+	cases := []struct {
+		name        string
+		contentType string
+		absent      bool
+		isInDigest  bool
+		want        string
+	}{
+		{
+			name:        "parametrised value yields the bare type",
+			contentType: "text/html; charset=utf-8",
+			want:        "text/html",
+		},
+		{
+			name:        "no whitespace before the parameter",
+			contentType: "text/html;charset=utf-8",
+			want:        "text/html",
+		},
+		{
+			name:        "case is preserved",
+			contentType: "TEXT/Plain",
+			want:        "TEXT/Plain",
+		},
+		{
+			name:        "malformed value degrades to octet-stream",
+			contentType: malformedMediaType,
+			want:        mediaTypeOctetStream,
+		},
+		{
+			name:        "malformed value in a digest is still octet-stream",
+			contentType: malformedMediaType,
+			isInDigest:  true,
+			want:        mediaTypeOctetStream,
+		},
+		{
+			name:   "absent outside a digest defaults to text/plain",
+			absent: true,
+			want:   mediaTypeTextPlain,
+		},
+		{
+			name:       "absent inside a digest defaults to message/rfc822",
+			absent:     true,
+			isInDigest: true,
+			want:       "message/rfc822",
+		},
+		{
+			name:        "explicit type overrides the digest default",
+			contentType: mediaTypeTextPlain,
+			isInDigest:  true,
+			want:        mediaTypeTextPlain,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var header textproto.Header
+			if !tc.absent {
+				header.Set("Content-Type", tc.contentType)
+			}
+
+			require.Equal(t, tc.want, effectiveMediaType(header, tc.isInDigest))
+		})
+	}
+}

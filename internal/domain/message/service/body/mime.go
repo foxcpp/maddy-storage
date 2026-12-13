@@ -36,26 +36,51 @@ func (p *partStager) storePartsTree(
 
 	defer trace.StartRegion(ctx, "maddy-storage/message.usecase.storePartsTree").End()
 
+	// The media type the part is dispatched and stored as, resolved once. The
+	// digest default applies only when the part declares no Content-Type, and an
+	// explicit Content-Type overrides it (RFC 2046 §5.1.5).
+	effectiveType := effectiveMediaType(header, isInDigest)
+	isContainer := mimeutils.IsMultipartType(effectiveType) ||
+		mimeutils.IsNestedRFC822Type(effectiveType)
+
 	// A container whose body is encoded has no visible delimiters, so descending
 	// into it would silently lose the body. RFC 2046 §5.1.1 and §5.2.1 allow only
 	// 7bit, 8bit and binary here; the raw fallback stores the message whole.
-	if (mimeutils.IsMultipart(header) || mimeutils.HasNestedRFC822(header)) &&
-		containerUnsupportedEncoding(header) {
+	if isContainer && containerUnsupportedEncoding(header) {
 		return nil, MessageFormatError{
 			Reason: fmt.Errorf("part %v: Content-Transfer-Encoding %q is not permitted on a multipart or embedded message body",
 				path, strings.TrimSpace(header.Get("Content-Transfer-Encoding"))),
 		}
 	}
 
-	if isInDigest || mimeutils.HasNestedRFC822(header) {
+	switch {
+	case mimeutils.IsNestedRFC822Type(effectiveType):
 		return p.storeRFC822(ctx, accountID, msgID, path, header, iter, orderOffset, isMIMEPart, isInDigest)
-	}
-
-	if mimeutils.IsMultipart(header) {
+	case mimeutils.IsMultipartType(effectiveType):
 		return p.storeMultipart(ctx, accountID, msgID, path, header, iter, orderOffset, isMIMEPart)
 	}
 
 	return p.storeLeafPart(ctx, accountID, msgID, path, header, iter, orderOffset, isMIMEPart)
+}
+
+// effectiveMediaType returns the media type a part is dispatched and stored as.
+// A Content-Type that parses yields its bare media type. One that does not is
+// opaque, never a container: dispatching on a declared type the header does not
+// actually spell would descend into a body that cannot be walked. When the
+// header is absent the MIME default applies, message/rfc822 inside
+// multipart/digest (RFC 2046 §5.1.5) and text/plain otherwise.
+func effectiveMediaType(header textproto.Header, isInDigest bool) string {
+	parsed := gomessage.Header{Header: header}
+	if _, _, err := parsed.ContentType(); err != nil {
+		return "application/octet-stream"
+	}
+	if mt := mimeutils.MediaType(header); mt != "" {
+		return mt
+	}
+	if isInDigest {
+		return "message/rfc822"
+	}
+	return "text/plain"
 }
 
 // cteBinary is the Content-Transfer-Encoding a container may carry and a leaf
@@ -729,25 +754,13 @@ func (s *Stager) fillPartDataFromHeader(
 
 	parsedHeader := gomessage.Header{Header: header}
 
-	var contentType string
 	_, ctParams, err := parsedHeader.ContentType()
 	if err != nil {
 		log.Error("failed to parse message content type", zap.Error(err), zap.String("header_value", header.Get("Content-Type")))
-		contentType = "application/octet-stream"
 		ctParams = nil
-	} else {
-		// Preserve content-type case.
-		if ctRaw := parsedHeader.Get("Content-Type"); ctRaw != "" {
-			base, _, _ := strings.Cut(ctRaw, ";")
-			contentType = strings.TrimSpace(base)
-		} else if defaultToRFC822 {
-			contentType = "message/rfc822"
-		} else {
-			contentType = "text/plain"
-		}
 	}
 
-	data.Type = contentType
+	data.Type = effectiveMediaType(header, defaultToRFC822)
 	data.Params = ctParams
 	if len(data.Params) == 0 {
 		data.Params = nil
