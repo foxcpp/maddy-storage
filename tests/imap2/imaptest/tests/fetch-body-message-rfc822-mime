@@ -12,14 +12,16 @@ Date: Sun, 12 Aug 2012 12:34:56 +0300
 Subject: submsg
 Content-Type: multipart/digest; boundary="foo"
 
---foo
+prologue
+
+--foo 
 
 From: m1@example.com
 Subject: m1
 
 m1 body
 
---foo
+--foo 
 X-Mime: m2 header
 
 From: m2@example.com
@@ -28,6 +30,8 @@ Subject: m2
 m2 body
 
 --foo--
+
+epilogue
 
 }}})
 
@@ -38,14 +42,16 @@ Date: Sun, 12 Aug 2012 12:34:56 +0300
 Subject: submsg
 Content-Type: multipart/digest; boundary="foo"
 
---foo
+prologue
+
+--foo 
 
 From: m1@example.com
 Subject: m1
 
 m1 body
 
---foo
+--foo 
 X-Mime: m2 header
 
 From: m2@example.com
@@ -54,6 +60,8 @@ Subject: m2
 m2 body
 
 --foo--
+
+epilogue
 
 }}})
 
@@ -64,14 +72,16 @@ Date: Sun, 12 Aug 2012 12:34:56 +0300
 Subject: submsg
 Content-Type: multipart/digest; boundary="foo"
 
---foo
+prologue
+
+--foo 
 
 From: m1@example.com
 Subject: m1
 
 m1 body
 
---foo
+--foo 
 X-Mime: m2 header
 
 From: m2@example.com
@@ -80,6 +90,8 @@ Subject: m2
 m2 body
 
 --foo--
+
+epilogue
 
 }}})
 
@@ -95,14 +107,16 @@ Content-Type: multipart/digest; boundary="foo"
 
 ok fetch 1 (body.peek[1.text])
 * 1 fetch (body[1.text] {{{
---foo
+prologue
+
+--foo 
 
 From: m1@example.com
 Subject: m1
 
 m1 body
 
---foo
+--foo 
 X-Mime: m2 header
 
 From: m2@example.com
@@ -111,6 +125,8 @@ Subject: m2
 m2 body
 
 --foo--
+
+epilogue
 
 }}})
 
