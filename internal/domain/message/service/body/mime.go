@@ -380,20 +380,38 @@ func (p *partStager) storeRFC822InMIME(
 	partData.ContentSize = nestedData.HeaderSize
 	partData.ContentLines = nestedData.HeaderLines
 
+	// One predicate decides whether this part is a multipart: the raw header.
+	// nestedData.Type comes from the parsed parameters, so it degrades to
+	// application/octet-stream with no params when the Content-Type does not
+	// parse. A boundary-less multipart cannot be walked, so that is a format
+	// error here, exactly as in storeMultipart, and the raw fallback stores the
+	// message whole. Deciding twice would take the non-multipart arm and leave
+	// pr nil for the multipart arm below.
 	var body io.Reader = bytes.NewReader(nil)
 	multipartBody := mimeutils.IsMultipart(nestedHeader)
 	var pr *prologueReader
-	if !nestedData.IsMultipart() && !nestedData.HasNestedMessage() {
-		body = iter
-	} else if multipartBody {
+	switch {
+	case multipartBody:
+		boundary := nestedData.Params["boundary"]
+		if boundary == "" {
+			return nil, MessageFormatError{
+				Reason: fmt.Errorf("missing boundary param in content-type %q of nested rfc822 multipart %v",
+					nestedHeader.Get("Content-Type"), path),
+			}
+		}
 		// The nested multipart's framing is stored with this message/rfc822
 		// part: its blob already holds the nested header, and render resolves
 		// the boundary from Nested but writes the children from here (D2).
-		if err := iter.EnterMultipart(nestedData.Params["boundary"]); err != nil {
+		if err := iter.EnterMultipart(boundary); err != nil {
 			return nil, fmt.Errorf("enter nested multipart %v: %w", path, err)
 		}
 		pr = &prologueReader{iter: iter}
 		body = pr
+	case nestedData.HasNestedMessage():
+		// A nested message/rfc822 is parsed by the recursive call below, which
+		// reads its header from the iterator itself.
+	default:
+		body = iter
 	}
 
 	blob, err := p.storePartBlob(ctx, accountID, msgID, partID,

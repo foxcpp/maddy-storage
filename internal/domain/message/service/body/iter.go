@@ -123,13 +123,18 @@ func (r *prologueReader) partBegin() (mimeiter.PartBegin, bool, error) {
 }
 
 // Read serves prologue bytes from the iterator and then, once the prologue ends,
-// the framing of the first delimiter.
+// the framing of the first delimiter. The framing is served from memory: as soon
+// as the first delimiter is resolved the iterator sits in the first child's body,
+// so asking it again would copy child bytes into the part blob.
 func (r *prologueReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
 	if r.served {
 		return 0, io.EOF
+	}
+	if r.havePB || r.noParts {
+		return r.readFraming(p)
 	}
 
 	n, err := r.iter.Read(p)
@@ -151,12 +156,18 @@ func (r *prologueReader) Read(p []byte) (int, error) {
 	if err := r.ensure(); err != nil {
 		return 0, err
 	}
+	return r.readFraming(p)
+}
 
+// readFraming serves the first delimiter's framing bytes that belong to the
+// blob, and ends the reader once they are exhausted. It never consults the
+// iterator: the delimiter it would return is already consumed.
+func (r *prologueReader) readFraming(p []byte) (int, error) {
 	if len(r.framing) == 0 {
 		r.served = true
 		return 0, io.EOF
 	}
-	n = copy(p, r.framing)
+	n := copy(p, r.framing)
 	r.framing = r.framing[n:]
 	if len(r.framing) == 0 {
 		r.served = true

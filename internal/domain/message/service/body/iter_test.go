@@ -1,6 +1,7 @@
 package body
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -72,6 +73,31 @@ func TestPrologueReader(t *testing.T) {
 		require.True(t, havePB)
 		require.True(t, pb.Final)
 	})
+}
+
+// TestPrologueReaderServesFramingBeforeTheIterator pins that a caller reading
+// with a destination smaller than the framing never receives child bytes. Once
+// the first delimiter is consumed the iterator sits in the first child's body,
+// so Read must drain the framing it already holds instead of asking the
+// iterator again.
+func TestPrologueReaderServesFramingBeforeTheIterator(t *testing.T) {
+	pr := newTestIterator(t,
+		"prologue\r\n--b\r\n\r\nBODY-BYTES-SHOULD-NOT-APPEAR\r\n--b--\r\n", "b")
+
+	var got []byte
+	buf := make([]byte, 1)
+	for {
+		n, err := pr.Read(buf)
+		got = append(got, buf[:n]...)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		require.NotZero(t, n, "a read that is neither EOF nor empty makes progress")
+	}
+
+	require.Equal(t, "prologue\r\n", string(got),
+		"the reader must stop at the first delimiter and never copy child bytes")
 }
 
 func TestDelimiterSpan(t *testing.T) {
