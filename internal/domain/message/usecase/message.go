@@ -26,6 +26,10 @@ type Config struct {
 	MemoryBufferMaxSize int64
 	MaxPartNesting      int
 
+	// MaxEpilogueSize bounds how many octets of a multipart epilogue are kept
+	// in the stored part data. The zero value uses the package default.
+	MaxEpilogueSize int
+
 	// Do not store messages that fail parsing as raw one-part messages.
 	DisableRawStore bool
 
@@ -57,6 +61,7 @@ func (c Config) bodyConfig() body.Config {
 		InlineMaxPartSize:   c.InlineMaxPartSize,
 		MemoryBufferMaxSize: c.MemoryBufferMaxSize,
 		MaxPartNesting:      c.MaxPartNesting,
+		MaxEpilogueSize:     c.MaxEpilogueSize,
 		Deduplicate:         c.Deduplicate,
 		DisableRawStore:     c.DisableRawStore,
 	}

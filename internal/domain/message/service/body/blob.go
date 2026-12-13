@@ -21,7 +21,7 @@ const (
 	defaultInlineMaxPartSize   = 8192            // 8 KiB
 	defaultMemoryBufferMaxSize = 1 * 1024 * 1024 // 1 MiB
 	defaultMaxPartNesting      = 10
-	defaultMaxEpilogueSize     = 1024
+	defaultMaxEpilogueSize     = 1024 // 1 KiB
 )
 
 // Config carries the limits the staging path applies to a written message.
