@@ -227,7 +227,7 @@ func readExternalBlob(t *testing.T, store *storememory.Store, id string) string 
 
 // deepMultipartRootRaw builds a message whose root is multipart/mixed with a
 // header padded past the given threshold (so the header blob goes external) and
-// whose subparts nest past MaxPartNesting (so storeMultipartSubparts fails after
+// whose subparts nest past MaxPartNesting (so storeMultipartChildren fails after
 // the header blob was written). attachment decides whether the root is eligible
 // for deduplication, which is what selects the counter-backed cleanup branch.
 func deepMultipartRootRaw(pad int, attachment bool) string {
@@ -892,7 +892,7 @@ func TestDedup_RFC822HeaderBlobReleasedOnNestedFailure(t *testing.T) {
 
 	// X-Pad pushes the stored MIME header above the inline threshold, so the
 	// header blob really goes to the store. The nested message is multipart and
-	// nests deeper than MaxPartNesting, so storeMultipartSubparts fails after the
+	// nests deeper than MaxPartNesting, so storeMultipartChildren fails after the
 	// header blob was written.
 	raw := "From: a@example.com\r\n" +
 		"To: b@example.com\r\n" +

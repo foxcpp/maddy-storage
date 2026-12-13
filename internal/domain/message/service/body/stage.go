@@ -457,11 +457,10 @@ type storedBlob struct {
 	ExternalID string
 	Size       int
 
-	Lines    int
-	LastByte byte // populated only if countLines=true (Lines!=0), see countingWriter
+	Lines int
 
-	// Info describes how Inline / the external blob are encoded. Size, Lines and
-	// LastByte always describe the uncompressed octets.
+	// Info describes how Inline / the external blob are encoded. Size and Lines
+	// always describe the uncompressed octets.
 	Info compress.Info
 
 	// See message.Part.Deduped / Created.
@@ -597,11 +596,10 @@ func (p *partStager) storePartBlob(
 			}
 
 			return storedBlob{
-				Inline:   inline,
-				Info:     info,
-				Size:     actualSize,
-				Lines:    lines,
-				LastByte: initial[actualSize-1],
+				Inline: inline,
+				Info:   info,
+				Size:   actualSize,
+				Lines:  lines,
 			}, nil
 		}
 		if err == io.EOF {
@@ -625,11 +623,10 @@ func (p *partStager) storePartBlob(
 		}
 
 		return storedBlob{
-			Inline:   inline,
-			Info:     info,
-			Size:     actualSize,
-			Lines:    lines,
-			LastByte: initial[actualSize-1],
+			Inline: inline,
+			Info:   info,
+			Size:   actualSize,
+			Lines:  lines,
 		}, nil
 	}
 
@@ -690,7 +687,6 @@ func (p *partStager) storeCompressedExternalBlob(
 		ExternalID: staged.ID(),
 		Size:       counter.Size,
 		Lines:      counter.Lines,
-		LastByte:   counter.LastByte,
 		// Info follows the bytes, never the size: the codec emits a frame even
 		// for an empty body, and an Info{} would make readers serve that frame
 		// as content.
@@ -725,7 +721,6 @@ func (p *partStager) storeExternalBlob(
 		ExternalID: staged.ID(),
 		Size:       counter.Size,
 		Lines:      counter.Lines,
-		LastByte:   counter.LastByte,
 		Info:       p.codec.Info(),
 		// A generated name is private to this part; anything else came from the
 		// content hash and may be shared.

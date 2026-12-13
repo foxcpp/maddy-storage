@@ -260,15 +260,15 @@ func TestMessage_ExternalPartAccounting(t *testing.T) {
 	require.Equal(t, uint32(len(body)), attachment.Content.ContentSize)
 	require.Equal(t, int64(lines), attachment.Content.ContentLines)
 
-	// The attachment ends with CRLF, so the trailing separator line counts as
-	// multipart overhead. This is what makes LastByte observable: it is only
-	// inspected for countLines parts, which is this one.
-	require.Equal(t, int64(1), attachment.Content.MultipartLines)
+	// Delimiter line breaks belong to the multipart part that owns them, so a
+	// child carries no multipart lines of its own even when its body ends with
+	// a line break before the next delimiter (design D12).
+	require.Zero(t, attachment.Content.MultipartLines)
 
 	// Per-part totals must add up, and so must the message total.
 	require.Equal(t, attachment.Content.HeaderSize+attachment.Content.ContentSize,
 		attachment.TotalSize())
-	require.Equal(t, attachment.Content.HeaderLines+int64(lines)+1,
+	require.Equal(t, attachment.Content.HeaderLines+int64(lines),
 		attachment.TotalLines())
 
 	var sum uint32
@@ -421,7 +421,7 @@ func TestMessage_CreateMessage(t *testing.T) {
 							HeaderSize:     136,
 							HeaderLines:    6,
 							MultipartSize:  26,
-							MultipartLines: 2,
+							MultipartLines: 3,
 							Envelope: &message.ContentEnvelope{
 								Date:    time.Date(2007, time.March, 24, 23, 0, 0, 0, time.FixedZone("", 2*3600)),
 								From:    []*message.Address{{Name: "", Address: "user@domain.org"}},
@@ -439,11 +439,10 @@ func TestMessage_CreateMessage(t *testing.T) {
 							Params: map[string]string{
 								"charset": "us-ascii",
 							},
-							HeaderSize:     48,
-							HeaderLines:    2,
-							MultipartLines: 1, // hack
-							ContentSize:    7,
-							ContentLines:   1,
+							HeaderSize:   48,
+							HeaderLines:  2,
+							ContentSize:  7,
+							ContentLines: 1,
 						},
 					},
 				},
@@ -483,7 +482,7 @@ hello
 							HeaderSize:     136,
 							HeaderLines:    6,
 							MultipartSize:  39,
-							MultipartLines: 3,
+							MultipartLines: 5,
 							Envelope: &message.ContentEnvelope{
 								Date: time.Date(2007, time.March, 24, 23, 0, 0, 0,
 									time.FixedZone("", 2*3600)),
@@ -502,11 +501,10 @@ hello
 							Params: map[string]string{
 								"charset": "us-ascii",
 							},
-							HeaderSize:     48,
-							HeaderLines:    2,
-							MultipartLines: 1,
-							ContentSize:    7,
-							ContentLines:   1,
+							HeaderSize:   48,
+							HeaderLines:  2,
+							ContentSize:  7,
+							ContentLines: 1,
 						},
 					},
 					{
@@ -518,7 +516,7 @@ hello
 							HeaderSize:     32,
 							HeaderLines:    2,
 							MultipartSize:  30,
-							MultipartLines: 4,
+							MultipartLines: 5,
 							ContentSize:    134,
 							ContentLines:   5,
 							Nested: &message.ContentPartData{
@@ -545,26 +543,24 @@ hello
 						Path:  []int{2, 1},
 						Order: 3,
 						Content: &message.ContentPartData{
-							IsMIMEPart:     true,
-							Type:           "text/html",
-							HeaderSize:     27,
-							HeaderLines:    2,
-							MultipartLines: 1,
-							ContentSize:    20,
-							ContentLines:   1,
+							IsMIMEPart:   true,
+							Type:         "text/html",
+							HeaderSize:   27,
+							HeaderLines:  2,
+							ContentSize:  20,
+							ContentLines: 1,
 						},
 					},
 					{
 						Path:  []int{2, 2},
 						Order: 4,
 						Content: &message.ContentPartData{
-							IsMIMEPart:     true,
-							Type:           "text/plain",
-							HeaderSize:     28,
-							HeaderLines:    2,
-							MultipartLines: 1,
-							ContentSize:    21,
-							ContentLines:   1,
+							IsMIMEPart:   true,
+							Type:         "text/plain",
+							HeaderSize:   28,
+							HeaderLines:  2,
+							ContentSize:  21,
+							ContentLines: 1,
 						},
 					},
 				},
@@ -588,6 +584,145 @@ Date: Sun, 12 Aug 2012 12:34:56 +0400
 Subject: submsg
 Content-Type: multipart/alternative; boundary="sub1"
 
+`,
+				"2.1": `Content-Type: text/html
+
+<p>Hello world</p>
+`,
+				"2.2": `Content-Type: text/plain
+
+Hello another world
+`,
+			},
+		},
+		{
+			Name: "multipart rfc822 with framing",
+			Text: testutils.MessageMultipartRFC822,
+			Data: &message.Msg{
+				ReceivedAt: now,
+				Meta:       metadata.New(),
+				Flags:      []string{"$testFlag"},
+				TotalSize:  602,
+				Content:    &message.ContentData{},
+				Parts: []message.Part{
+					{
+						Path:  message.EmptyPath(),
+						Order: 0,
+						Content: &message.ContentPartData{
+							Type: "multipart/mixed",
+							Params: map[string]string{
+								"boundary": "foo bar",
+							},
+							HeaderSize:     136,
+							HeaderLines:    6,
+							MultipartSize:  81,
+							MultipartLines: 8,
+							Epilogue:       []byte("Root MIME epilogue\r\n"),
+							Envelope: &message.ContentEnvelope{
+								Date: time.Date(2007, time.March, 24, 23, 0, 0, 0,
+									time.FixedZone("", 2*3600)),
+								From:    []*message.Address{{Name: "", Address: "user@domain.org"}},
+								Sender:  []*message.Address{{Name: "", Address: "user@domain.org"}},
+								ReplyTo: []*message.Address{{Name: "", Address: "user@domain.org"}},
+							},
+						},
+					},
+					{
+						Path:  []int{1},
+						Order: 1,
+						Content: &message.ContentPartData{
+							IsMIMEPart: true,
+							Type:       "text/x-myown",
+							Params: map[string]string{
+								"charset": "us-ascii",
+							},
+							HeaderSize:   48,
+							HeaderLines:  2,
+							ContentSize:  7,
+							ContentLines: 1,
+						},
+					},
+					{
+						Path:  []int{2},
+						Order: 2,
+						Content: &message.ContentPartData{
+							IsMIMEPart:     true,
+							Type:           "message/rfc822",
+							HeaderSize:     32,
+							HeaderLines:    2,
+							MultipartSize:  68,
+							MultipartLines: 7,
+							ContentSize:    134,
+							ContentLines:   5,
+							Epilogue:       []byte("Sub MIME epilogue\r\n"),
+							Nested: &message.ContentPartData{
+								Type: "multipart/alternative",
+								Params: map[string]string{
+									"boundary": "sub1",
+								},
+								HeaderSize:  134,
+								HeaderLines: 5,
+								Envelope: &message.ContentEnvelope{
+									Date: time.Date(
+										2012, time.August, 12, 12, 34, 56, 0,
+										time.FixedZone("", 4*3600),
+									),
+									Subject: "submsg",
+									From:    []*message.Address{{Name: "", Address: "sub@domain.org"}},
+									Sender:  []*message.Address{{Name: "", Address: "sub@domain.org"}},
+									ReplyTo: []*message.Address{{Name: "", Address: "sub@domain.org"}},
+								},
+							},
+						},
+					},
+					{
+						Path:  []int{2, 1},
+						Order: 3,
+						Content: &message.ContentPartData{
+							IsMIMEPart:   true,
+							Type:         "text/html",
+							HeaderSize:   27,
+							HeaderLines:  2,
+							ContentSize:  20,
+							ContentLines: 1,
+						},
+					},
+					{
+						Path:  []int{2, 2},
+						Order: 4,
+						Content: &message.ContentPartData{
+							IsMIMEPart:   true,
+							Type:         "text/plain",
+							HeaderSize:   28,
+							HeaderLines:  2,
+							ContentSize:  21,
+							ContentLines: 1,
+						},
+					},
+				},
+			},
+			PartBlobs: map[string]string{
+				"": `From: user@domain.org
+Date: Sat, 24 Mar 2007 23:00:00 +0200
+Mime-Version: 1.0
+Content-Type: multipart/mixed; boundary="foo
+ bar"
+
+Root MIME prologue
+
+`,
+				"1": `Content-Type: text/x-myown; charset=us-ascii
+
+hello
+`,
+				"2": `Content-Type: message/rfc822
+
+From: sub@domain.org
+Date: Sun, 12 Aug 2012 12:34:56 +0400
+Subject: submsg
+Content-Type: multipart/alternative; boundary="sub1"
+
+Sub MIME prologue
 `,
 				"2.1": `Content-Type: text/html
 
@@ -782,7 +917,7 @@ Hello world
 							HeaderSize:     128,
 							HeaderLines:    5,
 							MultipartSize:  27,
-							MultipartLines: 3,
+							MultipartLines: 5,
 							Envelope: &message.ContentEnvelope{
 								Date: time.Date(2012, time.August, 12, 12, 34, 56, 0,
 									time.FixedZone("", 4*3600)),
@@ -797,13 +932,12 @@ Hello world
 						Path:  []int{1, 1},
 						Order: 2,
 						Content: &message.ContentPartData{
-							IsMIMEPart:     true,
-							Type:           "message/rfc822",
-							HeaderSize:     2,
-							HeaderLines:    1,
-							ContentSize:    46,
-							ContentLines:   4,
-							MultipartLines: 1,
+							IsMIMEPart:   true,
+							Type:         "message/rfc822",
+							HeaderSize:   2,
+							HeaderLines:  1,
+							ContentSize:  46,
+							ContentLines: 4,
 							Nested: &message.ContentPartData{
 								Type:         "text/plain",
 								HeaderSize:   37,
@@ -823,13 +957,12 @@ Hello world
 						Path:  []int{1, 2},
 						Order: 3,
 						Content: &message.ContentPartData{
-							IsMIMEPart:     true,
-							Type:           "message/rfc822",
-							HeaderSize:     21,
-							HeaderLines:    2,
-							ContentSize:    46,
-							ContentLines:   4,
-							MultipartLines: 1,
+							IsMIMEPart:   true,
+							Type:         "message/rfc822",
+							HeaderSize:   21,
+							HeaderLines:  2,
+							ContentSize:  46,
+							ContentLines: 4,
 							Nested: &message.ContentPartData{
 								Type:         "text/plain",
 								HeaderSize:   37,
@@ -985,6 +1118,10 @@ func TestMessage_CreateMessage_Lossless(t *testing.T) {
 		{
 			Name: "multipart rfc822",
 			Text: testutils.MessageMultipartRFC822NoPrologueEpilogue,
+		},
+		{
+			Name: "multipart rfc822 with framing",
+			Text: testutils.MessageMultipartRFC822,
 		},
 		{
 			Name: "rfc822",

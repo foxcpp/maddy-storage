@@ -177,40 +177,8 @@ Subject: s4444
 					Path: message.EmptyPath(),
 					Opts: WriteOptions{
 						Specifier: PartHeader | PartBody,
-					}, // prologues and epilogues are lost
-					Result: `From: user@domain.org
-Date: Sat, 24 Mar 2007 23:00:00 +0200
-Mime-Version: 1.0
-Content-Type: multipart/mixed; boundary="foo
- bar"
-
---foo bar
-Content-Type: text/x-myown; charset=us-ascii
-
-hello
-
---foo bar
-Content-Type: message/rfc822
-
-From: sub@domain.org
-Date: Sun, 12 Aug 2012 12:34:56 +0400
-Subject: submsg
-Content-Type: multipart/alternative; boundary="sub1"
-
---sub1
-Content-Type: text/html
-
-<p>Hello world</p>
-
---sub1
-Content-Type: text/plain
-
-Hello another world
-
---sub1--
-
---foo bar--
-`,
+					},
+					Result: testutils.MessageMultipartRFC822,
 				},
 				{
 					Name: "part 1 - body",
@@ -227,7 +195,8 @@ Hello another world
 					Opts: WriteOptions{
 						Specifier: PartBody,
 					},
-					Result: `--sub1
+					Result: `Sub MIME prologue
+--sub1
 Content-Type: text/html
 
 <p>Hello world</p>
@@ -238,6 +207,7 @@ Content-Type: text/plain
 Hello another world
 
 --sub1--
+Sub MIME epilogue
 `,
 				},
 				{
@@ -579,5 +549,41 @@ Subject: m2
 				})
 			}
 		})
+	}
+}
+
+// TestRendererWritePartMultipartFraming pins that a multipart's prologue and
+// epilogue reach the rendered output at every nesting level, so a full render
+// reproduces the received bytes.
+func TestRendererWritePartMultipartFraming(t *testing.T) {
+	stager, _, _ := newTestStager(t, Config{}, compress.Config{}, nil)
+	renderer := NewRenderer(nil, nil)
+
+	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
+	crlfText := strings.ReplaceAll(testutils.MessageMultipartRFC822, "\n", "\r\n")
+
+	prepared, err := stager.rawMessage(ctx, uuid.NewV7(), time.Time{}, nil, int64(len(crlfText)), strings.NewReader(crlfText))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = prepared.Close() })
+
+	storedMsg, err := message.New(prepared.Message, nil)
+	require.NoError(t, err)
+
+	opts := WriteOptions{Specifier: PartHeader | PartBody}
+	expectedSize, err := renderer.PartSize(ctx, storedMsg, message.EmptyPath(), opts)
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	require.NoError(t, renderer.WritePart(ctx, storedMsg, message.EmptyPath(), &out, opts))
+
+	require.Equal(t, crlfText, out.String(), "a full render must reproduce the input")
+	require.Equal(t, int(expectedSize), out.Len(), "the reported size must equal the rendered length")
+	for _, marker := range []string{
+		"Root MIME prologue\r\n",
+		"Sub MIME prologue\r\n",
+		"Sub MIME epilogue\r\n",
+		"Root MIME epilogue\r\n",
+	} {
+		require.Contains(t, out.String(), marker)
 	}
 }

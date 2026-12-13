@@ -384,5 +384,13 @@ func (r *Renderer) writeMultipartBody(ctx context.Context, msg *message.Msg, par
 		return fmt.Errorf("multipart writer close: %w", err)
 	}
 
+	// The prologue was copied with the part blob; the epilogue follows the
+	// closing delimiter, so only this function can place it.
+	if len(part.Content.Epilogue) != 0 {
+		if _, err := to.Write(part.Content.Epilogue); err != nil {
+			return fmt.Errorf("write multipart epilogue: %w", err)
+		}
+	}
+
 	return nil
 }

@@ -598,8 +598,8 @@ func TestStagerRawFallbackErrorPaths(t *testing.T) {
 // TestMessage_ExternalPartAccountingCountLinesFalse pins what the counter reports
 // when the caller does not ask for lines. storeRFC822 is the one countLines=false
 // call site, and its blob is always a header ending in LF, so no message-level
-// assertion can distinguish correct accounting from a counter that records
-// LastByte (or lines) anyway. Assert the contract directly instead.
+// assertion can distinguish correct accounting from a counter that counts lines
+// anyway. Assert the contract directly instead.
 func TestMessage_ExternalPartAccountingCountLinesFalse(t *testing.T) {
 	stager, _, _ := newTestStager(t, Config{}, compress.Config{}, nil)
 	ctx := context.Background()
@@ -617,10 +617,9 @@ func TestMessage_ExternalPartAccountingCountLinesFalse(t *testing.T) {
 
 	// Size is always counted: every caller needs it.
 	require.Equal(t, len(body), blob.Size)
-	// Neither lines nor the last byte are requested, so neither is reported. The
-	// produced blob still ends in LF; an implementation that records LastByte
-	// anyway contradicts storedBlob's documented invariant.
+	// Lines are not requested, so they are not reported. The produced blob still
+	// ends in LF; an implementation that counts lines anyway contradicts
+	// storedBlob's documented invariant.
 	require.Zero(t, blob.Lines)
-	require.Zero(t, blob.LastByte)
 	require.NoError(t, partStager.discard())
 }
