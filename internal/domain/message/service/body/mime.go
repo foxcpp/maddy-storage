@@ -717,12 +717,21 @@ type countingWriter struct {
 	countLines bool
 	Lines      int
 	Size       int
+	// pendingCR reports that the previous chunk ended with '\r', so a leading
+	// '\n' in the next chunk completes a CRLF split across the two writes.
+	pendingCR bool
 }
 
 func (c *countingWriter) Write(p []byte) (n int, err error) {
 	n = len(p)
 	if c.countLines {
 		c.Lines += bytes.Count(p, []byte("\r\n"))
+		if c.pendingCR && n > 0 && p[0] == '\n' {
+			c.Lines++
+		}
+		if n > 0 {
+			c.pendingCR = p[n-1] == '\r'
+		}
 	}
 	c.Size += n
 	return

@@ -340,6 +340,89 @@ func mustCodec(t *testing.T) *compress.Codec {
 	return codec
 }
 
+// TestCountingWriter pins the CRLF accounting of countingWriter, including a
+// pair split across two Write calls. io.Copy hands the counter whatever chunk
+// the reader produced, and storePartBlob's initial InlineMaxPartSize read can
+// end on the '\r' of the very CRLF that follows the part framing.
+func TestCountingWriter(t *testing.T) {
+	cases := []struct {
+		name      string
+		countLine bool
+		chunks    []string
+		lines     int
+	}{
+		{name: "single CRLF", countLine: true, chunks: []string{"\r\n"}, lines: 1},
+		{name: "CRLF split across chunks", countLine: true, chunks: []string{"\r", "\n"}, lines: 1},
+		{name: "split CRLF then a complete one", countLine: true, chunks: []string{"\r", "\r\n"}, lines: 1},
+		{name: "two CRLF in one chunk", countLine: true, chunks: []string{"\r\n\r\n"}, lines: 2},
+		{name: "two CRLF across chunks", countLine: true, chunks: []string{"\r\n", "\r\n"}, lines: 2},
+		{name: "lone CR counts nothing", countLine: true, chunks: []string{"\r"}, lines: 0},
+		{name: "lone LF counts nothing", countLine: true, chunks: []string{"\n"}, lines: 0},
+		{name: "CR followed by CR LF counts one", countLine: true, chunks: []string{"\r\r", "\n"}, lines: 1},
+		{name: "lines not requested", countLine: false, chunks: []string{"\r\n", "\r\n"}, lines: 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &countingWriter{countLines: tc.countLine}
+
+			size := 0
+			for _, chunk := range tc.chunks {
+				n, err := c.Write([]byte(chunk))
+				require.NoError(t, err)
+				require.Equal(t, len(chunk), n)
+				size += len(chunk)
+			}
+
+			require.Equal(t, tc.lines, c.Lines)
+			require.Equal(t, size, c.Size, "size counts every octet regardless of line counting")
+		})
+	}
+}
+
+// TestStagerCountsLineSplitAcrossInlineLimit pins that a CRLF falling across the
+// InlineMaxPartSize boundary between storePartBlob's initial read and the
+// remaining stream is counted once. The blob is the serialized root header
+// followed by the body, and the initial read takes exactly InlineMaxPartSize
+// bytes, so this body puts the '\r' of its first CRLF in the last byte of that
+// read.
+func TestStagerCountsLineSplitAcrossInlineLimit(t *testing.T) {
+	const rootHeader = "Content-Type: text/plain\r\n\r\n"
+
+	body := strings.Repeat("x", defaultInlineMaxPartSize-len(rootHeader)-1) +
+		"\r\n" + "y\r\n" + "z"
+	require.Equal(t, 2, strings.Count(body, "\r\n"),
+		"the body must carry the split CRLF and one more, or the fallback masks the undercount")
+
+	raw := rootHeader + body
+
+	for _, tc := range []struct {
+		name  string
+		codec compress.Config
+	}{
+		{name: "uncompressed"},
+		{name: "zstd", codec: compress.Config{Algorithm: compress.AlgorithmZstd}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stager, _, _ := newTestStager(t, Config{}, tc.codec, nil)
+
+			prepared, err := stager.PrepareMessageBuffered(context.Background(), uuid.NewV7(),
+				time.Time{}, nil, memoryBuffer{buf: *bytes.NewBufferString(raw), len: len(raw)})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = prepared.Close() })
+
+			root := partAtPath(t, prepared.Message, message.EmptyPath())
+			require.Equal(t, uint32(len(rootHeader)), root.Content.HeaderSize,
+				"precondition: the serialized root header is the fixture's header")
+			require.NotEmpty(t, root.ExternalID, "the blob must outgrow the inline limit")
+			require.Equal(t, uint32(len(body)), root.Content.ContentSize)
+			require.Equal(t, int64(strings.Count(body, "\r\n")), root.Content.ContentLines,
+				"the CRLF split across the initial read must still count one line")
+			require.Equal(t, int64(strings.Count(raw, "\r\n")), root.Content.TotalLines())
+		})
+	}
+}
+
 // TestStagerMultipartPrologueFramingAcrossInlineLimit pins the boundary where a
 // header plus prologue fills the inline read buffer exactly one byte short, so
 // the framing of the first delimiter straddles the buffer boundary. The framing
@@ -378,12 +461,11 @@ func TestStagerMultipartPrologueFramingAcrossInlineLimit(t *testing.T) {
 	require.Equal(t, uint32(8162), root.Content.MultipartSize,
 		"prologue, framing and both delimiters")
 
-	// XXX: the framing CRLF is split across the two chunks the external writer
-	// sees (the initial 8192-byte read ends on its '\r'), and countingWriter
-	// counts CRLF per chunk, so the prologue loses one line: 3 where 4 is
-	// correct. This predates the prologue work and is not caused by the framing
-	// fix; recorded here so the undercount is visible rather than silent.
-	require.Equal(t, int64(3), root.Content.MultipartLines)
+	// The framing CRLF is split across the two chunks the external writer sees
+	// (the initial 8192-byte read ends on its '\r'), so this pins that
+	// countingWriter carries a pending '\r' across a chunk boundary. 8148 + 5 +
+	// 9 bytes contain four CRLFs in total.
+	require.Equal(t, int64(4), root.Content.MultipartLines)
 
 	require.Equal(t, uint32(len("Content-Type: text/plain\r\n\r\n")), child.Content.HeaderSize,
 		"the child header must not be truncated by a prologue spill")
