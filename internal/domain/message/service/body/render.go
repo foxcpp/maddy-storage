@@ -389,7 +389,10 @@ func (r *Renderer) writeMultipartBody(ctx context.Context, msg *message.Msg, par
 	if len(part.Content.CloseDelimiter) != 0 {
 		closeErr = mpw.CloseWith(part.Content.CloseDelimiter)
 	} else {
-		closeErr = mpw.Close()
+		// The frame never reached a close delimiter: the input was truncated.
+		// Emitting a synthesized one would make the rendered length exceed the
+		// recorded size, so replay the truncation as it was.
+		closeErr = mpw.CloseParts()
 	}
 	if closeErr != nil {
 		return fmt.Errorf("multipart writer close: %w", closeErr)

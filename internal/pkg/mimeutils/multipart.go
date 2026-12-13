@@ -81,6 +81,19 @@ func (w *MultipartWriter) Close() error {
 // A frame whose close delimiter lost its leading line break to an enclosing
 // frame's close delimiter is reproduced only by replaying the bytes. An empty
 // closeDelimiter makes CloseWith behave like Close.
+// CloseParts closes the last part without emitting a closing delimiter line.
+// Use it when the input had no close delimiter, so the rendered length matches
+// the recorded size.
+func (w *MultipartWriter) CloseParts() error {
+	if w.lastpart != nil {
+		if err := w.lastpart.close(); err != nil {
+			return err
+		}
+		w.lastpart = nil
+	}
+	return nil
+}
+
 func (w *MultipartWriter) CloseWith(closeDelimiter []byte) error {
 	if len(closeDelimiter) == 0 {
 		return w.Close()

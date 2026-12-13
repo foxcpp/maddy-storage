@@ -150,6 +150,7 @@ func TestStagerMultipartCloseDelimiterTruncated(t *testing.T) {
 	// Recorded rather than fixed: a truncated frame has no bytes to replay.
 	require.Equal(t, uint32(len(raw)), size,
 		"the recorded size describes only the bytes the input delivered")
-	require.Equal(t, raw+"\r\n--o--\r\n", out.String(),
-		"a truncated frame still ends with the writer's own close line")
+	require.Equal(t, raw, out.String(),
+		"a truncated frame is replayed as truncated, with no synthesized close line")
+	require.Equal(t, uint32(out.Len()), size, "reported size matches rendered length")
 }
