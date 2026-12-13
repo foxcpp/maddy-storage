@@ -12,7 +12,6 @@ import (
 	"github.com/emersion/go-message/textproto"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/pkg/mimeutils"
-	"github.com/foxcpp/maddy-storage/internal/pkg/storeerrors"
 )
 
 type PartSpecifier int
@@ -349,53 +348,42 @@ func (r *Renderer) writeNestedRFC822Body(ctx context.Context, msg *message.Msg, 
 }
 
 func (r *Renderer) writeMultipartBody(ctx context.Context, msg *message.Msg, part *message.Part, to io.Writer, opts WriteOptions) error {
-	var boundary string
-	if part.Content.Nested == nil {
-		boundary = part.Content.Params["boundary"]
-	} else if part.Content.Nested.IsMultipart() {
-		boundary = part.Content.Nested.Params["boundary"]
-	}
-	if boundary == "" {
-		return storeerrors.InternalError{Reason: fmt.Errorf("missing boundary param for part [%v] in message %v", part.Path, msg.ID)}
-	}
-
-	mpw := mimeutils.NewMultipartWriter(to, boundary)
-
+	// Every child carries the delimiter that introduced it, and the part carries
+	// the frame's own close delimiter. Replaying those bytes is the only way the
+	// rendered output can match the input: a synthesized line gets the leading
+	// line break, transport padding and bare-delimiter shape wrong.
 	for _, subPart := range msg.Parts {
 		if !subPart.Path.IsChildOf(part.Path) {
 			continue
 		}
 
-		pw, err := mpw.CreatePart()
-		if err != nil {
-			return storeerrors.InternalError{Reason: fmt.Errorf("create part: %w", err)}
+		if len(subPart.Content.OpenDelimiter) != 0 {
+			if _, err := to.Write(subPart.Content.OpenDelimiter); err != nil {
+				return fmt.Errorf("write delimiter before subpart [%v]: %w", subPart.Path, err)
+			}
 		}
 
-		err = r.writePartTree(ctx, msg, &subPart, pw, WriteOptions{
+		if err := r.writePartTree(ctx, msg, &subPart, to, WriteOptions{
 			Specifier: PartMIME | PartHeader | PartBody,
 			DecodeCTE: opts.DecodeCTE,
-		})
-		if err != nil {
+		}); err != nil {
 			return fmt.Errorf("write subpart tree [%v]: %w", subPart.Path, err)
 		}
 	}
 
-	// The prologue was copied with the part blob; the epilogue follows the
-	// closing delimiter, so only this function can place it. The close delimiter
-	// is replayed from the consumed bytes when they were recorded: an enclosing
-	// frame's close delimiter may have claimed its leading line break, which the
-	// writer's default line cannot reproduce.
-	var closeErr error
-	if len(part.Content.CloseDelimiter) != 0 {
-		closeErr = mpw.CloseWith(part.Content.CloseDelimiter)
-	} else {
-		// The frame never reached a close delimiter: the input was truncated.
-		// Emitting a synthesized one would make the rendered length exceed the
-		// recorded size, so replay the truncation as it was.
-		closeErr = mpw.CloseParts()
+	// The prologue was already copied with the part blob; the close delimiter and
+	// the epilogue follow the children, so only this function can place them. A
+	// truncated frame recorded no close delimiter: replaying the truncation as it
+	// was keeps the rendered length equal to the recorded size. A trailing
+	// delimiter is an opening delimiter the input ended on, so it is replayed
+	// after the children it did not introduce.
+	if _, err := to.Write(part.Content.TrailingDelimiter); err != nil {
+		return fmt.Errorf("write multipart trailing delimiter: %w", err)
 	}
-	if closeErr != nil {
-		return fmt.Errorf("multipart writer close: %w", closeErr)
+	if len(part.Content.CloseDelimiter) != 0 {
+		if _, err := to.Write(part.Content.CloseDelimiter); err != nil {
+			return fmt.Errorf("write multipart close delimiter: %w", err)
+		}
 	}
 	if len(part.Content.Epilogue) != 0 {
 		if _, err := to.Write(part.Content.Epilogue); err != nil {

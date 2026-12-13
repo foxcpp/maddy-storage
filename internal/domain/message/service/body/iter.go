@@ -45,20 +45,6 @@ func exitMultipart(iter *mimeiter.Iter, fault *delimiterFault) error {
 	return err
 }
 
-// delimiterSpan reports the length of the leading line break in a raw
-// delimiter: 2 for "\r\n", 1 for "\n" and 0 for a bare delimiter. The first
-// delimiter of a frame is bare only when the frame has no prologue, because the
-// iterator treats the line break before it as framing otherwise.
-func delimiterSpan(raw []byte) int {
-	switch {
-	case bytes.HasPrefix(raw, []byte("\r\n")):
-		return 2
-	case bytes.HasPrefix(raw, []byte("\n")):
-		return 1
-	}
-	return 0
-}
-
 // isSectionEnd reports whether err ends the section the iterator is reading
 // rather than failing the walk.
 func isSectionEnd(err error) bool {
@@ -117,24 +103,20 @@ func (r *faultReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// prologueReader yields a multipart frame's prologue followed by the framing of
-// its first delimiter, reading the delimiter lazily once the prologue ends. It
-// is meant to be the tail of a part blob: the blob is header || prologue ||
-// framing, which is exactly what mimeutils.MultipartWriter reproduces when it
-// emits a bare first delimiter.
+// prologueReader yields a multipart frame's prologue and nothing else. It is
+// meant to be the tail of a part blob: the blob is header || prologue.
 //
-// Two contracts hold for every caller:
+// Every delimiter byte belongs to a child or to the multipart's own close, never
+// to the prologue. The first delimiter is therefore not folded into the blob:
+// partBegin hands it back so it can be recorded on the child it introduces, and
+// Read stops at it instead of copying its leading line break.
 //
-//   - The first delimiter must be obtained through partBegin. storePartBlob may
-//     leave the reader unread on some branches, so Read cannot be relied on to
-//     have consumed the delimiter.
-//   - The framing served after the prologue is not part of the logical
-//     prologue. Whoever counts prologue bytes from the blob must account for it
-//     separately rather than counting it twice.
+// The first delimiter must be obtained through partBegin. storePartBlob may
+// leave the reader unread on some branches, so Read cannot be relied on to have
+// consumed the delimiter.
 type prologueReader struct {
 	iter    *mimeiter.Iter
 	fault   *delimiterFault
-	framing []byte
 	served  bool
 	noParts bool
 	pb      mimeiter.PartBegin
@@ -169,13 +151,6 @@ func (r *prologueReader) ensure() error {
 	pb.RawDelimiter = bytes.Clone(pb.RawDelimiter)
 	r.pb = pb
 	r.havePB = true
-	// Only an opening delimiter needs its leading line break in the prologue: a
-	// bare first delimiter is what MultipartWriter emits for the first child.
-	// A close-delimiter is replayed verbatim from ContentPartData.CloseDelimiter,
-	// so folding it here would double its leading line break.
-	if !pb.Final {
-		r.framing = pb.RawDelimiter[:delimiterSpan(pb.RawDelimiter)]
-	}
 	return nil
 }
 
@@ -189,10 +164,10 @@ func (r *prologueReader) partBegin() (mimeiter.PartBegin, bool, error) {
 	return r.pb, r.havePB, nil
 }
 
-// Read serves prologue bytes from the iterator and then, once the prologue ends,
-// the framing of the first delimiter. The framing is served from memory: as soon
-// as the first delimiter is resolved the iterator sits in the first child's body,
-// so asking it again would copy child bytes into the part blob.
+// Read serves prologue bytes from the iterator and ends once they are
+// exhausted. The first delimiter is not served: it belongs to the child it
+// introduces, so the reader must stop before it rather than copy its leading
+// line break into the blob.
 func (r *prologueReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -201,7 +176,8 @@ func (r *prologueReader) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	if r.havePB || r.noParts {
-		return r.readFraming(p)
+		r.served = true
+		return 0, io.EOF
 	}
 
 	n, err := r.iter.Read(p)
@@ -217,14 +193,14 @@ func (r *prologueReader) Read(p []byte) (int, error) {
 		if !isSectionEnd(err) {
 			return n, err
 		}
-		// The prologue ended exactly at this byte. Report it now and serve the
-		// framing on the next call, which sees (0, io.EOF) from the iterator.
+		// The prologue ended exactly at this byte.
 		return n, nil
 	}
 	if err != nil {
 		if r.fault != nil && r.fault.note(err) {
 			r.noParts = true
-			return r.readFraming(p)
+			r.served = true
+			return 0, io.EOF
 		}
 		if !isSectionEnd(err) {
 			return 0, err
@@ -234,23 +210,8 @@ func (r *prologueReader) Read(p []byte) (int, error) {
 	if err := r.ensure(); err != nil {
 		return 0, err
 	}
-	return r.readFraming(p)
-}
-
-// readFraming serves the first delimiter's framing bytes that belong to the
-// blob, and ends the reader once they are exhausted. It never consults the
-// iterator: the delimiter it would return is already consumed.
-func (r *prologueReader) readFraming(p []byte) (int, error) {
-	if len(r.framing) == 0 {
-		r.served = true
-		return 0, io.EOF
-	}
-	n := copy(p, r.framing)
-	r.framing = r.framing[n:]
-	if len(r.framing) == 0 {
-		r.served = true
-	}
-	return n, nil
+	r.served = true
+	return 0, io.EOF
 }
 
 // readEpilogue reads at most max bytes of the epilogue at the iterator's

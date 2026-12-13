@@ -440,10 +440,11 @@ func TestMessage_CreateMessage(t *testing.T) {
 							Params: map[string]string{
 								"charset": "us-ascii",
 							},
-							HeaderSize:   48,
-							HeaderLines:  2,
-							ContentSize:  7,
-							ContentLines: 1,
+							HeaderSize:    48,
+							HeaderLines:   2,
+							ContentSize:   7,
+							ContentLines:  1,
+							OpenDelimiter: []byte("--foo bar\r\n"),
 						},
 					},
 				},
@@ -503,10 +504,11 @@ hello
 							Params: map[string]string{
 								"charset": "us-ascii",
 							},
-							HeaderSize:   48,
-							HeaderLines:  2,
-							ContentSize:  7,
-							ContentLines: 1,
+							HeaderSize:    48,
+							HeaderLines:   2,
+							ContentSize:   7,
+							ContentLines:  1,
+							OpenDelimiter: []byte("--foo bar\r\n"),
 						},
 					},
 					{
@@ -520,6 +522,7 @@ hello
 							MultipartSize:  30,
 							MultipartLines: 5,
 							CloseDelimiter: []byte("\r\n--sub1--\r\n"),
+							OpenDelimiter:  []byte("\r\n--foo bar\r\n"),
 							ContentSize:    134,
 							ContentLines:   5,
 							Nested: &message.ContentPartData{
@@ -546,24 +549,26 @@ hello
 						Path:  []int{2, 1},
 						Order: 3,
 						Content: &message.ContentPartData{
-							IsMIMEPart:   true,
-							Type:         "text/html",
-							HeaderSize:   27,
-							HeaderLines:  2,
-							ContentSize:  20,
-							ContentLines: 1,
+							IsMIMEPart:    true,
+							Type:          "text/html",
+							HeaderSize:    27,
+							HeaderLines:   2,
+							ContentSize:   20,
+							ContentLines:  1,
+							OpenDelimiter: []byte("--sub1\r\n"),
 						},
 					},
 					{
 						Path:  []int{2, 2},
 						Order: 4,
 						Content: &message.ContentPartData{
-							IsMIMEPart:   true,
-							Type:         "text/plain",
-							HeaderSize:   28,
-							HeaderLines:  2,
-							ContentSize:  21,
-							ContentLines: 1,
+							IsMIMEPart:    true,
+							Type:          "text/plain",
+							HeaderSize:    28,
+							HeaderLines:   2,
+							ContentSize:   21,
+							ContentLines:  1,
+							OpenDelimiter: []byte("\r\n--sub1\r\n"),
 						},
 					},
 				},
@@ -640,10 +645,11 @@ Hello another world
 							Params: map[string]string{
 								"charset": "us-ascii",
 							},
-							HeaderSize:   48,
-							HeaderLines:  2,
-							ContentSize:  7,
-							ContentLines: 1,
+							HeaderSize:    48,
+							HeaderLines:   2,
+							ContentSize:   7,
+							ContentLines:  1,
+							OpenDelimiter: []byte("\r\n--foo bar\r\n"),
 						},
 					},
 					{
@@ -660,6 +666,7 @@ Hello another world
 							ContentLines:   5,
 							Epilogue:       []byte("Sub MIME epilogue\r\n"),
 							CloseDelimiter: []byte("\r\n--sub1--\r\n"),
+							OpenDelimiter:  []byte("\r\n--foo bar\r\n"),
 							Nested: &message.ContentPartData{
 								Type: "multipart/alternative",
 								Params: map[string]string{
@@ -684,24 +691,26 @@ Hello another world
 						Path:  []int{2, 1},
 						Order: 3,
 						Content: &message.ContentPartData{
-							IsMIMEPart:   true,
-							Type:         "text/html",
-							HeaderSize:   27,
-							HeaderLines:  2,
-							ContentSize:  20,
-							ContentLines: 1,
+							IsMIMEPart:    true,
+							Type:          "text/html",
+							HeaderSize:    27,
+							HeaderLines:   2,
+							ContentSize:   20,
+							ContentLines:  1,
+							OpenDelimiter: []byte("\r\n--sub1\r\n"),
 						},
 					},
 					{
 						Path:  []int{2, 2},
 						Order: 4,
 						Content: &message.ContentPartData{
-							IsMIMEPart:   true,
-							Type:         "text/plain",
-							HeaderSize:   28,
-							HeaderLines:  2,
-							ContentSize:  21,
-							ContentLines: 1,
+							IsMIMEPart:    true,
+							Type:          "text/plain",
+							HeaderSize:    28,
+							HeaderLines:   2,
+							ContentSize:   21,
+							ContentLines:  1,
+							OpenDelimiter: []byte("\r\n--sub1\r\n"),
 						},
 					},
 				},
@@ -714,7 +723,6 @@ Content-Type: multipart/mixed; boundary="foo
  bar"
 
 Root MIME prologue
-
 `,
 				"1": `Content-Type: text/x-myown; charset=us-ascii
 
@@ -727,8 +735,7 @@ Date: Sun, 12 Aug 2012 12:34:56 +0400
 Subject: submsg
 Content-Type: multipart/alternative; boundary="sub1"
 
-Sub MIME prologue
-`,
+Sub MIME prologue`,
 				"2.1": `Content-Type: text/html
 
 <p>Hello world</p>
@@ -938,12 +945,13 @@ Hello world
 						Path:  []int{1, 1},
 						Order: 2,
 						Content: &message.ContentPartData{
-							IsMIMEPart:   true,
-							Type:         "message/rfc822",
-							HeaderSize:   2,
-							HeaderLines:  1,
-							ContentSize:  46,
-							ContentLines: 4,
+							IsMIMEPart:    true,
+							Type:          "message/rfc822",
+							HeaderSize:    2,
+							HeaderLines:   1,
+							ContentSize:   46,
+							ContentLines:  4,
+							OpenDelimiter: []byte("--foo\r\n"),
 							Nested: &message.ContentPartData{
 								Type:         "text/plain",
 								HeaderSize:   37,
@@ -963,12 +971,13 @@ Hello world
 						Path:  []int{1, 2},
 						Order: 3,
 						Content: &message.ContentPartData{
-							IsMIMEPart:   true,
-							Type:         "message/rfc822",
-							HeaderSize:   21,
-							HeaderLines:  2,
-							ContentSize:  46,
-							ContentLines: 4,
+							IsMIMEPart:    true,
+							Type:          "message/rfc822",
+							HeaderSize:    21,
+							HeaderLines:   2,
+							ContentSize:   46,
+							ContentLines:  4,
+							OpenDelimiter: []byte("\r\n--foo\r\n"),
 							Nested: &message.ContentPartData{
 								Type:         "text/plain",
 								HeaderSize:   37,

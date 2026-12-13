@@ -3,6 +3,7 @@ package body
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"runtime/trace"
@@ -177,9 +178,9 @@ func (p *partStager) storeMultipart(
 		return nil, fmt.Errorf("enter multipart %v: %w", path, err)
 	}
 
-	// The blob is header || prologue || first-delimiter framing: the prologue
-	// reader supplies the last two so the writer's bare first delimiter
-	// reproduces the input exactly (design D5).
+	// The blob is header || prologue: every delimiter byte belongs to a child or
+	// to the multipart's own close, so the prologue reader stops before the
+	// first delimiter rather than folding its line break in (design D5).
 	pr := &prologueReader{iter: iter, fault: &p.fault}
 	blob, err := p.storePartBlob(ctx, accountID, msgID, partID,
 		io.MultiReader(bytes.NewReader(headerBlob.Bytes()), pr),
@@ -200,8 +201,8 @@ func (p *partStager) storeMultipart(
 	}
 
 	// Prologue size and line count are the stored blob's, less the part's own
-	// header (design D3). The first delimiter's framing is already inside them,
-	// so only the remaining delimiters and the epilogue are added (design D4).
+	// header (design D3). The delimiters are no longer inside the prologue, so
+	// every one of them is counted in full by the span (design D4).
 	//
 	// A truncated epilogue makes TotalSize smaller than the input: only the kept
 	// bytes are counted, which keeps RFC822.SIZE consistent with BODY[] (D6).
@@ -211,6 +212,7 @@ func (p *partStager) storeMultipart(
 	partData.MultipartLines = prologueLines + span.delimiterLines + int64(bytes.Count(span.epilogue, []byte("\r\n")))
 	partData.Epilogue = span.epilogue
 	partData.CloseDelimiter = span.closeDelimiter
+	partData.TrailingDelimiter = span.trailingDelimiter
 
 	parts := make([]message.NewPart, 0, 1+len(subparts))
 	parts = append(parts, message.NewPart{
@@ -235,7 +237,8 @@ func (p *partStager) storeMultipart(
 }
 
 // multipartSpan accumulates the framing a multipart frame owns beyond its
-// prologue: the delimiters after the first, and the epilogue bytes kept.
+// prologue: every delimiter that introduces a child, the close delimiter and the
+// epilogue bytes kept.
 type multipartSpan struct {
 	delimiterSize  uint32
 	delimiterLines int64
@@ -243,12 +246,21 @@ type multipartSpan struct {
 	// closeDelimiter is the raw close-delimiter line, leading line break and
 	// transport padding included. It is nil for a frame that never closed.
 	closeDelimiter []byte
+	// trailingDelimiter is an opening delimiter consumed with no bytes after it:
+	// the input ended immediately after a delimiter, so it introduced no child.
+	// It is kept so the render can replay the consumed bytes.
+	trailingDelimiter []byte
 }
 
 // storeMultipartChildren walks the children of an entered multipart frame,
 // starting from the delimiter that opens the first child. haveFirst is false
 // when the frame produced no delimiter at all. The frame is popped before
 // returning, so the caller may continue with the enclosing frame.
+//
+// Every delimiter is recorded on the child it introduces, as OpenDelimiter, and
+// counted in full: after the prologue fold was dropped no delimiter byte sits in
+// the parent's blob. The close delimiter stays on the parent, and so does an
+// opening delimiter the input ended on without a child behind it.
 //
 // A terminal error ends the child list instead of failing: a truncated
 // multipart keeps the parts it delivered (design D16).
@@ -270,34 +282,15 @@ func (p *partStager) storeMultipartChildren(
 	if !haveFirst {
 		loopErr = mimeiter.ErrTruncatedMultipart
 	}
-	firstDelimiter := true
 	for loopErr == nil {
-		// The delimiter framing this part owns. The first delimiter's leading
-		// line break already sits in the stored prologue, so it is counted only
-		// from the delimiter line itself (design D5); every later delimiter is
-		// framing in full, including the line break before it (design D12).
-		if firstDelimiter {
-			if pb.Final {
-				// A frame that closed before any part. The close delimiter is
-				// counted in full: nothing of it reached the prologue.
-				span.delimiterSize += uint32(len(pb.RawDelimiter))
-				span.delimiterLines += int64(bytes.Count(pb.RawDelimiter, []byte("\r\n")))
-			} else {
-				span.delimiterSize += uint32(len(pb.RawDelimiter) - delimiterSpan(pb.RawDelimiter))
-				span.delimiterLines += int64(bytes.Count(pb.RawDelimiter[delimiterSpan(pb.RawDelimiter):], []byte("\r\n")))
-			}
-			firstDelimiter = false
-		} else {
+		// The close-delimiter reports Final instead of opening a part: the next
+		// Read serves the epilogue, so the child list ends here. Its bytes are
+		// kept on the parent so the renderer can replay them: an enclosing
+		// frame's close delimiter may have claimed the line break before this
+		// one, which a synthesized line cannot reproduce.
+		if pb.Final {
 			span.delimiterSize += uint32(len(pb.RawDelimiter))
 			span.delimiterLines += int64(bytes.Count(pb.RawDelimiter, []byte("\r\n")))
-		}
-
-		// A close-delimiter reports Final instead of opening a part: the next
-		// Read serves the epilogue, so the child list ends here. Its bytes are
-		// kept so the renderer can replay them: an enclosing frame's close
-		// delimiter may have claimed the line break before this one, which the
-		// default MultipartWriter line cannot reproduce.
-		if pb.Final {
 			span.closeDelimiter = bytes.Clone(pb.RawDelimiter)
 			break
 		}
@@ -307,6 +300,10 @@ func (p *partStager) storeMultipartChildren(
 		} else {
 			partPath = partPath.NextSibling()
 		}
+
+		// RawDelimiter aliases iterator scratch that ReadHeader and NextPart
+		// overwrite, so the bytes this child owns are copied before either runs.
+		rawDelimiter := bytes.Clone(pb.RawDelimiter)
 
 		childHeader, hdrErr := iter.ReadHeader()
 		if p.fault.note(hdrErr) {
@@ -319,6 +316,12 @@ func (p *partStager) storeMultipartChildren(
 		if hdrErr != nil {
 			return multipartSpan{}, nil, fmt.Errorf("read multipart part header %v: %w", partPath, hdrErr)
 		}
+		// ReadHeader reports an empty block by consuming nothing, which is also
+		// what end-of-input right after the delimiter looks like. Whether a child
+		// exists is settled by NextPart below; a real header always leaves bytes
+		// behind, even the "\r\n" of an empty one. Captured before the child is
+		// stored because a nested walk replaces RawHeader.
+		noHeaderBytes := len(iter.RawHeader()) == 0
 
 		childParts, storeErr := p.storePartsTree(ctx, accountID, msgID,
 			partPath, childHeader, iter,
@@ -327,19 +330,43 @@ func (p *partStager) storeMultipartChildren(
 			// The caller discards every stage when traversal fails.
 			return multipartSpan{}, nil, fmt.Errorf("store multipart part %v (%v): %w", partPath, childHeader.Get("Content-Type"), storeErr)
 		}
-		parts = append(parts, childParts...)
-		childLen += len(childParts)
 
-		pb, loopErr = iter.NextPart()
-		if p.fault.note(loopErr) {
+		next, nextErr := iter.NextPart()
+		faulted := p.fault.note(nextErr)
+		if faulted {
 			// A delimiter line past the supported maximum ends the child list
 			// like a truncation does: the parts already parsed are kept, no
 			// epilogue is read (none was reached), and the enclosing frames
 			// unwind at the fault check below.
 			log.Warn("multipart delimiter line too long, ending the child list",
 				zap.Stringer("part_path", path))
+		}
+
+		// The delimiter belongs to this frame whether or not it introduced a
+		// child, so its bytes are framed either way.
+		span.delimiterSize += uint32(len(rawDelimiter))
+		span.delimiterLines += int64(bytes.Count(rawDelimiter, []byte("\r\n")))
+
+		if !faulted && noHeaderBytes && errors.Is(nextErr, mimeiter.ErrTruncatedMultipart) {
+			// End of input directly after the delimiter: it introduced nothing.
+			// The part just stored is the empty-header leaf synthesized for a
+			// block that consumed no bytes; it is all inline, so dropping it
+			// leaves no staged blob behind and invents no bytes. Its delimiter is
+			// still consumed input, so it is kept for the renderer to replay.
+			log.Debug("multipart ends after an opening delimiter, no child",
+				zap.Stringer("part_path", partPath))
+			span.trailingDelimiter = rawDelimiter
 			break
 		}
+
+		childParts[0].Content.OpenDelimiter = rawDelimiter
+		parts = append(parts, childParts...)
+		childLen += len(childParts)
+
+		if faulted {
+			break
+		}
+		pb, loopErr = next, nextErr
 	}
 
 	// A frame that ended early owns no epilogue: the remaining bytes are part
@@ -480,9 +507,8 @@ func (p *partStager) storeRFC822InMIME(
 		return nil, fmt.Errorf("store part header %v blob: %w", path, err)
 	}
 
-	// For a nested multipart the stored blob also carries its prologue and the
-	// framing of its first delimiter, so the nested message's own content is
-	// only what remains besides the two headers.
+	// For a nested multipart the stored blob also carries its prologue, so the
+	// nested message's own content is only what remains besides the two headers.
 	prologueSize := uint32(blob.Size) - partData.HeaderSize - nestedData.HeaderSize
 	prologueLines := int64(blob.Lines) - partData.HeaderLines - nestedData.HeaderLines
 	if multipartBody {
@@ -527,6 +553,7 @@ func (p *partStager) storeRFC822InMIME(
 		partData.MultipartLines = prologueLines + span.delimiterLines + int64(bytes.Count(span.epilogue, []byte("\r\n")))
 		partData.Epilogue = span.epilogue
 		partData.CloseDelimiter = span.closeDelimiter
+		partData.TrailingDelimiter = span.trailingDelimiter
 	} else if mimeutils.HasNestedRFC822(nestedHeader) {
 		var rfc822Part []message.NewPart
 		rfc822Part, err = p.storePartsTree(originalCtx, accountID, msgID,

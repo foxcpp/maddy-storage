@@ -24,27 +24,28 @@ func newTestIterator(t *testing.T, raw, boundary string) *prologueReader {
 }
 
 func TestPrologueReader(t *testing.T) {
-	t.Run("prologue then framing", func(t *testing.T) {
+	t.Run("prologue only", func(t *testing.T) {
 		pr := newTestIterator(t, "prologue\r\n--b\r\n\r\nbody\r\n--b--\r\nepilogue", "b")
 
 		got, err := io.ReadAll(pr)
 		require.NoError(t, err)
-		require.Equal(t, "prologue\r\n", string(got),
-			"the reader serves the prologue and the framing of the first delimiter")
+		require.Equal(t, "prologue", string(got),
+			"the reader serves the prologue and stops before the delimiter")
 
 		pb, havePB, err := pr.partBegin()
 		require.NoError(t, err)
 		require.True(t, havePB)
 		require.False(t, pb.Final)
-		require.Equal(t, "\r\n--b\r\n", string(pb.RawDelimiter))
+		require.Equal(t, "\r\n--b\r\n", string(pb.RawDelimiter),
+			"the delimiter belongs to the child it introduces, not to the prologue")
 	})
 
-	t.Run("empty prologue serves only the framing", func(t *testing.T) {
+	t.Run("empty prologue", func(t *testing.T) {
 		pr := newTestIterator(t, "--b\r\n\r\nbody\r\n--b--\r\n", "b")
 
 		got, err := io.ReadAll(pr)
 		require.NoError(t, err)
-		require.Empty(t, got, "a bare first delimiter has no framing to fold in")
+		require.Empty(t, got, "a bare first delimiter contributes nothing to the prologue")
 
 		pb, havePB, err := pr.partBegin()
 		require.NoError(t, err)
@@ -61,12 +62,12 @@ func TestPrologueReader(t *testing.T) {
 		require.Equal(t, "\r\n--b\r\n", string(pb.RawDelimiter))
 	})
 
-	t.Run("empty frame folds no framing", func(t *testing.T) {
+	t.Run("empty frame", func(t *testing.T) {
 		pr := newTestIterator(t, "--b--\r\n", "b")
 
 		got, err := io.ReadAll(pr)
 		require.NoError(t, err)
-		require.Empty(t, got, "a close-delimiter contributes no framing to the blob")
+		require.Empty(t, got, "a close-delimiter contributes nothing to the prologue")
 
 		pb, havePB, err := pr.partBegin()
 		require.NoError(t, err)
@@ -75,12 +76,11 @@ func TestPrologueReader(t *testing.T) {
 	})
 }
 
-// TestPrologueReaderServesFramingBeforeTheIterator pins that a caller reading
-// with a destination smaller than the framing never receives child bytes. Once
-// the first delimiter is consumed the iterator sits in the first child's body,
-// so Read must drain the framing it already holds instead of asking the
-// iterator again.
-func TestPrologueReaderServesFramingBeforeTheIterator(t *testing.T) {
+// TestPrologueReaderStopsBeforeTheDelimiter pins that a caller reading with a
+// destination smaller than the prologue never receives delimiter or child bytes:
+// the delimiter belongs to the child, so the reader must stop where the prologue
+// ends.
+func TestPrologueReaderStopsBeforeTheDelimiter(t *testing.T) {
 	pr := newTestIterator(t,
 		"prologue\r\n--b\r\n\r\nBODY-BYTES-SHOULD-NOT-APPEAR\r\n--b--\r\n", "b")
 
@@ -96,13 +96,6 @@ func TestPrologueReaderServesFramingBeforeTheIterator(t *testing.T) {
 		require.NotZero(t, n, "a read that is neither EOF nor empty makes progress")
 	}
 
-	require.Equal(t, "prologue\r\n", string(got),
+	require.Equal(t, "prologue", string(got),
 		"the reader must stop at the first delimiter and never copy child bytes")
-}
-
-func TestDelimiterSpan(t *testing.T) {
-	require.Equal(t, 2, delimiterSpan([]byte("\r\n--b\r\n")))
-	require.Equal(t, 1, delimiterSpan([]byte("\n--b\r\n")))
-	require.Equal(t, 0, delimiterSpan([]byte("--b\r\n")))
-	require.Equal(t, 0, delimiterSpan(nil))
 }

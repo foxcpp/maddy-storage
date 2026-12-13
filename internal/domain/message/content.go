@@ -68,6 +68,19 @@ type ContentPartData struct {
 	// neither TotalSize nor TotalLines.
 	CloseDelimiter []byte `json:"close_delimiter,omitempty"`
 
+	// Delimiter bytes consumed after the last child that introduced none: the
+	// input ended right after an opening delimiter. Unlike CloseDelimiter this is
+	// not a close line, but it was still consumed, so it is kept for the render
+	// to replay and counted in MultipartSize. Empty in every other case.
+	TrailingDelimiter []byte `json:"trailing_delimiter,omitempty"`
+
+	// The exact bytes of the boundary delimiter line that introduces this part,
+	// as consumed from the input, including any leading line break, transport
+	// padding and trailing line break. Empty for a part that was not introduced
+	// by a delimiter. These bytes are already inside the parent's MultipartSize,
+	// so they change neither TotalSize nor TotalLines.
+	OpenDelimiter []byte `json:"open_delimiter,omitempty"`
+
 	Nested   *ContentPartData `json:"nested,omitempty"` // Populated only if RFC822 is stored inside MIME part.
 	Envelope *ContentEnvelope `json:"envelope,omitempty"`
 }

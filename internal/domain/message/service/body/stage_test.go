@@ -423,18 +423,20 @@ func TestStagerCountsLineSplitAcrossInlineLimit(t *testing.T) {
 	}
 }
 
-// TestStagerMultipartPrologueFramingAcrossInlineLimit pins the boundary where a
-// header plus prologue fills the inline read buffer exactly one byte short, so
-// the framing of the first delimiter straddles the buffer boundary. The framing
-// must still reach the blob and no child byte may be copied into it.
-func TestStagerMultipartPrologueFramingAcrossInlineLimit(t *testing.T) {
+// TestStagerMultipartPrologueAcrossInlineLimit pins the boundary where the
+// prologue alone fills the inline read buffer, so the blob goes external and the
+// delimiter that follows must stay out of it. The prologue must reach the blob
+// in full and no delimiter or child byte may be copied into it.
+func TestStagerMultipartPrologueAcrossInlineLimit(t *testing.T) {
 	stager, blobs, _ := newTestStager(t, Config{}, compress.Config{}, nil)
 	ctx := context.Background()
 
 	header := "Content-Type: multipart/mixed; boundary=b\r\n\r\n"
-	prologueLen := defaultInlineMaxPartSize - 1 - len(header)
-	require.Equal(t, defaultInlineMaxPartSize-1, len(header)+prologueLen,
-		"the fixture must end the prologue one byte before the inline buffer fills")
+	// The prologue alone pushes the blob one byte past the inline limit, so the
+	// external path handles the delimiter boundary under test.
+	prologueLen := defaultInlineMaxPartSize + 1 - len(header)
+	require.Equal(t, defaultInlineMaxPartSize+1, len(header)+prologueLen,
+		"the fixture must end the prologue just past the inline buffer")
 
 	raw := header + strings.Repeat("p", prologueLen) +
 		"\r\n--b\r\nContent-Type: text/plain\r\n\r\nHELLO\r\n--b--\r\n"
@@ -451,26 +453,24 @@ func TestStagerMultipartPrologueFramingAcrossInlineLimit(t *testing.T) {
 	require.NotEmpty(t, root.ExternalID, "the blob outgrows the inline limit")
 
 	blob := readStoreBlob(t, blobs, root.ExternalID)
-	require.Equal(t, header+strings.Repeat("p", prologueLen)+"\r\n", blob,
-		"the blob is header || prologue || first-delimiter framing")
-	require.Len(t, blob, len(header)+prologueLen+2)
+	require.Equal(t, header+strings.Repeat("p", prologueLen), blob,
+		"the blob is header || prologue, with no delimiter framing folded in")
+	require.Len(t, blob, len(header)+prologueLen)
 
-	// MultipartSize is the prologue (blob less header), the first delimiter
-	// counted from its line (its leading CRLF is in the blob), and the close
-	// delimiter. 8148 + 5 + 9.
-	require.Equal(t, uint32(8162), root.Content.MultipartSize,
-		"prologue, framing and both delimiters")
-
-	// The framing CRLF is split across the two chunks the external writer sees
-	// (the initial 8192-byte read ends on its '\r'), so this pins that
-	// countingWriter carries a pending '\r' across a chunk boundary. 8148 + 5 +
-	// 9 bytes contain four CRLFs in total.
-	require.Equal(t, int64(4), root.Content.MultipartLines)
+	// MultipartSize is the prologue (blob less header) plus both delimiters in
+	// full: the first ("\r\n--b\r\n", 7) and the close ("\r\n--b--\r\n", 9).
+	require.Equal(t, uint32(prologueLen+len("\r\n--b\r\n")+len("\r\n--b--\r\n")),
+		root.Content.MultipartSize,
+		"prologue and both delimiters, no synthesized framing")
+	require.Equal(t, int64(4), root.Content.MultipartLines,
+		"the prologue's own line break plus three delimiter line breaks")
 
 	require.Equal(t, uint32(len("Content-Type: text/plain\r\n\r\n")), child.Content.HeaderSize,
 		"the child header must not be truncated by a prologue spill")
 	require.Equal(t, uint32(len("HELLO")), child.Content.ContentSize)
 	require.Equal(t, int64(0), child.Content.ContentLines)
+	require.Equal(t, "\r\n--b\r\n", string(child.Content.OpenDelimiter),
+		"the child carries the delimiter that introduced it")
 
 	var totalSize uint32
 	for i := range prepared.Message.Parts {
@@ -486,6 +486,7 @@ func TestStagerMultipartPrologueFramingAcrossInlineLimit(t *testing.T) {
 	require.NoError(t, renderer.WritePart(ctx, stored, message.EmptyPath(), &out,
 		WriteOptions{Specifier: PartHeader | PartBody}))
 	require.Equal(t, raw, out.String(), "the render must be lossless")
+	require.Equal(t, len(raw), out.Len())
 }
 
 // TestStagerRejectsUnparseableNestedMultipart pins that a message/rfc822 whose
