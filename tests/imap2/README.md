@@ -7,4 +7,3 @@ eventually be resolved.
 
 * No address group syntax support in header parser (fetch-envelope).
 * No routed address syntax support in header parser (fetch-envelope).
-* MIME preambles are removed (fetch-body-mime).

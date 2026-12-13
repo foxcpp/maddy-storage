@@ -8,6 +8,8 @@ Mime-Version: 1.0
 Content-Type: multipart/mixed; boundary="foo
  bar"
 
+Root MIME prologue
+
 --foo bar
 Content-Type: text/x-myown; charset=us-ascii
 
@@ -21,6 +23,7 @@ Date: Sun, 12 Aug 2012 12:34:56 +0300
 Subject: submsg
 Content-Type: multipart/alternative; boundary="sub1"
 
+Sub MIME prologue
 --sub1
 Content-Type: text/html
 
@@ -32,13 +35,17 @@ Content-Type: text/plain
 Hello another world
 
 --sub1--
+Sub MIME epilogue
 
 --foo bar--
+Root MIME epilogue
 
 }}})
 
 ok fetch 1 (body.peek[text])
 * 1 fetch (body[text] {{{
+Root MIME prologue
+
 --foo bar
 Content-Type: text/x-myown; charset=us-ascii
 
@@ -52,6 +59,7 @@ Date: Sun, 12 Aug 2012 12:34:56 +0300
 Subject: submsg
 Content-Type: multipart/alternative; boundary="sub1"
 
+Sub MIME prologue
 --sub1
 Content-Type: text/html
 
@@ -63,8 +71,10 @@ Content-Type: text/plain
 Hello another world
 
 --sub1--
+Sub MIME epilogue
 
 --foo bar--
+Root MIME epilogue
 
 }}})
 
@@ -88,6 +98,7 @@ Date: Sun, 12 Aug 2012 12:34:56 +0300
 Subject: submsg
 Content-Type: multipart/alternative; boundary="sub1"
 
+Sub MIME prologue
 --sub1
 Content-Type: text/html
 
@@ -99,6 +110,7 @@ Content-Type: text/plain
 Hello another world
 
 --sub1--
+Sub MIME epilogue
 
 }}})
 
@@ -137,6 +149,7 @@ Content-Type: multipart/alternative; boundary="sub1"
 
 ok fetch 1 (body.peek[2.text])
 * 1 fetch (body[2.text] {{{
+Sub MIME prologue
 --sub1
 Content-Type: text/html
 
@@ -148,6 +161,7 @@ Content-Type: text/plain
 Hello another world
 
 --sub1--
+Sub MIME epilogue
 
 }}})
 
@@ -176,4 +190,3 @@ ok fetch 1 (body.peek[2.2])
 Hello another world
 
 }}})
-
