@@ -220,7 +220,9 @@ func (p *partStager) storeMultipart(
 	}
 	// Terminal errors end the child list: a truncated multipart keeps the parts
 	// it delivered (design D16). Do not turn them into failures here.
-	_ = iter.ExitMultipart()
+	if err := exitMultipart(iter); err != nil {
+		return nil, fmt.Errorf("exit multipart %v: %w", path, err)
+	}
 
 	log.Debug("stored multipart",
 		zap.Stringer("part_id", partID),
@@ -400,7 +402,9 @@ func (p *partStager) storeRFC822InMIME(
 			pb, nextErr = iter.NextPart()
 		}
 		// Terminal errors end the child list; see storeMultipart.
-		_ = iter.ExitMultipart()
+		if err := exitMultipart(iter); err != nil {
+			return nil, fmt.Errorf("exit nested multipart %v: %w", path, err)
+		}
 
 		partData.MultipartSize = mimeutils.MultipartOctetSize(partsCount, boundary)
 		partData.MultipartLines += mimeutils.MultipartLineCount(partsCount)
