@@ -139,6 +139,12 @@ func (w *fileWriter) finish(discard bool) error {
 	}
 	w.done = true
 
+	if !discard {
+		if err := syncFD(w.file); err != nil {
+			return err
+		}
+	}
+
 	closeErr := w.file.Close()
 
 	if discard || closeErr != nil {
