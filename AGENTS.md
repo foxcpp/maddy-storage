@@ -84,7 +84,7 @@ Tests are untagged and pick a backend at **run time**. `go test -tags postgres .
 
 ### Test flags
 
-Declared in `internal/pkg/repos/test/testrepos.go`, `pgfixture`, `tests/imap2/utils/server.go`:
+Declared in `internal/pkg/repos/test/testrepos.go`, `pgfixture`, `tests/imap2/utils/server.go`, and `internal/pkg/blobtest/fixture.go`:
 
 | Flag | Env | Meaning |
 |---|---|---|
@@ -95,8 +95,9 @@ Declared in `internal/pkg/repos/test/testrepos.go`, `pgfixture`, `tests/imap2/ut
 | `-test.deduplication` | — | force dedup on in every test server |
 | `-test.imap-log` | — | log IMAP commands |
 | `-test.imaptest`, `-test.imaptest-dir`, `-test.imaptest-rawlog` | — | scripted imaptest runs |
+| `-test.blob-store=fs\|s3` | `TEST_BLOB_STORE` | backend for the shared blob fixture (default fs; the flag overrides the env var; `s3` uses an isolated mock bucket) |
 
-**Gotcha:** these flags only exist in test binaries that link `internal/pkg/repos/test` (or `pgfixture`). Passing e.g. `-test.db` to `./pkg/imap2/` fails with `flag provided but not defined`, which is exactly why the `TEST_DB` env var exists — use it with `./...`.
+**Gotcha:** these flags only exist in test binaries that link the declaring package (`internal/pkg/repos/test`, `pgfixture`, `tests/imap2/utils`, `internal/pkg/blobtest`). Passing e.g. `-test.db` or `-test.blob-store` to a package that does not link it fails with `flag provided but not defined`, which is exactly why the `TEST_DB` and `TEST_BLOB_STORE` env vars exist — use them with `./...`. Independent fixtures get their own directory or mock bucket; tests that need separate clients over shared objects use `blobtest.NewClients(t, n)`.
 
 ### Backends and build tags
 

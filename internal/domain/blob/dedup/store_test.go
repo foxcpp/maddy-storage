@@ -17,6 +17,7 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storefs "github.com/foxcpp/maddy-storage/internal/domain/blob/store/fs"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
+	"github.com/foxcpp/maddy-storage/internal/pkg/blobtest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -83,7 +84,9 @@ func renameEnv(t *testing.T) env {
 
 func copyEnv(t *testing.T) env {
 	t.Helper()
-	blobs := storememory.New()
+	// Expose only blob.Store so the copy fallback is exercised even when the
+	// selected fixture backend implements blob.RenameStore.
+	blobs := copyOnlyStore{Store: blobtest.New(t)}
 	temp := storememory.New()
 	require.NotImplements(t, (*blob.RenameStore)(nil), blobs,
 		"the fallback strategy must be exercised against a store without Rename")
@@ -96,6 +99,19 @@ func copyEnv(t *testing.T) env {
 		blobs:    blobs,
 		temp:     temp,
 		wantTemp: true,
+	}
+}
+
+// copyOnlyStore hides optional store capabilities so dedup uses the copy
+// fallback through the shared fixture.
+type copyOnlyStore struct{ blob.Store }
+
+// requireAbsent asserts the named objects are not present in s.
+func requireAbsent(t *testing.T, s blob.Store, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		_, err := s.Open(context.Background(), name)
+		require.Truef(t, blob.IsNotFound(err), "store %T: %q must not exist: %v", s, name, err)
 	}
 }
 
@@ -162,7 +178,7 @@ func TestStageDiscardRemovesPrivateData(t *testing.T) {
 		require.True(t, blob.IsNotFound(err))
 		if e.wantTemp {
 			require.Zero(t, memLen(t, e.temp))
-			require.Zero(t, memLen(t, e.blobs))
+			requireAbsent(t, e.blobs, staged.ID(), "stage-discard")
 		} else {
 			require.Zero(t, countFiles(t, e.blobRoot))
 			require.Zero(t, countFiles(t, e.tempRoot))
@@ -237,7 +253,7 @@ func TestStageDiscardUniqueName(t *testing.T) {
 		_, err = e.blobs.Open(ctx, "private-unique")
 		require.True(t, blob.IsNotFound(err))
 		if e.wantTemp {
-			require.Zero(t, memLen(t, e.blobs))
+			requireAbsent(t, e.blobs, "private-unique")
 		} else {
 			require.Zero(t, countFiles(t, e.blobRoot))
 		}
@@ -294,7 +310,7 @@ func TestCancellationDuringStage(t *testing.T) {
 					require.ErrorIs(t, err, context.Canceled)
 					require.Nil(t, staged)
 					if e.wantTemp {
-						require.Zero(t, memLen(t, e.blobs))
+						requireAbsent(t, e.blobs, "cancel-stage")
 						require.Zero(t, memLen(t, e.temp))
 					} else {
 						require.Zero(t, countFiles(t, e.blobRoot))
@@ -325,7 +341,7 @@ func TestCancellationBeforePublish(t *testing.T) {
 				require.True(t, blob.IsNotFound(err))
 				if e.wantTemp {
 					require.Zero(t, memLen(t, e.temp))
-					require.Zero(t, memLen(t, e.blobs))
+					requireAbsent(t, e.blobs, name, staged.ID())
 				} else {
 					require.Zero(t, countFiles(t, e.blobRoot))
 				}
@@ -619,7 +635,7 @@ func TestBrokenInputLeavesNothingBehind(t *testing.T) {
 
 		if e.wantTemp {
 			require.Zero(t, memLen(t, e.temp), "the temp entry must be removed")
-			require.Zero(t, memLen(t, e.blobs), "no blob may be published")
+			requireAbsent(t, e.blobs, "broken")
 			return
 		}
 		require.Zero(t, countFiles(t, e.tempRoot), "the temp entry must be removed")
@@ -661,6 +677,7 @@ func TestSecondWriteLeavesNoTemporaryFile(t *testing.T) {
 
 		if e.wantTemp {
 			require.Zero(t, memLen(t, e.temp), "the temp copy must be removed after the publish")
+			requireAbsent(t, e.blobs, "keep", "drop")
 			return
 		}
 		_, err := e.blobs.Open(context.Background(), "drop")
@@ -913,17 +930,20 @@ func TestConcurrentPublishReportsOneCreator(t *testing.T) {
 
 	// The copy strategy needs no lock of its own any more: the blob store
 	// publishes a name only when a writer's Close succeeds, so two writers over
-	// one store resolve the race inside Create. Both callers use separate
-	// services, which is the arrangement that would break if the guarantee still
-	// lived in the service.
+	// shared clients resolve the race inside the store. Both callers use
+	// separate services and clients, which is the arrangement that would break
+	// if the guarantee still lived in the service.
 	t.Run("copy", func(t *testing.T) {
-		shared := newRendezvousStore()
-		newSvc := func() dedup.Service {
-			svc, err := dedup.New(dedup.DefaultConfig(true), shared, newSyncStore())
+		clients := blobtest.NewClients(t, 2)
+		newSvc := func(client blob.Store) dedup.Service {
+			blobs := copyOnlyStore{Store: client}
+			require.NotImplements(t, (*blob.RenameStore)(nil), blobs,
+				"this case must exercise the copy strategy")
+			svc, err := dedup.New(dedup.DefaultConfig(true), blobs, storememory.New())
 			require.NoError(t, err)
 			return svc
 		}
-		runConcurrent(t, newSvc(), newSvc(), shared)
+		runConcurrent(t, newSvc(clients[0]), newSvc(clients[1]), clients[0])
 	})
 }
 

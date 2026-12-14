@@ -101,6 +101,112 @@ filesystem. Unreliable network-filesystem `flock` and cross-host sharing are
 unsupported. The filesystem locker is unavailable on platforms without the
 supported Unix implementation.
 
+### S3 blob store (opt-in)
+
+`imapd` and `imapctl` do not expose S3 flags yet; library callers construct the
+store with `maddystorage.NewS3Store` and pass it as
+`Components.MessageBlobStore`. The bucket must be provisioned externally and is
+never created by the store. Set `Components.Locker` explicitly as well: default
+locker selection only knows filesystem and stub stores, so an S3 store with an
+unset locker is rejected.
+
+```go
+blobs, err := maddystorage.NewS3Store(maddystorage.S3StoreConfig{
+    Endpoint:  "s3.example.com", // host[:port], no scheme
+    Secure:    true,             // TLS; plain HTTP only for local testing
+    Region:    "us-east-1",
+    Bucket:    "mail-blobs",     // must already exist
+    Prefix:    "prod/",
+    CredsType: maddystorage.S3CredsIAM,
+})
+if err != nil {
+    // handle error
+}
+
+locks, err := maddystorage.NewFSLocker("/srv/mail/blob-locks")
+if err != nil {
+    // handle error
+}
+
+container, err := maddystorage.New(maddystorage.Components{
+    DB:               db,
+    TempBlobStore:    temp, // filesystem store for dedup fallback staging
+    MessageBlobStore: blobs,
+    Locker:           locks,
+    Auth:             auth,
+}, cfg)
+```
+
+`CredsType` accepts `S3CredsAccessKey` (default when empty; requires
+`AccessKey` and `SecretKey`), `S3CredsFileMinio`, `S3CredsFileAWS`, and
+`S3CredsIAM`. Keep credentials out of logs and configuration files with
+untrusted readers.
+
+Publication uses `If-None-Match: *` on the final single PUT and on multipart
+completion. Only S3-compatible endpoints that enforce this condition are
+supported; an endpoint that ignores it or rejects conditional requests is not.
+There is no unconditional PUT fallback. The `Create` HEAD check is only a fast
+path; an endpoint smoke test can detect missing conditional-write support but
+does not prove distributed workflow safety. A confirmed `412` is reported as
+`blob.ErrExists`; a generic `409` is an ordinary failure, not proof of an
+existing blob. A transport failure after the publishing request may have
+reached the server is `blob.ErrPublicationUnknown` and is never treated as
+`ErrExists` or as permission to delete the final key. Missing keys are
+distinguished from missing-bucket and permission errors.
+
+The required bucket permissions are:
+
+- `s3:ListBucket` for the bucket-existence HEAD used to distinguish a free key
+  from a missing bucket.
+- `s3:GetObject` for the `Create` HEAD fast path and for `Open` GET requests.
+- `s3:PutObject` for the conditional PUT and for multipart publication: on AWS,
+  `s3:PutObject` authorizes `CreateMultipartUpload`, `UploadPart`, and
+  `CompleteMultipartUpload` (there are no separate IAM actions with those
+  names); S3-compatible providers that expose separately named multipart
+  permissions also need those actions allowed.
+- `s3:AbortMultipartUpload` for best-effort cleanup of failed multipart
+  sessions.
+- `s3:DeleteObject` for blob deletion by normal cleanup and orphan reclamation.
+
+The bucket policy must also permit conditional `If-None-Match: *` requests.
+
+Each writer spools bytes to a private seekable temporary file in the process
+temporary directory (`TMPDIR`, mode `0600`) and publishes only on `Close`.
+Plan local disk capacity for concurrent in-flight writes; the dedup copy
+fallback can also hold the same payload in `TempBlobStore` while copying, so a
+filesystem temp store may double local usage during upload. Spool removal is
+attempted on every terminal `Close`/`Abort` path; a crash or cleanup failure can
+leave spool files behind. Cleanup failure after confirmed publication does not
+fail the publication. Objects above the multipart threshold (16 MiB by default)
+are uploaded as private multipart parts and conditionally completed. Failed
+part uploads and failed completions make a bounded best-effort abort,
+independent of request cancellation; a crash or failed abort can leave an
+incomplete multipart upload. Configure a bucket lifecycle rule to abort
+incomplete multipart uploads after a suitable delay. Do not use object
+expiration lifecycle rules for live blob keys: SQL references and orphan
+reclamation own object lifetime.
+
+For an ambiguous publication of a deduplicated hash key, message staging fails
+without committing a reference and, while holding the name lock, registers a
+zero-reference possible orphan (bounded cleanup independent of request
+cancellation). Registration failure does not obscure the publication error,
+and a retry before reclamation can adopt the existing object. Non-deduplicated
+unknown outcomes return upstream as write failures with no hash-key recovery.
+This is best effort: a late commit after the tombstone is swept, a crash, or a
+failed registration can leave an untracked object, and there is no durable
+reconciliation. Cleanup failure after a confirmed publication is not a
+publication failure. Monitor reclamation and registration errors.
+
+Conditional writes only serialize one occupied object key; they do not protect
+SQL reference commits from cleanup. Every writer, delivery process, and
+reclamation/maintenance tool sharing the bucket and SQL metadata must use the
+same effective locker and lock namespace described above. The current
+filesystem locker does not provide cross-host coordination, and unreliable
+network-filesystem `flock` remains unsupported; do not share S3 metadata across
+hosts relying on conditional writes alone. Library users must supply a shared
+`Components.Locker` and keep `TempBlobStore` and dedup/recovery behavior
+coordinated with the same lock directory.
+
 ## Lock-file lifecycle and capacity
 
 Lock-file existence does not mean a lock is held: the kernel releases locks
