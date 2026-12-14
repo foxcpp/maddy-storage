@@ -24,6 +24,13 @@ type Config struct {
 	DefaultQuotas quota.EffectiveQuota
 }
 
+type CompressionAlgorithm = compress.Algorithm
+
+const (
+	CompressZSTD = compress.AlgorithmZstd
+	CompressLZW  = compress.AlgorithmLZW
+)
+
 func Default() Config {
 	return Config{
 		Deduplicate: dedup.DefaultConfig(false),
