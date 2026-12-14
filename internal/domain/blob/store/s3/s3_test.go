@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -20,6 +21,10 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/stretchr/testify/require"
 )
+
+// minMultipartPartSize is the smallest non-final part size accepted by S3;
+// payloads larger than it exercise the multi-part upload loop.
+const minMultipartPartSize = 5 * 1024 * 1024
 
 func newStore(t *testing.T, cfg stores3.Config) blob.Store {
 	t.Helper()
@@ -41,9 +46,10 @@ func readBlob(t *testing.T, s blob.Store, name string) []byte {
 	t.Helper()
 	r, err := s.Open(context.Background(), name)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, r.Close()) })
-	b, err := io.ReadAll(r)
-	require.NoError(t, err)
+	b, readErr := io.ReadAll(r)
+	closeErr := r.Close()
+	require.NoError(t, readErr)
+	require.NoError(t, closeErr)
 	return b
 }
 
@@ -466,6 +472,44 @@ func TestS3PublicationOutcome(t *testing.T) {
 		require.Equal(t, "*", final[0].IfNoneMatch, "CompleteMultipartUpload must send If-None-Match: *")
 	})
 
+	t.Run("multi-part publish uploads every part and completes conditionally", func(t *testing.T) {
+		spoolDir := isolateTempDir(t)
+		const bucket = "fault-multi-part"
+		fs := newFaultServer(t, bucket)
+		s := newStore(t, faultConfig(fs, bucket, stores3.TestMultipartThreshold))
+
+		payload := make([]byte, minMultipartPartSize+12345)
+		for i := range payload {
+			payload[i] = byte(i % 251)
+		}
+
+		writeBlob(t, s, "multi", payload)
+
+		stored, getErr := fs.backend.GetObject(bucket, "multi", nil)
+		require.NoError(t, getErr)
+		storedBytes, readErr := io.ReadAll(stored.Contents)
+		require.NoError(t, stored.Contents.Close())
+		require.NoError(t, readErr)
+		require.Equal(t, payload, storedBytes, "assembled multipart object must equal the payload")
+		require.Equal(t, payload, readBlob(t, s, "multi"))
+
+		var partNumbers []string
+		for _, req := range fs.captured() {
+			if req.Method == http.MethodPut && strings.Contains(req.Query, "uploadId=") &&
+				strings.Contains(req.Query, "partNumber=") {
+				q, parseErr := url.ParseQuery(req.Query)
+				require.NoError(t, parseErr)
+				partNumbers = append(partNumbers, q.Get("partNumber"))
+			}
+		}
+		require.Equal(t, []string{"1", "2"}, partNumbers,
+			"payload above one minimum part must upload two sequentially numbered parts")
+		final := fs.finalRequests(http.MethodPost, "multi", true)
+		require.Len(t, final, 1)
+		require.Equal(t, "*", final[0].IfNoneMatch, "CompleteMultipartUpload must send If-None-Match: *")
+		requireEmptyDir(t, spoolDir)
+	})
+
 	t.Run("failure before final send", func(t *testing.T) {
 		spoolDir := isolateTempDir(t)
 		const bucket = "fault-cancel"
@@ -603,7 +647,7 @@ func TestS3PublicationOutcome(t *testing.T) {
 		multipart bool
 	}{
 		{name: "dropped response after commit single PUT", size: 7, multipart: false},
-		{name: "dropped response after commit multipart", size: stores3.TestMultipartThreshold + 128, multipart: true},
+		{name: "dropped response after commit multipart", size: minMultipartPartSize + 128, multipart: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spoolDir := isolateTempDir(t)

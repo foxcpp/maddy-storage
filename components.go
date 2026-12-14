@@ -58,6 +58,8 @@ type Searcher = searcher.Searcher
 type BlobStore = blob.Store
 
 var ErrBlobNotFound = blob.ErrNotFound
+var ErrBlobExists = blob.ErrExists
+var ErrBlobPublicationUnknown = blob.ErrPublicationUnknown
 
 func NewFSStore(path string) (blob.Store, error) {
 	return storefs.New(path)

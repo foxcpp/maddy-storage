@@ -36,7 +36,8 @@ const (
 const DefaultMultipartThreshold = 16 * 1024 * 1024
 
 // TestMultipartThreshold lets tests force the multipart publication path
-// without allocating multi-megabyte payloads.
+// without allocating multi-megabyte payloads. Exported only so the external
+// test package can reference it; it is not a production default.
 const TestMultipartThreshold = 64 * 1024
 
 const (
@@ -60,6 +61,7 @@ type Config struct {
 	// Accepted values: access_key, file_minio, file_aws, iam.
 	CredsType string
 	// MultipartThreshold overrides DefaultMultipartThreshold when positive.
+	// Intended for tests and internal tuning rather than routine configuration.
 	MultipartThreshold int64
 }
 
@@ -223,7 +225,10 @@ func isMissingKey(err error) bool {
 	if resp.Code == minio.NoSuchKey {
 		return true
 	}
-	// HEAD responses without a body fall back to a bare 404 status.
+	// Open relies on a standard S3 XML error body to distinguish a missing key
+	// from other 404 sources: only Create disambiguates a bodiless HEAD 404 via
+	// BucketExists, so a non-standard endpoint returning a bodiless 404 on GET
+	// is reported as a missing key.
 	return resp.StatusCode == http.StatusNotFound && resp.Code == ""
 }
 

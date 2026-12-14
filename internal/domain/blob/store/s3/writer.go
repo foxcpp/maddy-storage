@@ -164,6 +164,11 @@ func (a *publishAttempt) markRequest() {
 
 func (w *writer) publishContext() (context.Context, *publishAttempt) {
 	attempt := &publishAttempt{}
+	// Intentionally conservative: WroteHeaders fires before the transport has
+	// finished flushing a buffered request and WroteRequestInfo.Err is ignored.
+	// A transport failure after headers were handed off may therefore be
+	// classified as ErrPublicationUnknown even when the request never reached
+	// the server.
 	trace := &httptrace.ClientTrace{
 		WroteHeaders: attempt.markHeaders,
 		WroteRequest: func(httptrace.WroteRequestInfo) {

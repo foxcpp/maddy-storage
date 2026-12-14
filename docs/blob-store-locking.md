@@ -148,11 +148,13 @@ supported; an endpoint that ignores it or rejects conditional requests is not.
 There is no unconditional PUT fallback. The `Create` HEAD check is only a fast
 path; an endpoint smoke test can detect missing conditional-write support but
 does not prove distributed workflow safety. A confirmed `412` is reported as
-`blob.ErrExists`; a generic `409` is an ordinary failure, not proof of an
-existing blob. A transport failure after the publishing request may have
-reached the server is `blob.ErrPublicationUnknown` and is never treated as
-`ErrExists` or as permission to delete the final key. Missing keys are
-distinguished from missing-bucket and permission errors.
+`maddystorage.ErrBlobExists`; a generic `409` is an ordinary failure, not
+proof of an existing blob. A transport failure after the publishing request
+may have reached the server is `maddystorage.ErrBlobPublicationUnknown` and is
+never treated as `ErrBlobExists` or as permission to delete the final key.
+Library callers match these with `errors.Is`; the sentinel values are identical
+to the internal `blob` package errors. Missing keys are distinguished from
+missing-bucket and permission errors.
 
 The required bucket permissions are:
 

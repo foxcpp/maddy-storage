@@ -11,7 +11,7 @@ Versatile message storage backend for go-imap v2 and Maddy Mail Server.
 * Optional: Message content hash-based attachment deduplication.
 * Optional: Message content compression (supported algorithms: Zstd, LZW).
 * Supported databases: SQlite (libsqlite3 or modernc.org/sqlite3), PostgreSQL (pgx driver).
-* Supported message content storage: filesystem (`NewFSStore`).
+* Supported message content storage: filesystem (`NewFSStore`, default). Optional opt-in S3-compatible storage (`NewS3Store`; requires an explicit `Components.Locker`, see `docs/blob-store-locking.md`).
 * Supported locking mechanisms: Unix flock (`NewFSLocker`).
 
 Initialization

@@ -2,6 +2,7 @@ package maddystorage_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"testing"
@@ -12,6 +13,15 @@ import (
 	"github.com/foxcpp/maddy-storage/internal/pkg/blobtest/s3mock"
 	"github.com/stretchr/testify/require"
 )
+
+func TestBlobSentinelAliases(t *testing.T) {
+	require.Same(t, blob.ErrPublicationUnknown, maddystorage.ErrBlobPublicationUnknown)
+	require.Same(t, blob.ErrExists, maddystorage.ErrBlobExists)
+	require.True(t, errors.Is(maddystorage.ErrBlobPublicationUnknown, blob.ErrPublicationUnknown))
+	require.True(t, errors.Is(blob.ErrPublicationUnknown, maddystorage.ErrBlobPublicationUnknown))
+	require.True(t, errors.Is(maddystorage.ErrBlobExists, blob.ErrExists))
+	require.True(t, errors.Is(blob.ErrExists, maddystorage.ErrBlobExists))
+}
 
 func TestNewS3StoreValidation(t *testing.T) {
 	cfg := s3mock.New(t)

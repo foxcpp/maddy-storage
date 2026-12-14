@@ -32,7 +32,7 @@ Uniform shape per domain: **entity** (`foo.go`), **repo interface** (`repo.go`),
 - **message** — recursive MIME `Part` tree; parts inline (≤8 KiB, `defaultInlineMaxPartSize`) or in a `blob.Store`; `searcher/` (`metaonly` SQL metadata + `scan` body-scanning composite).
 - **changelog** — append-only event log.
 - **quota** — limits/usages; enforcement sits inside the message write transaction.
-- **blob** — `Store` interface (`store/fs`, `store/memory`, `StubStore`) and content-hash `dedup`.
+- **blob** — `Store` interface (`store/fs`, `store/memory`, opt-in `store/s3`, `StubStore`) and content-hash `dedup`. Filesystem remains the default; S3 is constructed via root `NewS3Store` and requires an explicit `Components.Locker`.
 - **locker** — `Locker` interface (`flock` filesystem, `memory`).
 - **metadata** — `map[string]string` bag shared by entities.
 

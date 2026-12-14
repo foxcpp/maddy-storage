@@ -927,6 +927,7 @@ func TestPrepareMessageUnknownPublication(t *testing.T) {
 		require.Len(t, ids, 1)
 		require.Equal(t, []string{ids[0]}, releaser.possibleOrphans)
 		require.Empty(t, releaser.released, "an ambiguous publication must not be released as created")
+		require.False(t, locks.isHeld(ids[0]), "failed finalization must release the blob lock")
 		require.Empty(t, blobs.deletedNames(), "the ambiguous destination must not be deleted")
 		require.Zero(t, temp.Len(), "the staging source must be discarded")
 
@@ -960,6 +961,29 @@ func TestPrepareMessageUnknownPublication(t *testing.T) {
 		require.Empty(t, blobs.deletedNames(), "the ambiguous destination must not be deleted")
 		require.Empty(t, dedupNames(blobs.Store))
 		require.Len(t, storeNames(blobs.Store), 1, "the committed generated-name object remains on the store")
+	})
+
+	t.Run("eligible below min size keeps generated name and registers no orphan", func(t *testing.T) {
+		blobs := &unknownOutcomeStore{Store: storememory.New(), failAt: 1}
+		temp := storememory.New()
+		cfg := dedup.DefaultConfig(true)
+		svc, err := dedup.New(cfg, blobs, temp)
+		require.NoError(t, err)
+		releaser := &recordingReleaser{}
+		stager := NewStager(Config{Deduplicate: cfg}, blobs, temp, newLockStateLocker(), mustCodec(t), svc, releaser)
+		// Above the 8 KiB inline limit, below dedup.DefaultMinSize (16 KiB):
+		// the part is eligible for dedup but published under a generated name.
+		raw := multipartRawWithAttachment(strings.Repeat("m", 9000))
+
+		prepared, err := stager.PrepareMessage(context.Background(), uuid.NewV7(), time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+		require.Nil(t, prepared)
+		require.ErrorIs(t, err, blob.ErrPublicationUnknown)
+		require.Empty(t, dedupNames(blobs.Store), "a below-MinSize part must not use the dedup prefix")
+		require.Empty(t, releaser.possibleOrphans, "a generated name is not a hash-key orphan")
+		require.Empty(t, releaser.released)
+		require.Empty(t, blobs.deletedNames(), "the ambiguous destination must not be deleted")
+		require.Len(t, storeNames(blobs.Store), 1, "the committed generated-name object remains on the store")
+		require.Empty(t, storeNames(temp), "the staging source must be discarded")
 	})
 
 	t.Run("registration failure joins errors and keeps prior cleanup", func(t *testing.T) {
@@ -998,6 +1022,10 @@ func TestPrepareMessageUnknownPublication(t *testing.T) {
 		require.NotEqual(t, releaser.possibleOrphans[0], releaser.released[0])
 		require.Empty(t, blobs.deletedNames(), "neither published key may be deleted")
 		require.Len(t, storeNames(blobs.Store), 2, "both published objects remain intact")
+		require.False(t, locks.isHeld(releaser.possibleOrphans[0]),
+			"failed finalization must release the lock of the failed publication")
+		require.False(t, locks.isHeld(releaser.released[0]),
+			"failed finalization must release the lock of the prior publication")
 		require.Empty(t, storeNames(temp), "staging sources must be discarded")
 
 		published := dedupNames(blobs.Store)
