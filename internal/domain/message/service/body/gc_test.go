@@ -2,21 +2,29 @@ package body
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
 
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
+	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
+	stores3 "github.com/foxcpp/maddy-storage/internal/domain/blob/store/s3"
 	lockmemory "github.com/foxcpp/maddy-storage/internal/domain/locker/memory"
 	"github.com/foxcpp/maddy-storage/internal/domain/message"
 	"github.com/foxcpp/maddy-storage/internal/domain/metadata"
+	"github.com/foxcpp/maddy-storage/internal/pkg/blobtest/s3mock"
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
 	"github.com/foxcpp/maddy-storage/internal/pkg/repos"
 	testrepos "github.com/foxcpp/maddy-storage/internal/pkg/repos/test"
+	"github.com/foxcpp/maddy-storage/internal/repository/postgres"
+	"github.com/foxcpp/maddy-storage/internal/repository/sqlite"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -25,6 +33,7 @@ import (
 // BlobGC directly.
 type gcEnv struct {
 	ctx       context.Context
+	sqlDB     *sql.DB
 	blobs     *storememory.Store
 	container repos.Container
 }
@@ -32,9 +41,19 @@ type gcEnv struct {
 func newGCEnv(t *testing.T) *gcEnv {
 	t.Helper()
 
-	_, container := testrepos.New(t)
+	db, container := testrepos.New(t)
+	var sqlDB *sql.DB
+	switch db := db.(type) {
+	case sqlite.DB:
+		sqlDB = db.SQL()
+	case postgres.DB:
+		sqlDB = db.SQL()
+	default:
+		t.Fatalf("unexpected db type %T", db)
+	}
 	return &gcEnv{
 		ctx:       contextlib.WithLogger(context.Background(), zaptest.NewLogger(t)),
+		sqlDB:     sqlDB,
 		blobs:     storememory.New(),
 		container: container,
 	}
@@ -234,6 +253,194 @@ func TestMessage_CleanupUnlinkFailureRestoresTombstone(t *testing.T) {
 	require.NoError(t, gc.ReclaimOrphanBlobs(env.ctx, 0))
 	_, err = env.blobs.Open(env.ctx, id)
 	require.ErrorIs(t, err, blob.ErrNotFound)
+}
+
+type counterRow struct {
+	copies       int64
+	pendingSince sql.NullInt64
+}
+
+// counterRows returns the external-id counter state keyed by external id.
+func (e *gcEnv) counterRows(t *testing.T) map[string]counterRow {
+	t.Helper()
+
+	rows, err := e.sqlDB.QueryContext(e.ctx, `SELECT external_id, copies, pending_since FROM messages_external_id_counters`)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+
+	out := make(map[string]counterRow)
+	for rows.Next() {
+		var id string
+		var row counterRow
+		require.NoError(t, rows.Scan(&id, &row.copies, &row.pendingSince))
+		out[id] = row
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// externalPartRefs returns every external blob id referenced by a stored part.
+func (e *gcEnv) externalPartRefs(t *testing.T) []string {
+	t.Helper()
+
+	rows, err := e.sqlDB.QueryContext(e.ctx, `SELECT external_blob_id FROM message_parts WHERE external_blob_id IS NOT NULL`)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	return ids
+}
+
+// storedMessageCount returns the number of committed messages.
+func (e *gcEnv) storedMessageCount(t *testing.T) int {
+	t.Helper()
+
+	var n int
+	err := e.sqlDB.QueryRowContext(e.ctx, `SELECT COUNT(*) FROM messages`).Scan(&n)
+	require.NoError(t, err)
+	return n
+}
+
+// TestRegisterPossibleOrphanPreservesReferences checks that possible-orphan
+// registration inserts a zero row for a new hash key, leaves a referenced key
+// alone, and lets a retry adopt a mock-S3 object committed before its response
+// was lost.
+func TestRegisterPossibleOrphanPreservesReferences(t *testing.T) {
+	t.Run("new key inserts zero row", func(t *testing.T) {
+		env := newGCEnv(t)
+		gc := NewBlobGC(env.blobs, lockmemory.New(), env.container)
+
+		const id = "dedup/new-orphan"
+		require.NoError(t, gc.RegisterPossibleOrphan(env.ctx, id))
+
+		rows := env.counterRows(t)
+		row, ok := rows[id]
+		require.True(t, ok, "a new possible orphan must get a counter row")
+		require.Zero(t, row.copies)
+		require.True(t, row.pendingSince.Valid, "the zero row must carry a grace-period stamp")
+	})
+
+	t.Run("existing positive count is unchanged", func(t *testing.T) {
+		env := newGCEnv(t)
+		gc := NewBlobGC(env.blobs, lockmemory.New(), env.container)
+
+		const id = "dedup/referenced"
+		env.storeMessageWithBlob(t, id)
+		before := env.counterRows(t)[id]
+		require.Equal(t, int64(1), before.copies)
+
+		require.NoError(t, gc.RegisterPossibleOrphan(env.ctx, id))
+
+		after := env.counterRows(t)[id]
+		require.Equal(t, before.copies, after.copies)
+		require.Equal(t, before.pendingSince, after.pendingSince)
+		orphans, err := env.container.Message().OrphanExternalIDs(env.ctx, time.Now().Add(time.Hour), 10)
+		require.NoError(t, err)
+		require.NotContains(t, orphans, id)
+	})
+
+	t.Run("adoption after mock s3 response loss", func(t *testing.T) {
+		env := newGCEnv(t)
+		cfg := s3mock.New(t)
+		rawStore, err := stores3.New(cfg)
+		require.NoError(t, err)
+		blobs := &unknownS3Store{Store: rawStore}
+		blobs.failOnce.Store(true)
+		temp := storememory.New()
+		dedupCfg := dedup.DefaultConfig(true)
+		svc, err := dedup.New(dedupCfg, blobs, temp)
+		require.NoError(t, err)
+		locks := lockmemory.New()
+		gc := NewBlobGC(blobs, locks, env.container)
+		stager := NewStager(Config{Deduplicate: dedupCfg}, blobs, temp, locks, mustCodec(t), svc, gc)
+
+		raw := multipartRawWithAttachment(strings.Repeat("s3-orphan-", 2000))
+		prepared, err := stager.PrepareMessage(env.ctx, uuid.NewV7(), time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+		require.Nil(t, prepared)
+		require.ErrorIs(t, err, blob.ErrPublicationUnknown)
+
+		// No reference was committed; the hash key is registered as a zero row.
+		require.Equal(t, 0, env.storedMessageCount(t))
+		require.Empty(t, env.externalPartRefs(t))
+		orphans, err := env.container.Message().OrphanExternalIDs(env.ctx, time.Now().Add(time.Hour), 10)
+		require.NoError(t, err)
+		require.Len(t, orphans, 1)
+		id := orphans[0]
+		require.True(t, strings.HasPrefix(id, dedup.NamePrefix))
+		row := env.counterRows(t)[id]
+		require.Zero(t, row.copies)
+		require.True(t, row.pendingSince.Valid)
+
+		committed := readS3Blob(t, rawStore, id)
+
+		// The same-content retry adopts the committed object without overwrite.
+		prepared, err = stager.PrepareMessage(env.ctx, uuid.NewV7(), time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = prepared.Close() })
+		part := partAtPath(t, prepared.Message, message.Path{2})
+		require.Equal(t, id, part.ExternalID)
+		require.True(t, part.Deduped)
+		require.False(t, part.Created, "the retry must adopt rather than publish")
+		require.Equal(t, committed, readS3Blob(t, rawStore, id))
+
+		msg, err := message.New(prepared.Message, metadata.New())
+		require.NoError(t, err)
+		require.NoError(t, env.container.Message().Create(env.ctx, *msg))
+		require.Equal(t, []string{id}, env.externalPartRefs(t))
+		require.Equal(t, int64(1), env.counterRows(t)[id].copies)
+
+		orphans, err = env.container.Message().OrphanExternalIDs(env.ctx, time.Now().Add(time.Hour), 10)
+		require.NoError(t, err)
+		require.Empty(t, orphans, "the adopted blob must no longer be reclaimable")
+	})
+}
+
+// unknownS3Store wraps an S3 store and, on its first successful publish close,
+// reports an unknown outcome after the underlying object was committed.
+type unknownS3Store struct {
+	blob.Store
+	failOnce atomic.Bool
+}
+
+func (s *unknownS3Store) Create(ctx context.Context, path string) (blob.Writer, error) {
+	w, err := s.Store.Create(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return &unknownS3Writer{Writer: w, store: s}, nil
+}
+
+type unknownS3Writer struct {
+	blob.Writer
+	store *unknownS3Store
+}
+
+func (w *unknownS3Writer) Close() error {
+	if err := w.Writer.Close(); err != nil {
+		return err
+	}
+	if w.store.failOnce.CompareAndSwap(true, false) {
+		return fmt.Errorf("simulated response loss: %w", blob.ErrPublicationUnknown)
+	}
+	return nil
+}
+
+// readS3Blob reads the committed bytes under id directly from the S3 store.
+func readS3Blob(t *testing.T, store blob.Store, id string) []byte {
+	t.Helper()
+
+	rc, err := store.Open(context.Background(), id)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rc.Close()) }()
+	data, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	return data
 }
 
 func TestMessage_CleanupCanceledUnlinkRestoresTombstone(t *testing.T) {

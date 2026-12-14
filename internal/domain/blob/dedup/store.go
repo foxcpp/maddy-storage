@@ -208,8 +208,11 @@ func (d *store) copyTo(ctx context.Context, dst, src string) (bool, error) {
 		return false, err
 	}
 
-	// A Close error must not be followed by a Delete: nothing is published when
-	// Close fails, and deleting by name would hit whatever object is there.
+	// A Close error must not be followed by a Delete. A definitive failure
+	// publishes nothing, while an unknown outcome (ErrPublicationUnknown) may
+	// already have made dst visible and owned by this writer; deleting by name
+	// would hit whatever object is there. Callers must not assume dst is
+	// absent after any Close failure.
 	if err := w.Close(); err != nil {
 		if errors.Is(err, blob.ErrExists) {
 			if cerr := ctx.Err(); cerr != nil {
