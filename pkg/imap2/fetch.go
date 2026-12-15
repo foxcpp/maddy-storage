@@ -3,6 +3,7 @@ package imap2
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"runtime/trace"
@@ -364,12 +365,15 @@ func (s *session) writeMessageBody(ctx context.Context, msgWriter *imapserver.Fe
 		wc := msgWriter.WriteBodySection(sect, int64(headerBuf.Len()))
 		if _, err := io.Copy(wc, &headerBuf); err != nil {
 			if cerr := wc.Close(); cerr != nil {
-				return fmt.Errorf("failed to close part %v writer: %w", path, err)
+				return errors.Join(
+					fmt.Errorf("failed to write part %v: %w", path, err),
+					fmt.Errorf("failed to close part %v writer: %w", path, cerr),
+				)
 			}
 			return fmt.Errorf("failed to write part %v: %w", path, err)
 		}
 		if cerr := wc.Close(); cerr != nil {
-			return fmt.Errorf("failed to close part %v writer: %w", path, err)
+			return fmt.Errorf("failed to close part %v writer: %w", path, cerr)
 		}
 
 		return nil
@@ -383,12 +387,15 @@ func (s *session) writeMessageBody(ctx context.Context, msgWriter *imapserver.Fe
 	err = s.b.messages.WritePart(ctx, &msg.Msg, path, wc, opts)
 	if err != nil {
 		if cerr := wc.Close(); cerr != nil {
-			return fmt.Errorf("failed to close part %v writer: %w", path, err)
+			return errors.Join(
+				fmt.Errorf("failed to write part %v: %w", path, err),
+				fmt.Errorf("failed to close part %v writer: %w", path, cerr),
+			)
 		}
 		return fmt.Errorf("failed to write part %v: %w", path, err)
 	}
 	if cerr := wc.Close(); cerr != nil {
-		return fmt.Errorf("failed to close part %v writer: %w", path, err)
+		return fmt.Errorf("failed to close part %v writer: %w", path, cerr)
 	}
 
 	return nil

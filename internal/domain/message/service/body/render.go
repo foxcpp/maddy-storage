@@ -141,9 +141,12 @@ func (r *Renderer) PartSize(
 	}
 
 	if opts.Offset != 0 {
+		if opts.Offset >= int64(size) {
+			return 0, nil
+		}
 		size -= uint32(opts.Offset)
 	}
-	if opts.Size != 0 {
+	if opts.Size > 0 {
 		size = uint32(min(int64(size), opts.Size))
 	}
 
@@ -186,38 +189,30 @@ var errNoMoreDataNeeded = errors.New("offsetWriter finished writing necessary se
 func (o *offsetWriter) Write(p []byte) (n int, err error) {
 	origLen := len(p)
 
-	startSection := o.Offset
-	endSection := o.Offset + o.Size
-
-	pStart := startSection - o.written
-	pEnd := endSection - o.written
+	pStart := o.Offset - o.written
+	pEnd := int64(origLen)
+	if o.Size > 0 {
+		pEnd = min(pEnd, o.Offset+o.Size-o.written)
+	}
+	o.written += int64(origLen)
 
 	if pStart < 0 {
-		if o.ShortCircuit {
-			return 0, errNoMoreDataNeeded
-		}
-		return origLen, nil
+		pStart = 0
 	}
-	if pStart > int64(len(p)) {
-		pStart = int64(len(p))
+	if pStart > int64(origLen) {
+		pStart = int64(origLen)
 	}
 	if pEnd < 0 {
-		if o.ShortCircuit {
-			return 0, errNoMoreDataNeeded
-		}
 		pEnd = 0
 	}
-	if pEnd > int64(len(p)) {
-		pEnd = int64(len(p))
+	if pEnd > int64(origLen) {
+		pEnd = int64(origLen)
+	}
+	if pEnd <= pStart {
+		return origLen, nil
 	}
 
 	p = p[pStart:pEnd]
-	if len(p) == 0 {
-		return origLen, nil
-	}
-
-	o.written += int64(len(p))
-
 	_, err = o.W.Write(p)
 	return origLen, err
 }

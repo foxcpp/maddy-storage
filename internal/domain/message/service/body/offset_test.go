@@ -26,11 +26,18 @@ func TestOffsetWriter_Write(t *testing.T) {
 			Offset: int64(offset),
 			Size:   int64(size),
 		}
+		// Hide strings.Reader.WriteTo so io.CopyBuffer actually splits the
+		// stream into multiple Write calls, as the renderer does.
+		reader := readerOnly{strings.NewReader(stream)}
 		// io.CopyBuffer panics on an empty buffer, so the size must be >= 1.
-		if _, err := io.CopyBuffer(&w, strings.NewReader(stream), make([]byte, 1+int(rand.Int31n(8192)))); err != nil {
+		if _, err := io.CopyBuffer(&w, reader, make([]byte, 1+int(rand.Int31n(8192)))); err != nil {
 			t.Fatal(err)
 		}
 
 		require.Equal(t, strings.Repeat("B", int(size)), output.String())
 	}
+}
+
+type readerOnly struct {
+	io.Reader
 }
