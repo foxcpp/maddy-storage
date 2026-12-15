@@ -69,8 +69,10 @@ func (d Dir) createTemp(prefix string) (*os.File, error) {
 func (d Dir) Create(ctx context.Context, path string) (blob.Writer, error) {
 	fsPath := filepath.FromSlash(path)
 
-	if err := d.root.MkdirAll(filepath.Dir(fsPath), 0777); err != nil {
-		return nil, fmt.Errorf("failed to create parent directory: %w", err)
+	if filepath.Dir(path) != "." {
+		if err := d.root.MkdirAll(filepath.Dir(fsPath), 0777); err != nil {
+			return nil, fmt.Errorf("failed to create parent directory: %w", err)
+		}
 	}
 
 	// Failing fast keeps a caller that only wants to adopt an existing object
