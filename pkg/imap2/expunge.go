@@ -43,7 +43,7 @@ func (s *session) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) error 
 	var uidsRange folder.Range
 	if uids != nil {
 		var err error
-		uidsRange, err = s.mbox.idsAsRange(uids)
+		uidsRange, err = s.mbox.idsAsRange(*uids)
 		if err != nil {
 			return s.asIMAPError(err)
 		}
