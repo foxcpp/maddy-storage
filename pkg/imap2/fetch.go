@@ -391,15 +391,18 @@ func (s *session) writeMessageBody(ctx context.Context, msgWriter *imapserver.Fe
 	err = s.b.messages.WritePart(ctx, &msg.Msg, path, wc, opts)
 	if err != nil {
 		if cerr := wc.Close(); cerr != nil {
-			return errors.Join(
-				fmt.Errorf("failed to write part %v: %w", path, err),
-				fmt.Errorf("failed to close part %v writer: %w", path, cerr),
-			)
+			contextlib.Logger(ctx).Error("failed to write part",
+				zap.Stringer("path", path), zap.Error(err))
+			contextlib.Logger(ctx).Error("failed to close part writer",
+				zap.Stringer("path", path), zap.Error(cerr))
+			return s.c.Bye("Literal write error, closing connection with corrupted state")
 		}
 		return fmt.Errorf("failed to write part %v: %w", path, err)
 	}
 	if cerr := wc.Close(); cerr != nil {
-		return fmt.Errorf("failed to close part %v writer: %w", path, cerr)
+		contextlib.Logger(ctx).Error("failed to close part writer",
+			zap.Stringer("path", path), zap.Error(cerr))
+		return s.c.Bye("Literal write error, closing connection with corrupted state")
 	}
 
 	return nil
