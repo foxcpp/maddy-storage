@@ -31,6 +31,10 @@ func (uc *Usecase) FetchByIDs(
 		return nil, fmt.Errorf("GetByIDs: %w", err)
 	}
 
+	for i := range msgs {
+		uc.mangleRawMessage(ctx, &msgs[i])
+	}
+
 	return msgs, nil
 }
 
@@ -69,6 +73,10 @@ func (uc *Usecase) Fetch(
 		return nil, fmt.Errorf("GetByIDs: %w", err)
 	}
 
+	for i := range msgs {
+		uc.mangleRawMessage(ctx, &msgs[i])
+	}
+
 	fetched := make([]FetchedMessage, 0, len(msgs))
 	for _, m := range msgs {
 		fetched = append(fetched, FetchedMessage{
@@ -78,4 +86,15 @@ func (uc *Usecase) Fetch(
 	}
 
 	return fetched, nil
+}
+
+func (uc *Usecase) mangleRawMessage(ctx context.Context, msg *message.Msg) {
+	for _, p := range msg.Parts {
+		if p.Content != nil && p.Content.Raw {
+			p.Content.Type = "application/octet-stream"
+			if p.Content.Encoding == "" {
+				p.Content.Encoding = "8bit"
+			}
+		}
+	}
 }

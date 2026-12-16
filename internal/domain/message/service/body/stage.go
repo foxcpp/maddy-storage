@@ -303,10 +303,11 @@ func (s *Stager) PrepareMessageBodyBuffered(
 
 		stager = &partStager{Stager: s}
 		log.Error("failed to store as message tree, will try storing as raw", zap.Error(err))
-		part, err := stager.storeRawPart(ctx, accountID, msgID, buffer)
+		part, err := stager.storeRawPartWithHeader(ctx, accountID, msgID, header, buffer)
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("store raw part: %w", err), stager.discard())
 		}
+
 		parts = []message.NewPart{*part}
 	}
 
@@ -516,8 +517,8 @@ func (p *partStager) storeRawPart(
 
 	return &message.NewPart{
 		ID:          msgID,
-		Path:        message.Path{1},
-		Content:     &message.ContentPartData{ContentSize: uint32(blob.Size)},
+		Path:        message.EmptyPath(),
+		Content:     &message.ContentPartData{Raw: true, ContentSize: uint32(blob.Size)},
 		InlineBlob:  blob.Inline,
 		ExternalID:  blob.ExternalID,
 		Compression: blob.Info,
@@ -541,15 +542,25 @@ func (p *partStager) storeRawPartWithHeader(
 		return nil, storeerrors.InternalError{Reason: fmt.Errorf("write header: %v", err)}
 	}
 
-	blob, err := p.storePartBlob(ctx, accountID, msgID, msgID, io.MultiReader(&headerBytes, rc), false, false)
+	content := &message.ContentPartData{Raw: true}
+	// If we have header data available, we can try best-effort metadata extraction.
+	p.fillEnvelopeFromHeader(ctx, header, content)
+	p.fillPartDataFromHeader(ctx, header, content, false)
+
+	blob, err := p.storePartBlob(ctx, accountID, msgID, msgID, io.MultiReader(&headerBytes, rc), true, false)
 	if err != nil {
 		return nil, storeerrors.InternalError{Reason: fmt.Errorf("store raw part: %v", err)}
 	}
 
+	content.HeaderLines = int64(bytes.Count(headerBytes.Bytes(), []byte("\r\n")))
+	content.HeaderSize = uint32(headerBytes.Len())
+	content.ContentSize = uint32(blob.Size) - uint32(headerBytes.Len())
+	content.ContentLines = int64(blob.Lines)
+
 	return &message.NewPart{
 		ID:          msgID,
-		Path:        message.Path{1},
-		Content:     &message.ContentPartData{ContentSize: uint32(blob.Size)},
+		Path:        message.EmptyPath(),
+		Content:     content,
 		InlineBlob:  blob.Inline,
 		ExternalID:  blob.ExternalID,
 		Compression: blob.Info,

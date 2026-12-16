@@ -21,6 +21,10 @@ import (
 )
 
 func contentEnvelopeToIMAP(env *message.ContentEnvelope) *imap.Envelope {
+	if env == nil {
+		return &imap.Envelope{}
+	}
+
 	addrSlice := func(addrs []*message.Address, emptyAsNil bool) []imap.Address {
 		res := make([]imap.Address, 0, len(addrs))
 		for _, a := range addrs {

@@ -32,6 +32,9 @@ type ContentEnvelope struct {
 }
 
 type ContentPartData struct {
+	// Malformed message tree stored as a single part.
+	Raw bool `json:"raw,omitempty"`
+
 	// True if the part is an immediate child a multipart.
 	IsMIMEPart bool `json:"is_mime_part,omitempty"`
 
@@ -94,6 +97,10 @@ func (c *ContentPartData) TotalLines() int64 {
 }
 
 func (c *ContentPartData) HasNestedMessage() bool {
+	if c.Raw { // XXX: Broken message is neither, it is a binary blob.
+		return false
+	}
+
 	return strings.EqualFold(c.Type, "message/rfc822") ||
 		strings.EqualFold(c.Type, "message/global")
 }
@@ -103,6 +110,10 @@ func (c *ContentPartData) IsMessage() bool {
 }
 
 func (c *ContentPartData) IsMultipart() bool {
+	if c.Raw { // XXX: Broken message is neither, it is a binary blob.
+		return false
+	}
+
 	contentType, _, ok := strings.Cut(c.Type, "/")
 	if !ok {
 		return false
@@ -111,6 +122,10 @@ func (c *ContentPartData) IsMultipart() bool {
 }
 
 func (c *ContentPartData) IsText() bool {
+	if c.Raw { // XXX: Broken message is neither, it is a binary blob.
+		return false
+	}
+
 	contentType, _, ok := strings.Cut(c.Type, "/")
 	if !ok {
 		return false
