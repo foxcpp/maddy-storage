@@ -57,7 +57,7 @@ type scanFixture struct {
 	uid   uuid.UUID // the INBOX folder id
 }
 
-func newScanFixture(t *testing.T) *scanFixture {
+func newScanFixture(t *testing.T, opts ...func(*scan.Cfg)) *scanFixture {
 	t.Helper()
 
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
@@ -81,7 +81,12 @@ func newScanFixture(t *testing.T) *scanFixture {
 		codec: codec,
 		blobs: storememory.New(),
 	}
-	f.s = scan.New(scan.Cfg{BatchSize: 100}, meta, rc.Message(), f.blobs, codec)
+
+	cfg := scan.Cfg{BatchSize: 1000}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	f.s = scan.New(cfg, meta, rc.Message(), f.blobs, codec)
 
 	f.acct, err = account.NewAccount("test")
 	require.NoError(t, err)
@@ -411,4 +416,18 @@ func TestScanSearcherClosesExternalBlob(t *testing.T) {
 	for i, r := range opened {
 		require.Equal(t, 1, r.closeCount(), "open #%d of the external blob was not closed exactly once", i)
 	}
+}
+
+func TestScanSearcherLimitsReads(t *testing.T) {
+	f := newScanFixture(t, func(cfg *scan.Cfg) {
+		cfg.MaxMessagesRead = 2
+	})
+	f.addPlain(1, "Subject: other\r\n\r\nhaystackonly text lives here\r\n")
+	f.addPlain(2, "Subject: plain\r\n\r\nneedle also in an uncompressed part\r\n")
+	f.addPlain(3, "Subject: plain\r\n\r\nneedle also in an uncompressed part\r\n")
+
+	result := f.searchUIDs(f.s, &searcher.Cond{
+		InBodyOnly: []string{"needle"},
+	})
+	require.Len(t, result, 1) // will read 1 and 2, but not 3, only 2 matches
 }

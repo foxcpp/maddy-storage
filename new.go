@@ -135,11 +135,10 @@ func defaultSearcher(repos repos.Container, components *Components, cfg *Config,
 	case sqlite.DB:
 		return scan.New(
 			scan.Cfg{
-				BatchSize: 100,
+				BatchSize:       100,
+				MaxMessagesRead: 1000,
 			},
-			metaonlysqlite.New(db, metaonlysqlite.Cfg{
-				MaxResults: 1000,
-			}),
+			metaonlysqlite.New(db, metaonlysqlite.Cfg{}),
 			repos.Message(),
 			components.MessageBlobStore,
 			codec,
@@ -147,11 +146,10 @@ func defaultSearcher(repos repos.Container, components *Components, cfg *Config,
 	case postgres.DB:
 		return scan.New(
 			scan.Cfg{
-				BatchSize: 100,
+				BatchSize:       100,
+				MaxMessagesRead: 1000,
 			},
-			metaonlypostgres.New(db, metaonlypostgres.Cfg{
-				MaxResults: 1000,
-			}),
+			metaonlypostgres.New(db, metaonlypostgres.Cfg{}),
 			repos.Message(),
 			components.MessageBlobStore,
 			codec,

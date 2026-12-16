@@ -17,7 +17,8 @@ import (
 )
 
 type Cfg struct {
-	BatchSize int
+	BatchSize       int
+	MaxMessagesRead int
 }
 
 type Searcher struct {
@@ -47,6 +48,13 @@ func (s *Searcher) matchBodyAndAggregate(
 ) (searcher.SearchResult, error) {
 	res := searcher.SearchResult{}
 
+	if s.cfg.MaxMessagesRead != 0 && len(metaResults.All) > s.cfg.MaxMessagesRead {
+		contextlib.Logger(ctx).Error("too many messages to read, returning incomplete search results",
+			zap.Int("count", len(metaResults.All)), zap.Int("limit", s.cfg.MaxMessagesRead))
+
+		metaResults.All = metaResults.All[:s.cfg.MaxMessagesRead]
+	}
+
 	for foundMsgs := range slices.Chunk(metaResults.All, s.cfg.BatchSize) {
 		msgIDs := make([]uuid.UUID, len(foundMsgs))
 		entByID := make(map[uuid.UUID]*searcher.FoundMsg)
@@ -71,6 +79,7 @@ func (s *Searcher) matchBodyAndAggregate(
 					zap.Error(err), zap.Stringer("msg_id", msg.ID))
 				continue
 			}
+
 			if !matched {
 				continue
 			}
