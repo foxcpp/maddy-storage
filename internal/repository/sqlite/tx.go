@@ -41,7 +41,9 @@ func (db DB) executor() executor {
 }
 
 func (db DB) skipLogErr(err error) bool {
-	return db.IsForeignConstraintError(err) || db.IsUniqueConstraintError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	return db.IsForeignConstraintError(err) || db.IsUniqueConstraintError(err) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, qrm.ErrNoRows)
 }
 
 func (db DB) logSQL(log *zap.Logger, query j.Statement, duration time.Duration, result sql.Result) {
