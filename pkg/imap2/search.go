@@ -12,9 +12,17 @@ import (
 	"go.uber.org/zap"
 )
 
-func (s *session) criteriaAsSearcherCond(criteria *imap.SearchCriteria) (cond *searcher.Cond, hasModSeq bool, err error) {
+func (s *session) criteriaAsSearcherCond(criteria *imap.SearchCriteria, nestingLevel int) (cond *searcher.Cond, hasModSeq bool, err error) {
 	if criteria == nil {
 		return nil, false, nil
+	}
+
+	if s.b.cfg.MaxSearchNesting != 0 && nestingLevel > s.b.cfg.MaxSearchNesting {
+		return nil, false, &imap.Error{
+			Type: imap.StatusResponseTypeNo,
+			Code: imap.ResponseCodeCannot,
+			Text: "Search criteria is too complex",
+		}
 	}
 
 	cond = &searcher.Cond{
@@ -75,7 +83,7 @@ func (s *session) criteriaAsSearcherCond(criteria *imap.SearchCriteria) (cond *s
 		cond.Not = make([]*searcher.Cond, len(criteria.Not))
 		for i, not := range criteria.Not {
 			var hasModSeqNot bool
-			cond.Not[i], hasModSeqNot, err = s.criteriaAsSearcherCond(&not)
+			cond.Not[i], hasModSeqNot, err = s.criteriaAsSearcherCond(&not, nestingLevel+1)
 			if err != nil {
 				return nil, false, err
 			}
@@ -88,7 +96,7 @@ func (s *session) criteriaAsSearcherCond(criteria *imap.SearchCriteria) (cond *s
 			var hasModSeqOr bool
 			cond.Or[i] = make([]*searcher.Cond, 2)
 
-			cond.Or[i][0], hasModSeqOr, err = s.criteriaAsSearcherCond(&or[0])
+			cond.Or[i][0], hasModSeqOr, err = s.criteriaAsSearcherCond(&or[0], nestingLevel+1)
 			if err != nil {
 				return nil, false, err
 			}
@@ -96,7 +104,7 @@ func (s *session) criteriaAsSearcherCond(criteria *imap.SearchCriteria) (cond *s
 				hasModSeq = true
 			}
 
-			cond.Or[i][1], hasModSeqOr, err = s.criteriaAsSearcherCond(&or[1])
+			cond.Or[i][1], hasModSeqOr, err = s.criteriaAsSearcherCond(&or[1], nestingLevel+1)
 			if err != nil {
 				return nil, false, err
 			}
@@ -123,7 +131,7 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 		zap.Any("imap_opts", options))
 	ctx = contextlib.WithLogger(ctx, log)
 
-	cond, hasModSeq, err := s.criteriaAsSearcherCond(criteria)
+	cond, hasModSeq, err := s.criteriaAsSearcherCond(criteria, 0)
 	if err != nil {
 		return nil, s.asIMAPError(err)
 	}

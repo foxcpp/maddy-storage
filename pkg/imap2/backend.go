@@ -25,6 +25,8 @@ type Config struct {
 	// If SetAccountID is used or authentication is successful - create
 	// account if it does not exist yet.
 	AutoCreateAccounts bool
+
+	MaxSearchNesting int
 }
 
 type Backend struct {

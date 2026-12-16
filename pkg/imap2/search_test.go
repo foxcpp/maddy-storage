@@ -12,6 +12,7 @@ import (
 
 func newSearchTestSession() *session {
 	return &session{
+		b: &Backend{},
 		mbox: selectedMbox{
 			Msgs:   10,
 			MaxUID: 20,
@@ -24,14 +25,14 @@ func newSearchTestSession() *session {
 }
 
 func TestCriteriaAsSearcherCondNil(t *testing.T) {
-	cond, hasModSeq, err := newSearchTestSession().criteriaAsSearcherCond(nil)
+	cond, hasModSeq, err := newSearchTestSession().criteriaAsSearcherCond(nil, 0)
 	require.NoError(t, err)
 	require.False(t, hasModSeq)
 	require.Nil(t, cond)
 }
 
 func TestCriteriaAsSearcherCondBuildsNotAndOr(t *testing.T) {
-	s := &session{}
+	s := &session{b: &Backend{}, mbox: selectedMbox{}}
 
 	cond, hasModSeq, err := s.criteriaAsSearcherCond(&imap.SearchCriteria{
 		Not: []imap.SearchCriteria{
@@ -41,7 +42,7 @@ func TestCriteriaAsSearcherCondBuildsNotAndOr(t *testing.T) {
 			{SentSince: time.Date(2007, time.October, 28, 0, 0, 0, 0, time.UTC)},
 			{SentBefore: time.Date(2007, time.October, 29, 0, 0, 0, 0, time.UTC)},
 		}},
-	})
+	}, 0)
 	require.NoError(t, err)
 	require.False(t, hasModSeq)
 	require.Len(t, cond.Not, 1)
@@ -78,7 +79,7 @@ func TestCriteriaAsSearcherCondTextAndBody(t *testing.T) {
 
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			cond, _, err := newSearchTestSession().criteriaAsSearcherCond(&c.Criteria)
+			cond, _, err := newSearchTestSession().criteriaAsSearcherCond(&c.Criteria, 0)
 			require.NoError(t, err)
 			require.Equal(t, c.InHeaderBody, cond.InHeaderBody)
 			require.Equal(t, c.InBodyOnly, cond.InBodyOnly)
@@ -103,7 +104,7 @@ func TestCriteriaAsSearcherCondScalarFields(t *testing.T) {
 		Larger:     100,
 		Smaller:    200,
 		ModSeq:     &imap.SearchCriteriaModSeq{ModSeq: 42},
-	})
+	}, 0)
 	require.NoError(t, err)
 	require.True(t, hasModSeq)
 
@@ -127,7 +128,7 @@ func TestCriteriaAsSearcherCondNumericIDs(t *testing.T) {
 	cond, _, err := newSearchTestSession().criteriaAsSearcherCond(&imap.SearchCriteria{
 		UID:    []imap.UIDSet{imap.UIDSetNum(3, 7)},
 		SeqNum: []imap.SeqSet{imap.SeqSetNum(2)},
-	})
+	}, 0)
 	require.NoError(t, err)
 	require.Len(t, cond.NumericIDs, 2)
 
@@ -161,7 +162,7 @@ func TestCriteriaAsSearcherCondSeqOutOfRange(t *testing.T) {
 		t.Run(name, func(t *testing.T) { // mailbox has 10 messages
 			cond, _, err := newSearchTestSession().criteriaAsSearcherCond(&imap.SearchCriteria{
 				SeqNum: []imap.SeqSet{c.Set},
-			})
+			}, 0)
 			require.NoError(t, err)
 			require.Len(t, cond.NumericIDs, 1)
 
@@ -193,9 +194,35 @@ func TestCriteriaAsSearcherCondModSeqPropagatesFromNestedCriteria(t *testing.T) 
 
 	for name, criteria := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, hasModSeq, err := newSearchTestSession().criteriaAsSearcherCond(&criteria)
+			_, hasModSeq, err := newSearchTestSession().criteriaAsSearcherCond(&criteria, 0)
 			require.NoError(t, err)
 			require.True(t, hasModSeq)
 		})
 	}
+}
+
+func TestCriteriaTooMuchNesting(t *testing.T) {
+	sess := newSearchTestSession()
+	sess.b.cfg.MaxSearchNesting = 2
+
+	_, _, err := sess.criteriaAsSearcherCond(&imap.SearchCriteria{
+		Not: []imap.SearchCriteria{
+			{
+				Not: []imap.SearchCriteria{
+					{
+						Not: []imap.SearchCriteria{
+							{Not: []imap.SearchCriteria{
+								{Not: []imap.SearchCriteria{
+									{Not: []imap.SearchCriteria{
+										{Body: []string{"heya"}},
+									}},
+								}},
+							}},
+						},
+					},
+				},
+			},
+		},
+	}, 0)
+	require.Error(t, err)
 }
