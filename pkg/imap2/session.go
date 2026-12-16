@@ -176,16 +176,16 @@ func (b *Backend) newSession(c *imapserver.Conn) (imapserver.Session, *imapserve
 	})
 
 	return &session{
-			b:             b,
-			c:             c,
-			sid:           sid,
-			log:           log,
-			ctx:           ctx,
-			sessionCancel: sessionCancel,
-			sessionTask:   task,
-		}, &imapserver.GreetingData{
-			PreAuth: false,
-		}, nil
+		b:             b,
+		c:             c,
+		sid:           sid,
+		log:           log,
+		ctx:           ctx,
+		sessionCancel: sessionCancel,
+		sessionTask:   task,
+	}, &imapserver.GreetingData{
+		PreAuth: false,
+	}, nil
 }
 
 type session struct {
@@ -203,6 +203,8 @@ type session struct {
 	ctx           context.Context
 	sessionCancel context.CancelCauseFunc
 	sessionTask   *trace.Task
+
+	loginCb func(ctx context.Context, username, password string) error
 }
 
 // condStoreEnabled reports whether CONDSTORE is enabled for this connection
@@ -252,6 +254,17 @@ func (s *session) Namespace() (*imap.NamespaceData, error) {
 func (s *session) Login(username, password string) error {
 	ctx, task := trace.NewTask(s.ctx, "maddy-storage/imap2.Login")
 	defer task.End()
+
+	if s.loginCb != nil {
+		err := s.loginCb(ctx, username, password)
+		if err != nil {
+			return err
+		}
+		if s.accountID == (uuid.UUID{}) {
+			panic("imap2: login callback did not set the account ID")
+		}
+		return nil
+	}
 
 	authzAcct, err := s.b.accounts.AuthPlain(ctx, username, password)
 	if err != nil {
