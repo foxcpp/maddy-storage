@@ -362,6 +362,10 @@ func (s *session) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
 			log.Error("connection state is too stale to correctly synchronize")
 			return s.c.Bye("Connection state is too stale to correctly synchronize with current server state")
 		}
+		if errors.Is(err, context.Canceled) {
+			log.Debug("session context cancelled, interrupting sync", zap.Error(err))
+			return nil
+		}
 		log.Error("watcher error, ignoring updates", zap.Error(err))
 		return nil
 	}

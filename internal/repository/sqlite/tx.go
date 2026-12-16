@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/foxcpp/maddy-storage/internal/pkg/contextlib"
@@ -40,7 +41,7 @@ func (db DB) executor() executor {
 }
 
 func (db DB) skipLogErr(err error) bool {
-	return db.IsForeignConstraintError(err) || db.IsUniqueConstraintError(err)
+	return db.IsForeignConstraintError(err) || db.IsUniqueConstraintError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func (db DB) logSQL(log *zap.Logger, query j.Statement, duration time.Duration, result sql.Result) {
