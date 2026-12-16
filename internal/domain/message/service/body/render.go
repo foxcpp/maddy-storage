@@ -67,7 +67,7 @@ func findPartOrRaw(msg *message.Msg, path message.Path) *message.Part {
 	}
 	for i := range msg.Parts {
 		p := &msg.Parts[i]
-		if !p.Content.IsMIMEPart && p.Content.HeaderSize == 0 {
+		if p.Content != nil && p.Content.Raw {
 			return p
 		}
 	}
@@ -255,7 +255,7 @@ func (r *Renderer) writePartTree(
 
 	// A part stored through the raw fallback was never split into header and
 	// body, so it has no header block to copy or skip; the whole blob is body.
-	rawFallback := !part.Content.IsMIMEPart && part.Content.HeaderSize == 0
+	rawFallback := part.Content != nil && part.Content.Raw && !part.Content.RawHeader
 
 	if !rawFallback && (!part.Content.IsMIMEPart || part.HasNestedMessage()) {
 		if opts.Specifier.Includes(PartHeader) {

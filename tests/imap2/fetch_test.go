@@ -225,7 +225,7 @@ Content-Type: multipart/alternative;
 	require.Equal(t, messageText[1:], string(buffer[0].BodySection[0].Bytes))
 }
 
-func TestFetchMetadataForRaw(t *testing.T) {
+func TestFetchForRaw(t *testing.T) {
 	messageText := utils.CRLF(`--=_e1fc2928d02c08e0fa7af07140785b36
 Content-Transfer-Encoding: 7bit
 Content-Type: text/plain; charset=US-ASCII;
@@ -245,7 +245,7 @@ eva,sans-serif'>
 
 --=_e1fc2928d02c08e0fa7af07140785b36--
 `)
-	message := utils.CRLF(`Return-Path: <mmazurov@disroot.org>
+	var messageHeader = utils.CRLF(`Return-Path: <mmazurov@disroot.org>
 Delivered-To: <foxcpp@maddy.email>
 Authentication-Results: mail.maddy.email; spf=pass reason="matched a"
  smtp.helo=layka.disroot.org smtp.mailfrom=disroot.org; dkim=pass
@@ -283,7 +283,8 @@ Content-Type: multipart/alternative;
  boundary="=_e1fc2928d02c08e0fa7af07140785b36"
 Content-Transfer-Encoding: quoted-printable
 
-`) + messageText
+`)
+	message := messageHeader + messageText
 
 	s := utils.TestServer(t)
 	s.Run()
@@ -305,28 +306,80 @@ Content-Transfer-Encoding: quoted-printable
 	_, err = cl.Select(folder.FolderINBOX, nil).Wait()
 	require.NoError(t, err)
 
-	fetchCmd := cl.Fetch(
-		imap.UIDSetNum(appendRes.UID),
-		&imap.FetchOptions{
-			Envelope: true,
-			BodyStructure: &imap.FetchItemBodyStructure{
-				Extended: true, // metadata has to exist and be specification-correct, but not necessarily make sense
-			},
-			BodySection: []*imap.FetchItemBodySection{
-				{
-					Specifier: imap.PartSpecifierNone,
-					Peek:      true,
+	t.Run("partial body", func(t *testing.T) {
+		fetchCmd := cl.Fetch(
+			imap.UIDSetNum(appendRes.UID),
+			&imap.FetchOptions{
+				BodySection: []*imap.FetchItemBodySection{
+					{
+						Specifier: imap.PartSpecifierText,
+						Peek:      true,
+						Partial: &imap.SectionPartial{
+							Offset: 1,
+							Size:   65535,
+						},
+					},
 				},
 			},
-		},
-	)
-	buffer, err := fetchCmd.Collect()
-	require.NoError(t, err)
-	require.Len(t, buffer, 1)
+		)
+		buffer, err := fetchCmd.Collect()
+		require.NoError(t, err)
 
-	if assert.Len(t, buffer[0].BodySection, 1) {
-		assert.Equal(t, message, string(buffer[0].BodySection[0].Bytes))
-	}
+		require.Len(t, buffer, 1)
+		require.Len(t, buffer[0].BodySection, 1)
+		// Partial offsets are zero-based per RFC 3501.
+		require.Equal(t, messageText[1:], string(buffer[0].BodySection[0].Bytes))
+	})
 
-	assert.NotNil(t, buffer[0].Envelope)
+	t.Run("full body", func(t *testing.T) {
+		fetchCmd := cl.Fetch(
+			imap.UIDSetNum(appendRes.UID),
+			&imap.FetchOptions{
+				Envelope: true,
+				BodyStructure: &imap.FetchItemBodyStructure{
+					Extended: true, // metadata has to exist and be specification-correct, but not necessarily make sense
+				},
+				BodySection: []*imap.FetchItemBodySection{
+					{
+						Specifier: imap.PartSpecifierNone,
+						Peek:      true,
+					},
+				},
+			},
+		)
+		buffer, err := fetchCmd.Collect()
+		require.NoError(t, err)
+		require.Len(t, buffer, 1)
+
+		if assert.Len(t, buffer[0].BodySection, 1) {
+			assert.Equal(t, message, string(buffer[0].BodySection[0].Bytes))
+		}
+
+		assert.NotNil(t, buffer[0].Envelope)
+	})
+
+	t.Run("header", func(t *testing.T) {
+		fetchCmd := cl.Fetch(
+			imap.UIDSetNum(appendRes.UID),
+			&imap.FetchOptions{
+				Envelope: true,
+				BodyStructure: &imap.FetchItemBodyStructure{
+					Extended: true, // metadata has to exist and be specification-correct, but not necessarily make sense
+				},
+				BodySection: []*imap.FetchItemBodySection{
+					{
+						Specifier: imap.PartSpecifierHeader,
+						Peek:      true,
+					},
+				},
+			},
+		)
+		buffer, err := fetchCmd.Collect()
+		require.NoError(t, err)
+		require.Len(t, buffer, 1)
+
+		if assert.Len(t, buffer[0].BodySection, 1) {
+			assert.Equal(t, messageHeader, string(buffer[0].BodySection[0].Bytes))
+		}
+	})
 }

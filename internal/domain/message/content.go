@@ -34,6 +34,8 @@ type ContentEnvelope struct {
 type ContentPartData struct {
 	// Malformed message tree stored as a single part.
 	Raw bool `json:"raw,omitempty"`
+	// Malformed message tree but root header is readable.
+	RawHeader bool `json:"raw_header,omitempty"`
 
 	// True if the part is an immediate child a multipart.
 	IsMIMEPart bool `json:"is_mime_part,omitempty"`

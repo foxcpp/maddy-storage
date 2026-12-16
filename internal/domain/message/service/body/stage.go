@@ -504,6 +504,24 @@ func (p *partStager) storeRawPart(
 	}
 	defer rc.Close()
 
+	rcBuffered := bufio.NewReader(rc)
+	// Attempt header recovery (corrupted data may be in the body, header may be fine and we may
+	// be able to extract at least envelope metadata)
+	header, err := textproto.ReadHeader(rcBuffered)
+	if err == nil {
+		contextlib.Logger(ctx).Info("header recovered for broken message, using it for metadata extraction")
+		return p.storeRawOpenPartWithHeader(ctx, accountID, msgID, header, rcBuffered)
+	}
+
+	// We need to re-open the reader since we just consumed arbitrary unknown
+	// amount of data. Original defer still applies, we also defer close for new
+	// reader.
+	rc, err = tempBuf.Open(ctx)
+	if err != nil {
+		return nil, storeerrors.InternalError{Reason: fmt.Errorf("open tempbuf: %v", err)}
+	}
+	defer rc.Close()
+
 	// The raw fallback stores a message that failed MIME tree parsing as one
 	// opaque blob. It has no part data to judge a disposition from, so it is
 	// never offered to deduplication: eligible=false keeps the generated name
@@ -537,25 +555,32 @@ func (p *partStager) storeRawPartWithHeader(
 	}
 	defer rc.Close()
 
+	return p.storeRawOpenPartWithHeader(ctx, accountID, msgID, header, rc)
+}
+
+func (p *partStager) storeRawOpenPartWithHeader(
+	ctx context.Context, accountID uuid.UUID,
+	msgID uuid.UUID, header textproto.Header, r io.Reader,
+) (part *message.NewPart, err error) {
 	var headerBytes bytes.Buffer
 	if err := textproto.WriteHeader(&headerBytes, header); err != nil {
 		return nil, storeerrors.InternalError{Reason: fmt.Errorf("write header: %v", err)}
 	}
 
-	content := &message.ContentPartData{Raw: true}
+	content := &message.ContentPartData{Raw: true, RawHeader: true}
 	// If we have header data available, we can try best-effort metadata extraction.
 	p.fillEnvelopeFromHeader(ctx, header, content)
 	p.fillPartDataFromHeader(ctx, header, content, false)
 
-	blob, err := p.storePartBlob(ctx, accountID, msgID, msgID, io.MultiReader(&headerBytes, rc), true, false)
+	blob, err := p.storePartBlob(ctx, accountID, msgID, msgID, io.MultiReader(bytes.NewReader(headerBytes.Bytes()), r), true, false)
 	if err != nil {
 		return nil, storeerrors.InternalError{Reason: fmt.Errorf("store raw part: %v", err)}
 	}
 
 	content.HeaderLines = int64(bytes.Count(headerBytes.Bytes(), []byte("\r\n")))
 	content.HeaderSize = uint32(headerBytes.Len())
-	content.ContentSize = uint32(blob.Size) - uint32(headerBytes.Len())
-	content.ContentLines = int64(blob.Lines)
+	content.ContentSize = uint32(blob.Size) - content.HeaderSize
+	content.ContentLines = int64(blob.Lines) - content.HeaderLines
 
 	return &message.NewPart{
 		ID:          msgID,
