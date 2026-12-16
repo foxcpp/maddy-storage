@@ -12,6 +12,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/emersion/go-message/textproto"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob/dedup"
 	storememory "github.com/foxcpp/maddy-storage/internal/domain/blob/store/memory"
@@ -616,6 +617,60 @@ func TestStagerRawFallbackStoresWholeMessage(t *testing.T) {
 	}
 }
 
+func TestStagerRawFallbackWithHeaderStoresWholeMessage(t *testing.T) {
+	cases := []struct {
+		name string
+		hdr  textproto.Header
+		raw  string
+	}{
+		{
+			name: "multipart without boundaries",
+			hdr: textproto.HeaderFromMap(map[string][]string{
+				"Content-Type": {"multipart/mixed"},
+			}),
+			raw: "garbage without boundaries\r\n\r\nbody",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stager, blobs, temp := newTestStager(t, Config{}, compress.Config{}, nil)
+
+			prepared, err := stager.PrepareMessageBodyBuffered(context.Background(), uuid.NewV7(), time.Time{}, nil,
+				tc.hdr, memoryBuffer{buf: *bytes.NewBufferString(tc.raw), len: len(tc.raw)})
+			require.NoError(t, err, "a malformed message must still be storable")
+			t.Cleanup(func() { _ = prepared.Close() })
+
+			require.Len(t, prepared.Message.Parts, 1, "the fallback stores one opaque part")
+			part := prepared.Message.Parts[0]
+			require.Equal(t, message.Path{1}, part.Path)
+			require.Equal(t, prepared.Message.ID, part.ID,
+				"the sole part is identified by the message ID")
+			require.Zero(t, part.Order)
+			require.False(t, part.Content.IsMIMEPart,
+				"the fallback part is a root part, not a MIME child")
+			require.Equal(t, []byte(tc.raw), part.InlineBlob,
+				"the stored octets must be byte-identical to the input")
+			require.Equal(t, uint32(len(tc.raw)), part.Content.ContentSize,
+				"the whole input counts as content, not as a header")
+			require.Zero(t, part.Content.HeaderSize)
+			require.Empty(t, part.ExternalID, "a body below the inline limit stays inline")
+			require.Equal(t, compress.Info{}, part.Compression)
+			require.False(t, part.Deduped)
+			require.False(t, part.Created, "an inline part publishes no blob")
+
+			require.Empty(t, storeNames(blobs), "the fallback must not touch the blob store")
+			require.Empty(t, storeNames(temp))
+
+			// The result must be committable: the same validation a successful
+			// staging result goes through.
+			msg, err := message.New(prepared.Message, nil)
+			require.NoError(t, err)
+			require.Equal(t, uint32(len(tc.raw)), msg.TotalSize)
+		})
+	}
+}
+
 // TestStagerRawFallbackPreservesMetadata pins that the fallback does not lose
 // the caller-supplied internal date and flags, which the parsed path records.
 func TestStagerRawFallbackPreservesMetadata(t *testing.T) {
@@ -774,6 +829,21 @@ func TestStagerRawFallbackErrorPaths(t *testing.T) {
 		require.Error(t, err, "a malformed message must be rejected when the fallback is off")
 		require.Nil(t, prepared)
 		require.Contains(t, err.Error(), "read header", "the parse error must not be disguised")
+		require.Empty(t, storeNames(blobs))
+		require.Empty(t, storeNames(temp))
+	})
+
+	t.Run("raw store disabled reports the parse error (body only buffer)", func(t *testing.T) {
+		stager, blobs, temp := newTestStager(t, Config{DisableRawStore: true}, compress.Config{}, nil)
+
+		hdr := textproto.Header{}
+		hdr.Add("Content-Type", "multipart/mixed")
+
+		prepared, err := stager.PrepareMessageBodyBuffered(context.Background(), uuid.NewV7(), time.Time{}, nil,
+			hdr, memoryBuffer{buf: *bytes.NewBufferString(malformed), len: len(malformed)})
+		require.Error(t, err, "a malformed message must be rejected when the fallback is off")
+		require.Nil(t, prepared)
+		require.Contains(t, err.Error(), "missing boundary param", "the parse error must not be disguised")
 		require.Empty(t, storeNames(blobs))
 		require.Empty(t, storeNames(temp))
 	})

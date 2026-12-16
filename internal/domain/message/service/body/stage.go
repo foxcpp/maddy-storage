@@ -230,21 +230,24 @@ func (s *Stager) PrepareMessageBuffered(
 	if err != nil {
 		originalErr := errors.Join(fmt.Errorf("PrepareMessage: %w", err), stager.discard())
 
+		// r is in indeterminate state, need to reopen.
+		r.Close()
+
 		if s.cfg.DisableRawStore {
 			return nil, originalErr
 		}
 
-		log.Error("failed to store parts, trying as raw", zap.Error(originalErr))
-
-		// r is in indeterminate state, need to reopen.
-		r.Close()
-		r, err := buffer.Open(ctx)
-		if err != nil {
-			return nil, storeerrors.InternalError{Reason: err}
+		if discardErr := stager.discard(); discardErr != nil {
+			return nil, errors.Join(err, discardErr)
 		}
-		defer r.Close()
 
-		return s.rawMessage(ctx, accountID, date, flags, int64(buffer.Len()), r)
+		stager = &partStager{Stager: s}
+		log.Error("failed to store as message tree, will try storing as raw", zap.Error(err))
+		part, err := stager.storeRawPart(ctx, accountID, msgID, buffer)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("store raw part: %w", err), stager.discard())
+		}
+		parts = []message.NewPart{*part}
 	}
 
 	contextlib.Logger(ctx).Info("stored message parts",
@@ -285,7 +288,26 @@ func (s *Stager) PrepareMessageBodyBuffered(
 	stager := &partStager{Stager: s}
 	parts, err := stager.storePartsWithParsedHeader(ctx, accountID, msgID, header, bufio.NewReader(r))
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("PrepareMessage: %w", err), stager.discard())
+		originalErr := errors.Join(fmt.Errorf("PrepareMessage: %w", err), stager.discard())
+
+		// r is in indeterminate state, need to reopen.
+		r.Close()
+
+		if s.cfg.DisableRawStore {
+			return nil, originalErr
+		}
+
+		if discardErr := stager.discard(); discardErr != nil {
+			return nil, errors.Join(err, discardErr)
+		}
+
+		stager = &partStager{Stager: s}
+		log.Error("failed to store as message tree, will try storing as raw", zap.Error(err))
+		part, err := stager.storeRawPart(ctx, accountID, msgID, buffer)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("store raw part: %w", err), stager.discard())
+		}
+		parts = []message.NewPart{*part}
 	}
 
 	contextlib.Logger(ctx).Info("stored message parts",
@@ -488,6 +510,38 @@ func (p *partStager) storeRawPart(
 	// existed. A failed write is cleaned up by the service itself, which owns the
 	// writer.
 	blob, err := p.storePartBlob(ctx, accountID, msgID, msgID, rc, false, false)
+	if err != nil {
+		return nil, storeerrors.InternalError{Reason: fmt.Errorf("store raw part: %v", err)}
+	}
+
+	return &message.NewPart{
+		ID:          msgID,
+		Path:        message.Path{1},
+		Content:     &message.ContentPartData{ContentSize: uint32(blob.Size)},
+		InlineBlob:  blob.Inline,
+		ExternalID:  blob.ExternalID,
+		Compression: blob.Info,
+		Deduped:     blob.Deduped,
+		Created:     blob.Created,
+	}, nil
+}
+
+func (p *partStager) storeRawPartWithHeader(
+	ctx context.Context, accountID uuid.UUID,
+	msgID uuid.UUID, header textproto.Header, tempBuf Buffer,
+) (part *message.NewPart, err error) {
+	rc, err := tempBuf.Open(ctx)
+	if err != nil {
+		return nil, storeerrors.InternalError{Reason: fmt.Errorf("open tempbuf: %v", err)}
+	}
+	defer rc.Close()
+
+	var headerBytes bytes.Buffer
+	if err := textproto.WriteHeader(&headerBytes, header); err != nil {
+		return nil, storeerrors.InternalError{Reason: fmt.Errorf("write header: %v", err)}
+	}
+
+	blob, err := p.storePartBlob(ctx, accountID, msgID, msgID, io.MultiReader(&headerBytes, rc), false, false)
 	if err != nil {
 		return nil, storeerrors.InternalError{Reason: fmt.Errorf("store raw part: %v", err)}
 	}

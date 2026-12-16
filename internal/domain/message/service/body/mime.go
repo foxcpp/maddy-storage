@@ -196,7 +196,7 @@ func (p *partStager) storeMultipart(
 
 	boundary, ok := partData.Params["boundary"]
 	if !ok {
-		return nil, MessageFormatError{Reason: fmt.Errorf("missing boundary param in content-type of nested rfc822 multipart")}
+		return nil, MessageFormatError{Reason: fmt.Errorf("missing boundary param in content-type of multipart")}
 	}
 
 	if err := iter.EnterMultipart(boundary); err != nil {
