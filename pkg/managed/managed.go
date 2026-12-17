@@ -294,13 +294,29 @@ func (m Container) DeleteFolder(ctx context.Context, accountName, path string) e
 	return nil
 }
 
-func (m Container) ListMessages(ctx context.Context, accountName, folderPath string, limit, offset int) ([]MessageDTO, error) {
+type MessageFilter struct {
+	HasFlag   string
+	HasNoFlag string
+}
+
+func (m Container) ListMessages(ctx context.Context, accountName, folderPath string, filter *MessageFilter, limit, offset int) ([]MessageDTO, error) {
 	acct, fold, err := m.resolveAccountFolder(ctx, accountName, folderPath)
 	if err != nil {
 		return nil, err
 	}
 
-	found, err := m.message.Search(ctx, acct.ID, fold.ID, nil, searcher.Opts{
+	var cond *searcher.Cond
+	if filter != nil {
+		cond = &searcher.Cond{}
+		if filter.HasFlag != "" {
+			cond.Flag = []string{filter.HasFlag}
+		}
+		if filter.HasNoFlag != "" {
+			cond.NoFlag = []string{filter.HasNoFlag}
+		}
+	}
+
+	found, err := m.message.Search(ctx, acct.ID, fold.ID, cond, searcher.Opts{
 		ReturnAll: true,
 		Sort: []searcher.SortKey{{
 			Field:   searcher.SortReceivedAt,
