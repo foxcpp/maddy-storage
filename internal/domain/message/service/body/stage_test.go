@@ -8,6 +8,8 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -40,7 +42,9 @@ func newTestStager(t *testing.T, cfg Config, codecCfg compress.Config, releaser 
 // recordingReleaser records every release it is asked to perform, so a test can
 // assert that no tombstone was registered without a database.
 type recordingReleaser struct {
-	released []string
+	released         []string
+	possibleOrphans  []string
+	onPossibleOrphan func(ctx context.Context, id string) error
 }
 
 func (r *recordingReleaser) Release(ctx context.Context, externalID string, deduped, created bool) error {
@@ -50,6 +54,14 @@ func (r *recordingReleaser) Release(ctx context.Context, externalID string, dedu
 
 func (r *recordingReleaser) ReleasePart(ctx context.Context, part *message.NewPart) error {
 	r.released = append(r.released, part.ExternalID)
+	return nil
+}
+
+func (r *recordingReleaser) RegisterPossibleOrphan(ctx context.Context, id string) error {
+	r.possibleOrphans = append(r.possibleOrphans, id)
+	if r.onPossibleOrphan != nil {
+		return r.onPossibleOrphan(ctx, id)
+	}
 	return nil
 }
 
@@ -907,6 +919,235 @@ func TestStagerRawFallbackErrorPaths(t *testing.T) {
 		require.Empty(t, storeNames(blobs))
 		require.Empty(t, storeNames(temp))
 		require.Empty(t, releaser.released)
+	})
+}
+
+// unknownOutcomeStore delegates to an inner store but reports an unconfirmed
+// publication after committing the failAt-th successful Close.
+type unknownOutcomeStore struct {
+	*storememory.Store
+
+	failAt     int32
+	closeCount atomic.Int32
+	onUnknown  func()
+
+	mu      sync.Mutex
+	deleted []string
+}
+
+func (s *unknownOutcomeStore) Create(ctx context.Context, path string) (blob.Writer, error) {
+	w, err := s.Store.Create(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return &unknownOutcomeWriter{Writer: w, store: s}, nil
+}
+
+func (s *unknownOutcomeStore) Delete(ctx context.Context, path string) error {
+	s.mu.Lock()
+	s.deleted = append(s.deleted, path)
+	s.mu.Unlock()
+	return s.Store.Delete(ctx, path)
+}
+
+func (s *unknownOutcomeStore) deletedNames() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.deleted...)
+}
+
+type unknownOutcomeWriter struct {
+	blob.Writer
+	store *unknownOutcomeStore
+}
+
+func (w *unknownOutcomeWriter) Close() error {
+	if err := w.Writer.Close(); err != nil {
+		return err
+	}
+	if w.store.failAt != 0 && w.store.closeCount.Add(1) == w.store.failAt {
+		if w.store.onUnknown != nil {
+			w.store.onUnknown()
+		}
+		return fmt.Errorf("simulated unconfirmed publication: %w", blob.ErrPublicationUnknown)
+	}
+	return nil
+}
+
+// lockStateLocker tracks which names are currently locked.
+type lockStateLocker struct {
+	inner *lockmemory.Locker
+	mu    sync.Mutex
+	held  map[string]bool
+}
+
+func newLockStateLocker() *lockStateLocker {
+	return &lockStateLocker{inner: lockmemory.New(), held: make(map[string]bool)}
+}
+
+func (l *lockStateLocker) Lock(ctx context.Context, name string) (func() error, error) {
+	release, err := l.inner.Lock(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	l.held[name] = true
+	l.mu.Unlock()
+	return func() error {
+		l.mu.Lock()
+		l.held[name] = false
+		l.mu.Unlock()
+		return release()
+	}, nil
+}
+
+func (l *lockStateLocker) isHeld(name string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.held[name]
+}
+
+// TestPrepareMessageUnknownPublication covers registration and cleanup when a
+// hash-key publication commits but its outcome is unconfirmed.
+func TestPrepareMessageUnknownPublication(t *testing.T) {
+	t.Run("hash key registration and adoption", func(t *testing.T) {
+		blobs := &unknownOutcomeStore{Store: storememory.New(), failAt: 1}
+		temp := storememory.New()
+		cfg := dedup.DefaultConfig(true)
+		svc, err := dedup.New(cfg, blobs, temp)
+		require.NoError(t, err)
+		locks := newLockStateLocker()
+		releaser := &recordingReleaser{}
+		releaser.onPossibleOrphan = func(ctx context.Context, id string) error {
+			require.NoError(t, ctx.Err(), "registration must not inherit request cancellation")
+			_, bounded := ctx.Deadline()
+			require.True(t, bounded, "registration must use a bounded cleanup context")
+			require.True(t, locks.isHeld(id), "registration must happen while the lock is held")
+			return nil
+		}
+		stager := NewStager(Config{Deduplicate: cfg}, blobs, temp, locks, mustCodec(t), svc, releaser)
+		ctx := context.Background()
+		raw := multipartRawWithAttachment(strings.Repeat("u", 20000))
+
+		prepared, err := stager.PrepareMessage(ctx, uuid.NewV7(), time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+		require.Nil(t, prepared, "failed preparation must yield no message with durable part references")
+		require.ErrorIs(t, err, blob.ErrPublicationUnknown)
+
+		ids := dedupNames(blobs.Store)
+		require.Len(t, ids, 1)
+		require.Equal(t, []string{ids[0]}, releaser.possibleOrphans)
+		require.Empty(t, releaser.released, "an ambiguous publication must not be released as created")
+		require.False(t, locks.isHeld(ids[0]), "failed finalization must release the blob lock")
+		require.Empty(t, blobs.deletedNames(), "the ambiguous destination must not be deleted")
+		require.Zero(t, temp.Len(), "the staging source must be discarded")
+
+		committed := readStoreBlob(t, blobs.Store, ids[0])
+
+		prepared, err = stager.PrepareMessage(ctx, uuid.NewV7(), time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+		require.NoError(t, err, "retrying the same content must adopt the committed object")
+		t.Cleanup(func() { _ = prepared.Close() })
+		part := partAtPath(t, prepared.Message, message.Path{2})
+		require.Equal(t, ids[0], part.ExternalID)
+		require.True(t, part.Deduped)
+		require.False(t, part.Created, "the retry must adopt rather than overwrite")
+		require.Equal(t, int32(1), blobs.closeCount.Load(), "adoption must not publish another object")
+		require.Equal(t, committed, readStoreBlob(t, blobs.Store, ids[0]))
+	})
+
+	t.Run("non-deduplicated unknown write stays a failure", func(t *testing.T) {
+		blobs := &unknownOutcomeStore{Store: storememory.New(), failAt: 1}
+		temp := storememory.New()
+		svc, err := dedup.New(dedup.Config{}, blobs, temp)
+		require.NoError(t, err)
+		releaser := &recordingReleaser{}
+		stager := NewStager(Config{}, blobs, temp, newLockStateLocker(), mustCodec(t), svc, releaser)
+		raw := multipartRawWithAttachment(strings.Repeat("n", 20000))
+
+		prepared, err := stager.PrepareMessage(context.Background(), uuid.NewV7(), time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+		require.Nil(t, prepared)
+		require.ErrorIs(t, err, blob.ErrPublicationUnknown)
+		require.Empty(t, releaser.possibleOrphans, "a generated name is not a hash-key orphan")
+		require.Empty(t, releaser.released)
+		require.Empty(t, blobs.deletedNames(), "the ambiguous destination must not be deleted")
+		require.Empty(t, dedupNames(blobs.Store))
+		require.Len(t, storeNames(blobs.Store), 1, "the committed generated-name object remains on the store")
+	})
+
+	t.Run("eligible below min size keeps generated name and registers no orphan", func(t *testing.T) {
+		blobs := &unknownOutcomeStore{Store: storememory.New(), failAt: 1}
+		temp := storememory.New()
+		cfg := dedup.DefaultConfig(true)
+		svc, err := dedup.New(cfg, blobs, temp)
+		require.NoError(t, err)
+		releaser := &recordingReleaser{}
+		stager := NewStager(Config{Deduplicate: cfg}, blobs, temp, newLockStateLocker(), mustCodec(t), svc, releaser)
+		// Above the 8 KiB inline limit, below dedup.DefaultMinSize (16 KiB):
+		// the part is eligible for dedup but published under a generated name.
+		raw := multipartRawWithAttachment(strings.Repeat("m", 9000))
+
+		prepared, err := stager.PrepareMessage(context.Background(), uuid.NewV7(), time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+		require.Nil(t, prepared)
+		require.ErrorIs(t, err, blob.ErrPublicationUnknown)
+		require.Empty(t, dedupNames(blobs.Store), "a below-MinSize part must not use the dedup prefix")
+		require.Empty(t, releaser.possibleOrphans, "a generated name is not a hash-key orphan")
+		require.Empty(t, releaser.released)
+		require.Empty(t, blobs.deletedNames(), "the ambiguous destination must not be deleted")
+		require.Len(t, storeNames(blobs.Store), 1, "the committed generated-name object remains on the store")
+		require.Empty(t, storeNames(temp), "the staging source must be discarded")
+	})
+
+	t.Run("registration failure joins errors and keeps prior cleanup", func(t *testing.T) {
+		blobs := &unknownOutcomeStore{Store: storememory.New(), failAt: 2}
+		temp := storememory.New()
+		cfg := dedup.DefaultConfig(true)
+		svc, err := dedup.New(cfg, blobs, temp)
+		require.NoError(t, err)
+		locks := newLockStateLocker()
+		releaser := &recordingReleaser{}
+		regErr := errors.New("orphan registration failed")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		blobs.onUnknown = cancel
+		releaser.onPossibleOrphan = func(regCtx context.Context, id string) error {
+			require.NoError(t, regCtx.Err(), "registration must survive request cancellation")
+			_, bounded := regCtx.Deadline()
+			require.True(t, bounded, "registration must use a bounded cleanup context")
+			require.True(t, locks.isHeld(id), "registration must happen before unlock")
+			return regErr
+		}
+		stager := NewStager(Config{Deduplicate: cfg}, blobs, temp, locks, mustCodec(t), svc, releaser)
+		bodyA := strings.Repeat("p", 20000)
+		bodyB := strings.Repeat("q", 20000)
+		raw := multipartAttachments(bodyA, bodyB)
+
+		prepared, err := stager.PrepareMessage(ctx, uuid.NewV7(), time.Now(), nil, int64(len(raw)), strings.NewReader(raw))
+		require.Nil(t, prepared)
+		require.ErrorIs(t, err, blob.ErrPublicationUnknown, "the publication error must remain identifiable")
+		require.ErrorIs(t, err, regErr, "a registration failure must be joined with the publication error")
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+		require.Len(t, releaser.possibleOrphans, 1)
+		require.Len(t, releaser.released, 1, "the prior successful publication must still be released")
+		require.Contains(t, releaser.possibleOrphans[0], dedup.NamePrefix)
+		require.Contains(t, releaser.released[0], dedup.NamePrefix)
+		require.NotEqual(t, releaser.possibleOrphans[0], releaser.released[0])
+		require.Empty(t, blobs.deletedNames(), "neither published key may be deleted")
+		require.Len(t, storeNames(blobs.Store), 2, "both published objects remain intact")
+		require.False(t, locks.isHeld(releaser.possibleOrphans[0]),
+			"failed finalization must release the lock of the failed publication")
+		require.False(t, locks.isHeld(releaser.released[0]),
+			"failed finalization must release the lock of the prior publication")
+		require.Empty(t, storeNames(temp), "staging sources must be discarded")
+
+		published := dedupNames(blobs.Store)
+		for _, body := range []string{bodyA, bodyB} {
+			found := false
+			for _, name := range published {
+				if strings.Contains(readStoreBlob(t, blobs.Store, name), body) {
+					found = true
+				}
+			}
+			require.True(t, found, "published key content must remain intact")
+		}
 	})
 }
 

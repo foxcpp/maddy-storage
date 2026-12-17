@@ -15,9 +15,20 @@ var ErrNotFound = errors.New("no such object")
 // name with an error satisfying errors.Is(err, ErrExists).
 var ErrExists = errors.New("object already exists")
 
+// ErrPublicationUnknown reports that a store could not determine whether an
+// object became visible. The object may already be committed and this writer
+// may own it; callers must not infer that the name is free or delete it on
+// this error alone.
+var ErrPublicationUnknown = errors.New("publication outcome unknown")
+
 // Writer is an object under construction. Nothing is reachable under the
 // requested name until Close succeeds, so a failed or abandoned write never
 // becomes visible to a reader and never displaces an object already there.
+//
+// Close may fail with an error satisfying errors.Is(err, ErrPublicationUnknown).
+// The backend may already have made the complete object visible, so the name
+// must not be treated as free and must not be deleted based on this outcome.
+// Repeated Close and Abort calls are no-ops; Abort after Close removes nothing.
 type Writer interface {
 	io.WriteCloser
 
@@ -48,7 +59,8 @@ type Store interface {
 	// returned Writer is open: it becomes readable only when Close succeeds.
 	// Create reports an error satisfying errors.Is(err, ErrExists) when path is
 	// already taken, and never replaces an object that was published
-	// concurrently.
+	// concurrently. Close may report ErrPublicationUnknown when the outcome
+	// cannot be confirmed; see Writer.
 	Create(ctx context.Context, path string) (Writer, error)
 	Open(ctx context.Context, path string) (io.ReadCloser, error)
 	Delete(ctx context.Context, path string) error

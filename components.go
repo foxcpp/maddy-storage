@@ -7,6 +7,7 @@ import (
 	accountusecase "github.com/foxcpp/maddy-storage/internal/domain/account/usecase"
 	"github.com/foxcpp/maddy-storage/internal/domain/blob"
 	storefs "github.com/foxcpp/maddy-storage/internal/domain/blob/store/fs"
+	stores3 "github.com/foxcpp/maddy-storage/internal/domain/blob/store/s3"
 	"github.com/foxcpp/maddy-storage/internal/domain/locker"
 	"github.com/foxcpp/maddy-storage/internal/domain/locker/flock"
 	"github.com/foxcpp/maddy-storage/internal/domain/message/searcher"
@@ -57,9 +58,49 @@ type Searcher = searcher.Searcher
 type BlobStore = blob.Store
 
 var ErrBlobNotFound = blob.ErrNotFound
+var ErrBlobExists = blob.ErrExists
+var ErrBlobPublicationUnknown = blob.ErrPublicationUnknown
 
 func NewFSStore(path string) (blob.Store, error) {
 	return storefs.New(path)
+}
+
+// S3 credential provider names accepted by S3StoreConfig.CredsType.
+const (
+	S3CredsAccessKey = stores3.CredsTypeAccessKey
+	S3CredsFileMinio = stores3.CredsTypeFileMinio
+	S3CredsFileAWS   = stores3.CredsTypeFileAWS
+	S3CredsIAM       = stores3.CredsTypeIAM
+)
+
+// S3StoreConfig configures the opt-in S3 blob store. The bucket must be
+// provisioned externally; NewS3Store never creates it.
+type S3StoreConfig struct {
+	Endpoint  string
+	Secure    bool
+	Region    string
+	Bucket    string
+	Prefix    string
+	AccessKey string
+	SecretKey string
+	// CredsType selects the credential provider: S3CredsAccessKey (default when
+	// empty), S3CredsFileMinio, S3CredsFileAWS or S3CredsIAM.
+	CredsType string
+}
+
+// NewS3Store constructs a blob store backed by S3-compatible storage. It does
+// not contact the endpoint; objects are published only with conditional writes.
+func NewS3Store(cfg S3StoreConfig) (BlobStore, error) {
+	return stores3.New(stores3.Config{
+		Endpoint:  cfg.Endpoint,
+		Secure:    cfg.Secure,
+		Region:    cfg.Region,
+		Bucket:    cfg.Bucket,
+		Prefix:    cfg.Prefix,
+		AccessKey: cfg.AccessKey,
+		SecretKey: cfg.SecretKey,
+		CredsType: cfg.CredsType,
+	})
 }
 
 type Locker = locker.Locker

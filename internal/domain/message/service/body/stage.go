@@ -41,11 +41,17 @@ func (e MessageFormatError) Unwrap() error {
 	return e.Reason
 }
 
-// Releaser disposes of a blob that a failed write no longer needs.
+// Releaser disposes of a blob that a failed write no longer needs and records
+// possible orphans left by unconfirmed publications.
 type Releaser interface {
 	Release(ctx context.Context, externalID string, deduped, created bool) error
 	ReleasePart(ctx context.Context, part *message.NewPart) error
+	RegisterPossibleOrphan(ctx context.Context, id string) error
 }
+
+// possibleOrphanTimeout bounds possible-orphan registration during failed
+// staging cleanup, independent of request cancellation.
+const possibleOrphanTimeout = 5 * time.Second
 
 // Stager writes message parts and buffers into a blob store.
 type Stager struct {
@@ -164,6 +170,14 @@ func (p *partStager) finalize(ctx context.Context, msg *message.NewMsg) (_ *Prep
 	for _, pending := range p.pending {
 		created, publishErr := pending.stage.Publish(ctx)
 		if publishErr != nil {
+			if errors.Is(publishErr, blob.ErrPublicationUnknown) && pending.stage.IsDeduplicated() {
+				regCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), possibleOrphanTimeout)
+				regErr := p.releaser.RegisterPossibleOrphan(regCtx, pending.stage.ID())
+				cancel()
+				if regErr != nil {
+					publishErr = errors.Join(publishErr, fmt.Errorf("register possible orphan %s: %w", pending.stage.ID(), regErr))
+				}
+			}
 			return nil, fmt.Errorf("publish blob %s: %w", pending.stage.ID(), publishErr)
 		}
 		part := parts[pending.partID]

@@ -67,6 +67,19 @@ func (g *BlobGC) ReleasePart(ctx context.Context, part *message.NewPart) error {
 	return g.Release(ctx, part.ExternalID, part.Deduped, part.Created)
 }
 
+// RegisterPossibleOrphan records id as a possible unreferenced hash-key blob
+// after an unconfirmed publication. An existing counter row is left untouched,
+// so concurrent adoption wins and a referenced blob stays referenced.
+func (g *BlobGC) RegisterPossibleOrphan(ctx context.Context, id string) error {
+	if id == "" {
+		return nil
+	}
+	if err := g.repos.Message().RegisterOrphanBlob(ctx, id); err != nil {
+		return fmt.Errorf("register orphan blob %s: %w", id, err)
+	}
+	return nil
+}
+
 // reclaimBatchSize bounds one sweep so it cannot hold the write lock for long.
 const reclaimBatchSize = 1000
 
