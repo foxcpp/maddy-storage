@@ -194,21 +194,30 @@ func partAtPath(t *testing.T, msg *message.NewMsg, path message.Path) *message.N
 //
 // A zero-length stored body is not reachable through the MIME tree storer: even
 // a part with no fields stores its "\r\n" header terminator, and the root part
-// of a header-only message stores its header. The raw fallback is the only
-// caller that can hand storePartBlob an empty reader (a zero-byte message whose
-// header read fails), so the guard is asserted there and through encodeInline.
+// of a header-only message stores its header. The tree storer accepts a
+// zero-byte message outright, so production never hands storeRawPart an empty
+// reader; the fallback still handles one by recovering the empty header block
+// and storing its "\r\n" terminator, exactly like the tree storer. The guards
+// are therefore asserted directly.
 func TestStagerSkipsEmptyBody(t *testing.T) {
 	stager, blobs, _ := newTestStager(t, Config{}, compress.Config{Algorithm: compress.AlgorithmZstd}, nil)
 	ctx := context.Background()
 	acctID := uuid.NewV7()
 
-	// The raw fallback with an empty body must not hand anything to the codec.
+	// Header recovery accepts an empty buffer: the fallback stores the "\r\n"
+	// header terminator as the part's header block, exactly like the tree
+	// storer stores a part with no fields. The terminator goes through the
+	// codec like any other stored body.
 	partStager := &partStager{Stager: stager}
 	part, err := partStager.storeRawPart(ctx, acctID, uuid.NewV7(), memoryBuffer{})
 	require.NoError(t, err)
-	require.Equal(t, compress.Info{}, part.Compression, "an empty body must record no algorithm")
-	require.NotNil(t, part.InlineBlob, "an empty body is stored as a non-nil empty slice")
-	require.Empty(t, part.InlineBlob)
+	require.True(t, part.Content.Raw, "the fallback part is a raw blob")
+	require.True(t, part.Content.RawHeader, "the empty header block was recovered")
+	require.Equal(t, uint32(2), part.Content.HeaderSize, "the header block is the CRLF terminator")
+	require.Zero(t, part.Content.ContentSize, "a zero-byte message has no body")
+	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Compression,
+		"the recovered header terminator is compressed like any other part")
+	require.NotEmpty(t, part.InlineBlob, "the terminator is stored as a non-empty blob")
 
 	// encodeInline's contract directly: an empty input is never compressed, and
 	// a non-empty one is, so the guard is a real branch.
@@ -233,6 +242,15 @@ func TestStagerSkipsEmptyBody(t *testing.T) {
 		"a stored body must record the codec that encoded it")
 	require.NotEmpty(t, inlineBlob.Inline)
 	require.NotEqual(t, content, inlineBlob.Inline, "the stored bytes must differ from the input")
+
+	// storePartBlob's early io.EOF return, asserted directly: an empty reader
+	// must yield a non-nil empty inline blob and no algorithm.
+	emptyInline, err := partStager.storePartBlob(ctx, acctID, uuid.NewV7(), uuid.NewV7(),
+		bytes.NewReader(nil), false, false)
+	require.NoError(t, err)
+	require.Equal(t, compress.Info{}, emptyInline.Info, "an empty body must record no algorithm")
+	require.NotNil(t, emptyInline.Inline, "an empty body is stored as a non-nil empty slice")
+	require.Empty(t, emptyInline.Inline)
 
 	// storeExternalBlob is unreachable from production with an empty reader:
 	// storePartBlob intercepts io.EOF and short reads and keeps those bodies
@@ -538,7 +556,9 @@ func TestStagerRejectsUnparseableNestedMultipart(t *testing.T) {
 
 				prepared := prepareMalformed(t, stager, uuid.NewV7(), time.Time{}, nil, raw)
 				require.Len(t, prepared.Message.Parts, 1, "the raw fallback stores one opaque part")
-				part := partAtPath(t, prepared.Message, message.Path{1})
+				part := partAtPath(t, prepared.Message, message.EmptyPath())
+				require.True(t, part.Content.RawHeader,
+					"the intact root header was recovered for metadata")
 				require.Equal(t, raw, string(part.InlineBlob))
 			})
 		})
@@ -562,11 +582,15 @@ func prepareMalformed(
 
 // TestStagerRawFallbackStoresWholeMessage pins the fallback contract: a message
 // that cannot be walked as a MIME tree is stored as exactly one opaque part
-// carrying the whole input, with no metadata invented and nothing published.
+// carrying the whole input, and nothing is published. A header block that still
+// parses is recovered for metadata; garbage headers are stored as-is.
 func TestStagerRawFallbackStoresWholeMessage(t *testing.T) {
 	cases := []struct {
 		name string
 		raw  string
+		// headerSize is the size of the header block recovered for metadata,
+		// zero when no header could be recovered.
+		headerSize uint32
 	}{
 		{
 			name: "header line without colon",
@@ -577,8 +601,9 @@ func TestStagerRawFallbackStoresWholeMessage(t *testing.T) {
 			raw:  "\x00\x01\x02 binary garbage",
 		},
 		{
-			name: "multipart without boundary parameter",
-			raw:  "From: a@example.com\r\nContent-Type: multipart/mixed\r\n\r\nbody",
+			name:       "multipart without boundary parameter",
+			raw:        "From: a@example.com\r\nContent-Type: multipart/mixed\r\n\r\nbody",
+			headerSize: uint32(len("From: a@example.com\r\nContent-Type: multipart/mixed\r\n\r\n")),
 		},
 	}
 
@@ -589,17 +614,20 @@ func TestStagerRawFallbackStoresWholeMessage(t *testing.T) {
 
 			require.Len(t, prepared.Message.Parts, 1, "the fallback stores one opaque part")
 			part := prepared.Message.Parts[0]
-			require.Equal(t, message.Path{1}, part.Path)
+			require.Equal(t, message.EmptyPath(), part.Path)
 			require.Equal(t, prepared.Message.ID, part.ID,
 				"the sole part is identified by the message ID")
 			require.Zero(t, part.Order)
 			require.False(t, part.Content.IsMIMEPart,
 				"the fallback part is a root part, not a MIME child")
+			require.True(t, part.Content.Raw, "the fallback part is a raw blob")
+			require.Equal(t, tc.headerSize > 0, part.Content.RawHeader,
+				"a parseable header block is recovered for metadata")
 			require.Equal(t, []byte(tc.raw), part.InlineBlob,
 				"the stored octets must be byte-identical to the input")
-			require.Equal(t, uint32(len(tc.raw)), part.Content.ContentSize,
-				"the whole input counts as content, not as a header")
-			require.Zero(t, part.Content.HeaderSize)
+			require.Equal(t, tc.headerSize, part.Content.HeaderSize)
+			require.Equal(t, uint32(len(tc.raw))-tc.headerSize, part.Content.ContentSize,
+				"everything but the recovered header block counts as content")
 			require.Empty(t, part.ExternalID, "a body below the inline limit stays inline")
 			require.Equal(t, compress.Info{}, part.Compression)
 			require.False(t, part.Deduped)
@@ -643,17 +671,23 @@ func TestStagerRawFallbackWithHeaderStoresWholeMessage(t *testing.T) {
 
 			require.Len(t, prepared.Message.Parts, 1, "the fallback stores one opaque part")
 			part := prepared.Message.Parts[0]
-			require.Equal(t, message.Path{1}, part.Path)
+			require.Equal(t, message.EmptyPath(), part.Path)
 			require.Equal(t, prepared.Message.ID, part.ID,
 				"the sole part is identified by the message ID")
 			require.Zero(t, part.Order)
 			require.False(t, part.Content.IsMIMEPart,
 				"the fallback part is a root part, not a MIME child")
-			require.Equal(t, []byte(tc.raw), part.InlineBlob,
-				"the stored octets must be byte-identical to the input")
+			require.True(t, part.Content.Raw, "the fallback part is a raw blob")
+			require.True(t, part.Content.RawHeader,
+				"the caller-parsed header is recovered for metadata")
+			// The fallback writes the caller's header block in front of the
+			// buffered body, so the blob holds the synthesized header plus raw.
+			const headerBlock = "Content-Type: multipart/mixed\r\n\r\n"
+			require.Equal(t, []byte(headerBlock+tc.raw), part.InlineBlob,
+				"the stored octets are the caller header followed by the input")
+			require.Equal(t, uint32(len(headerBlock)), part.Content.HeaderSize)
 			require.Equal(t, uint32(len(tc.raw)), part.Content.ContentSize,
-				"the whole input counts as content, not as a header")
-			require.Zero(t, part.Content.HeaderSize)
+				"the buffered body counts as content")
 			require.Empty(t, part.ExternalID, "a body below the inline limit stays inline")
 			require.Equal(t, compress.Info{}, part.Compression)
 			require.False(t, part.Deduped)
@@ -666,7 +700,8 @@ func TestStagerRawFallbackWithHeaderStoresWholeMessage(t *testing.T) {
 			// staging result goes through.
 			msg, err := message.New(prepared.Message, nil)
 			require.NoError(t, err)
-			require.Equal(t, uint32(len(tc.raw)), msg.TotalSize)
+			require.Equal(t, uint32(len(headerBlock))+uint32(len(tc.raw)), msg.TotalSize,
+				"the header block and the body partition the stored message")
 		})
 	}
 }
@@ -698,7 +733,7 @@ func TestStagerRawFallbackCompressed(t *testing.T) {
 	raw := "garbage without headers\r\n\r\n" + strings.Repeat("compress me ", 100)
 
 	prepared := prepareMalformed(t, stager, uuid.NewV7(), time.Time{}, nil, raw)
-	part := partAtPath(t, prepared.Message, message.Path{1})
+	part := partAtPath(t, prepared.Message, message.EmptyPath())
 	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Compression)
 	require.NotEmpty(t, part.InlineBlob)
 	require.NotEqual(t, raw, string(part.InlineBlob), "the stored octets must be compressed")
@@ -717,7 +752,7 @@ func TestStagerRawFallbackCompressed(t *testing.T) {
 
 	var out strings.Builder
 	renderer := NewRenderer(blobs, stager.codec)
-	require.NoError(t, renderer.WritePart(context.Background(), stored, message.Path{1},
+	require.NoError(t, renderer.WritePart(context.Background(), stored, message.EmptyPath(),
 		&out, WriteOptions{Specifier: PartDefault}))
 	require.Equal(t, raw, out.String())
 }
@@ -736,9 +771,14 @@ func TestStagerRawFallbackDiscardsPartialStaging(t *testing.T) {
 	prepared := prepareMalformed(t, stager, acctID, time.Time{}, nil, raw)
 
 	require.Len(t, prepared.Message.Parts, 1, "the partially staged tree must not leak into the result")
-	part := partAtPath(t, prepared.Message, message.Path{1})
-	require.Equal(t, message.Path{1}, part.Path)
-	require.Equal(t, uint32(len(raw)), part.Content.ContentSize)
+	part := partAtPath(t, prepared.Message, message.EmptyPath())
+	require.Equal(t, message.EmptyPath(), part.Path)
+	// The intact root header is recovered for metadata; the blob still holds
+	// the whole input.
+	headerSize := uint32(strings.Index(raw, "\r\n\r\n") + 4)
+	require.True(t, part.Content.RawHeader, "the intact root header was recovered")
+	require.Equal(t, headerSize, part.Content.HeaderSize)
+	require.Equal(t, uint32(len(raw))-headerSize, part.Content.ContentSize)
 
 	// The only object is the raw part's own blob: the attachment staged before
 	// the deep sibling failed must not be published.
@@ -773,7 +813,7 @@ func TestStagerRawFallbackViaTempBuffer(t *testing.T) {
 	require.True(t, date.Equal(prepared.Message.Date),
 		"PrepareMessage must forward the internal date through the fallback")
 	require.Equal(t, flags, prepared.Message.Flags)
-	part := partAtPath(t, prepared.Message, message.Path{1})
+	part := partAtPath(t, prepared.Message, message.EmptyPath())
 	require.Equal(t, uint32(len(raw)), part.Content.ContentSize)
 	require.Empty(t, part.InlineBlob, "a body above the inline limit is external")
 	require.NotEmpty(t, part.ExternalID)

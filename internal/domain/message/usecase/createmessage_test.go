@@ -1285,6 +1285,15 @@ func TestMessage_ContainerClassification(t *testing.T) {
 			"LS1vDQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW4NCg0KaGkNCi0tby0tDQo=\r\n"
 	}
 
+	// rawHeaderBlock returns the MIME header block of raw, its terminating
+	// blank line included. The fallback re-serializes a recovered header
+	// byte-for-byte, so the block is the size it records as header.
+	rawHeaderBlock := func(raw string) string {
+		i := strings.Index(raw, "\r\n\r\n")
+		require.Positive(t, i, "the fixture must have a header block")
+		return raw[:i+4]
+	}
+
 	t.Run("an encoded multipart falls back to one opaque part", func(t *testing.T) {
 		uc, _, acct := initMessageTestUsecase(t)
 		raw := encodedContainer("multipart/mixed; boundary=o")
@@ -1294,11 +1303,21 @@ func TestMessage_ContainerClassification(t *testing.T) {
 		require.Len(t, msg.Parts, 1, "the raw fallback stores one opaque part")
 
 		parts := partsByPath(msg)
-		require.Contains(t, parts, "1", "the opaque part sits at path 1")
-		part := parts["1"]
-		require.Zero(t, part.Content.HeaderSize, "the opaque part has no parsed header")
-		require.Equal(t, uint32(len(raw)), part.Content.ContentSize)
+		part, ok := parts[""]
+		require.True(t, ok, "the opaque part sits at the root path")
+		require.True(t, part.Content.Raw, "the opaque part is a raw blob")
+		require.True(t, part.Content.RawHeader, "the intact header was recovered for metadata")
+		headerSize := len(rawHeaderBlock(raw))
+		require.Equal(t, uint32(headerSize), part.Content.HeaderSize)
+		require.Equal(t, uint32(len(raw))-uint32(headerSize), part.Content.ContentSize,
+			"the content size counts the body only, the header stays metadata")
 		require.Equal(t, raw, string(part.Inline))
+
+		// Recovery also extracts the envelope, which the root part shares
+		// with the message as a whole.
+		require.NotNil(t, msg.Content.Envelope, "the recovered header feeds the envelope")
+		require.Len(t, msg.Content.Envelope.From, 1)
+		require.Equal(t, "a@example.com", msg.Content.Envelope.From[0].Address)
 	})
 
 	t.Run("an encoded embedded message falls back to one opaque part", func(t *testing.T) {
@@ -1308,7 +1327,35 @@ func TestMessage_ContainerClassification(t *testing.T) {
 		msg, err := createTestMessageRaw(t, uc, acct, raw)
 		require.NoError(t, err)
 		require.Len(t, msg.Parts, 1, "an encoded embedded message is not traversed either")
-		require.Equal(t, uint32(len(raw)), msg.Parts[0].Content.ContentSize)
+		part := msg.Parts[0]
+		require.True(t, part.Content.Raw)
+		require.True(t, part.Content.RawHeader, "the intact header was recovered for metadata")
+		headerSize := len(rawHeaderBlock(raw))
+		require.Equal(t, uint32(headerSize), part.Content.HeaderSize)
+		require.Equal(t, uint32(len(raw))-uint32(headerSize), part.Content.ContentSize)
+	})
+
+	t.Run("a message without a recoverable header falls back to the whole raw", func(t *testing.T) {
+		uc, _, acct := initMessageTestUsecase(t)
+		// The first header line has no colon, so both the MIME parser and the
+		// fallback's header recovery fail and nothing can be salvaged.
+		raw := "This line has no colon\r\n" +
+			"Content-Type: multipart/mixed; boundary=o\r\n" +
+			"Content-Transfer-Encoding: base64\r\n" +
+			"\r\n" +
+			"LS1vDQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW4NCg0KaGkNCi0tby0tDQo=\r\n"
+
+		msg, err := createTestMessageRaw(t, uc, acct, raw)
+		require.NoError(t, err, "an unparseable message must still be storable as raw")
+		require.Len(t, msg.Parts, 1)
+		part := msg.Parts[0]
+		require.True(t, part.Content.Raw, "the whole message is stored as one raw blob")
+		require.False(t, part.Content.RawHeader, "no header could be recovered")
+		require.Zero(t, part.Content.HeaderSize)
+		require.Equal(t, uint32(len(raw)), part.Content.ContentSize,
+			"without header recovery the content is the whole message")
+		require.Equal(t, raw, string(part.Inline))
+		require.Nil(t, msg.Content.Envelope, "no recovered header means no envelope")
 	})
 
 	t.Run("the raw fallback can be disabled", func(t *testing.T) {

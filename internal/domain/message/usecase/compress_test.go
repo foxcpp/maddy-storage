@@ -359,9 +359,9 @@ func TestCompressionRawFallback(t *testing.T) {
 	})
 	ctx := contextlib.WithLogger(context.Background(), zaptest.NewLogger(t))
 
-	// No headers at all, so parsing fails, and larger than the inline threshold
-	// so the fallback stores it externally. The embedded blank line makes the
-	// raw part fetchable as header+body.
+	// No headers at all, so parsing fails and no header can be recovered; the
+	// message is larger than the inline threshold, so the fallback stores the
+	// whole input externally.
 	raw := "garbage without headers\r\n\r\n" + strings.Repeat("g", 20000)
 
 	msg, err := uc.bufferStoreMessage(ctx, acct.ID, 0, time.Now(), nil,
@@ -372,7 +372,9 @@ func TestCompressionRawFallback(t *testing.T) {
 	require.Len(t, reloaded.Parts, 1, "the raw fallback stores exactly one part")
 	part := reloaded.Parts[0]
 	require.NotEmpty(t, part.ExternalBlobID, "a part above the inline threshold must be stored externally")
-	require.Equal(t, message.Path{1}, part.Path)
+	require.Equal(t, message.EmptyPath(), part.Path)
+	require.True(t, part.Content.Raw, "the fallback stores a raw blob")
+	require.False(t, part.Content.RawHeader, "no header could be recovered")
 	require.Equal(t, compress.Info{Algorithm: compress.AlgorithmZstd}, part.Compression,
 		"the raw part must be compressed like any other part")
 	require.Equal(t, uint32(len(raw)), part.Content.ContentSize,

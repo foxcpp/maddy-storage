@@ -130,10 +130,14 @@ func TestStagerChildHeaderOverLimit(t *testing.T) {
 
 	require.Len(t, prepared.Message.Parts, 1,
 		"the raw fallback stores exactly one opaque part")
-	part := partAtPath(t, prepared.Message, message.Path{1})
-	require.Zero(t, part.Content.HeaderSize, "the opaque part has no parsed header")
-	require.Equal(t, uint32(len(raw)), part.Content.ContentSize,
-		"the raw part holds the whole input, so nothing was truncated")
+	part := partAtPath(t, prepared.Message, message.EmptyPath())
+	require.True(t, part.Content.Raw, "the fallback part is a raw blob")
+	require.True(t, part.Content.RawHeader, "the intact root header was recovered")
+	// The root header parses, so it is recovered for metadata; the blob still
+	// holds the whole input, so nothing was truncated.
+	headerSize := uint32(strings.Index(raw, "\r\n\r\n") + 4)
+	require.Equal(t, headerSize, part.Content.HeaderSize)
+	require.Equal(t, uint32(len(raw))-headerSize, part.Content.ContentSize)
 	// The part is above the inline limit, so its bytes live in the blob store.
 	require.NotEmpty(t, part.ExternalID)
 	stored := readStoreBlob(t, blobs, part.ExternalID)
@@ -143,8 +147,8 @@ func TestStagerChildHeaderOverLimit(t *testing.T) {
 	msg, err := message.New(prepared.Message, nil)
 	require.NoError(t, err)
 
-	// The whole-message fetch must still find the bytes. A raw-fallback part
-	// carries no header block, so it is served as body rather than skipped.
+	// The whole-message fetch must still find the bytes: a recovered raw part
+	// serves its header block followed by its body, byte-identical to the input.
 	renderer := NewRenderer(blobs, nil)
 	const specifier = PartDefault
 	size, err := renderer.PartSize(context.Background(), msg, message.EmptyPath(), WriteOptions{Specifier: specifier})
@@ -333,10 +337,13 @@ func TestStagerDigestBodyPartClassification(t *testing.T) {
 		prepared := prepareMalformed(t, stager, uuid.NewV7(), time.Time{}, nil, raw)
 
 		require.Len(t, prepared.Message.Parts, 1, "the raw fallback stores one opaque part")
-		part := partAtPath(t, prepared.Message, message.Path{1})
+		part := partAtPath(t, prepared.Message, message.EmptyPath())
+		require.True(t, part.Content.RawHeader, "the intact root header was recovered")
 		require.Equal(t, raw, string(part.InlineBlob),
 			"the stored octets must be byte-identical to the input")
-		require.Equal(t, uint32(len(raw)), part.Content.ContentSize)
+		headerSize := uint32(strings.Index(raw, "\r\n\r\n") + 4)
+		require.Equal(t, headerSize, part.Content.HeaderSize)
+		require.Equal(t, uint32(len(raw))-headerSize, part.Content.ContentSize)
 	})
 
 	t.Run("explicit text/plain is a leaf and may carry base64", func(t *testing.T) {

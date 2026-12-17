@@ -34,7 +34,13 @@ func TestOffsetWriter_Write(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		require.Equal(t, strings.Repeat("B", int(size)), output.String())
+		// Size=0 is an open-ended range: it starts at offset and runs to the
+		// end of the stream.
+		expected := stream[int(offset):]
+		if size > 0 {
+			expected = expected[:size]
+		}
+		require.Equal(t, expected, output.String())
 	}
 }
 
